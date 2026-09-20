@@ -21,6 +21,70 @@ halcon match solution guide for how to select matching methods([halcon documenta
 
 3. cmake make & run. To learn usage, see different tests in test.cpp. Particularly, scale_test are fully commented.
 
+## Halcon 风格接口（`shape_model.h`）
+
+分支 `halcon_api` 在本库之上加了一层 Halcon 命名与参数顺序的算子封装，
+不用 Halcon SDK，也不用 HObject/HTuple：图像是 `cv::Mat`，句柄是 `int`，
+结果通过 `std::vector<double>` 返回。
+
+```cpp
+using namespace shape_based_matching;
+
+ShapeModelID id;
+CreateShapeModel(templ, /*NumLevels*/0, /*AngleStart*/0.0, /*AngleExtent*/2*CV_PI,
+                 /*AngleStep*/deg2rad(1.0), "auto", "use_polarity",
+                 /*Contrast*/0.0, /*MinContrast*/0.0, &id,
+                 /*TemplateMask*/cv::Mat());
+
+std::vector<double> row, col, angle, score;   // angle 是弧度
+FindShapeModel(image, id, 0.0, 2*CV_PI, /*MinScore*/0.5, /*NumMatches*/1,
+               /*MaxOverlap*/0.5, /*SubPixel*/"least_squares",
+               /*NumLevels*/0, /*Greediness*/0.0, &row, &col, &angle, &score);
+
+WriteShapeModel(id, "model.sbm");     // 自包含：角度表与特征都在里面
+ReadShapeModel("model.sbm", &id);     // 不需要额外的 info.yaml
+SerializeShapeModel(id, &blob);       // 字节与文件完全一致
+ClearShapeModel(id);
+```
+
+### 与 Halcon 的差异（调参前务必看）
+
+| 项目 | 说明 |
+|---|---|
+| 单位 | **角度入参与出参都是弧度**，与 Halcon 一致；位置是 `Row`(y) / `Column`(x)，参考点是**模板图像的中心** |
+| Metric | 本库的梯度量化周期是 180°，**极性无关**，原生等价 `ignore_local_polarity`。传 `use_polarity` 会警告并按前者处理（更宽松，不会漏检但可能多出假匹配） |
+| Contrast / MinContrast | **量纲与 Halcon 不同**：本库比较平方后的 Sobel 幅值 `dx²+dy²`。传入值乘以 `kSobelGain`(≈3.6) 后作为 `strong`/`weak` 阈值；传 0 表示用本库默认值（60/30）。调参时看 demo 打印的 `Contrast -> 特征数` 表 |
+| SubPixel | `least_squares` / `interpolation` 会对接 `cuda_icp` 的 CPU ICP 做 2D 刚体精修（位置与角度都到亚像素）；`max_deformation` 不支持，警告后按 `least_squares` 处理。**不支持 scale** |
+| Greediness | 本库没有提前终止机制，忽略并警告 |
+| Optimization | 映射到每层特征数：`auto`→128、`none`→256、`low`→128、`medium`→64、`high`→32（库上限 8191） |
+| NumLevels | 每层步长 `T[l] = 4<<l`（库的金字塔上行假定步长逐层翻倍）。Create 传 0 时按模板尺寸自动选 2~3 层；Find 的 NumLevels 只搜索最精细的 n 层 |
+| 精度 | 不做亚像素时坐标落在 T=4 的网格上（约 ±2px）、角度被量化到 AngleStep 网格（约 ±AngleStep/2）；开 SubPixel 后 case1 实测角度误差从 0.5° 降到 0.12° |
+
+### 构建与自检
+
+```bat
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 ^
+      -DOpenCV_DIR=<opencv>\build            :: 本仓库实测用 OpenCV 4.13 (v143)
+cmake --build build --config Release
+build\Release\shape_model_demo.exe           :: 28 项自检
+build\Release\shape_model_demo.exe --view    :: 顺便画出结果图
+```
+
+`demo_halcon_api.cpp` 的自检覆盖：case1 的位姿与独立测得的真值比对、特征点投回图像
+落在强边缘上、二进制 round-trip 逐位一致、随机尺寸图像的 padding 压力测试、
+并发 Find、异常路径。另外建议用 ASan 跑一遍（padding 相关的越界在 Release 下
+不会触发断言，只有 ASan 能发现）：
+
+```bat
+cmake -S . -B build-asan -G "Visual Studio 17 2022" -A x64 ^
+      -DOpenCV_DIR=<opencv>\build -DCMAKE_CXX_FLAGS_RELEASE="/MD /O2 /Ob1 /DNDEBUG /fsanitize=address /Zi"
+cmake --build build-asan --config Release
+```
+
+> 本分支基于上游 `origin/subpixel`（内核与 master 逐字节相同 + `cuda_icp/` 亚像素 ICP），
+> 并 cherry-pick 了 `fix_excel` 的越界/假匹配修复（`template_positions` 与初筛边界余量）。
+> Windows/MSVC 下 `line2Dup.cpp` 与 `cuda_icp/icp.cpp` 里的 OpenMP 4.0 语法已做兼容处理。
+
 NOTE: On windows, it's confirmed that visual studio 17 works fine, but there are some problems with MIPP in vs13. You may want old codes without [MIPP](https://github.com/aff3ct/MIPP): [old commit](https://github.com/meiqua/shape_based_matching/tree/fc3560a1a3bc7c6371eacecdb6822244baac17ba)  
 
 ## thoughts about the method

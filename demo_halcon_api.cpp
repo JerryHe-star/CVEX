@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <iostream>
 #include <string>
+#include <random>
 #include <thread>
 #include <vector>
 
@@ -603,6 +604,50 @@ void testContrastScale()
     check(rejected_too_high, "an unworkable Contrast fails loudly instead of silently");
 }
 
+// ---------------------------------------------------------------- 2. padding 压力
+
+void testPaddingStress()
+{
+    const cv::Mat templ = case1Template();
+    const cv::Mat test = readImage("case1/test.png");
+    if (templ.empty() || test.empty())
+        return;
+
+    ShapeModelID id = kInvalidModelID;
+    CreateShapeModel(templ, 0, 0.0, 2 * CV_PI, deg2rad(5.0), "auto", "use_polarity",
+                     0.0, 0.0, &id);
+
+    // 目标中心大约在 (265, 243)：围绕它裁出各种尺寸的窗口，
+    // 让 padding 计算覆盖所有可能的余数（模 4/8/16/32/64），并要求每次都还能找到目标。
+    // 尺寸一旦不能被 T 整除而 padding 又没补对，这里会读到线性内存外面
+    // —— Release 下断言是关掉的，只有 ASan 或结果异常才能发现。
+    std::mt19937 rng(20240920u);
+    int found = 0, total = 0, no_match = 0;
+    for (int i = 0; i < 40; ++i)
+    {
+        const int w = 320 + static_cast<int>(rng() % 281);   // 320..600
+        const int h = 300 + static_cast<int>(rng() % 174);   // 300..473
+        int x0 = 265 - w / 2 + static_cast<int>(rng() % 21) - 10;
+        int y0 = 243 - h / 2 + static_cast<int>(rng() % 21) - 10;
+        x0 = std::min(std::max(x0, 0), test.cols - w);
+        y0 = std::min(std::max(y0, 0), test.rows - h);
+
+        const cv::Mat sub = test(cv::Rect(x0, y0, w, h)).clone();
+        std::vector<double> row, col, ang, score;
+        FindShapeModel(sub, id, 0.0, 2 * CV_PI, 0.9, 1, 0.5, "none", 0, 0.0,
+                       &row, &col, &ang, &score);
+        ++total;
+        if (!row.empty())
+            ++found;
+        else
+            ++no_match;
+    }
+    check(found == total, "40 random crops all still match",
+          fmt("%d/%d found, %d missed", found, total, no_match));
+
+    ClearShapeModel(id);
+}
+
 // ---------------------------------------------------------------- case0 冒烟
 
 void testCase0()
@@ -644,6 +689,7 @@ int main(int argc, char** argv)
     testOddSize();
     testSubPixel();
     testAngleCoverage();
+    testPaddingStress();
     testConcurrency();
     testContrastScale();
     testCase0();

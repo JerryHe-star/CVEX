@@ -4,3 +4,5 @@ build/
 CMakeLists.txt.usercase1_model.sbm
 demo_case1_result.png
 *.sbm
+build-asan/
+*.pdb
