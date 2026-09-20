@@ -33,7 +33,10 @@ set(SBM_SOURCES
     line2Dup.cpp
     cuda_icp/icp.cpp
     cuda_icp/scene/common.cpp
-    cuda_icp/scene/edge_scene/edge_scene.cpp)
+    cuda_icp/scene/edge_scene/edge_scene.cpp
+    shape_model.cpp
+    shape_model_io.cpp
+    shape_model_icp.cpp)
 
 if(USE_CUDA)
     enable_language(CUDA)

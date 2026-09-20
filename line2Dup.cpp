@@ -1117,8 +1117,23 @@ std::vector<Match> Detector::match(Mat source, float threshold,
         }
     }
 
-    // Sort matches by similarity, and prune any duplicates introduced by pyramid refinement
-    std::sort(matches.begin(), matches.end());
+    // Sort matches by similarity, and prune any duplicates introduced by pyramid refinement.
+    //
+    // 这里用的是全序（相似度 -> template_id -> x -> y）而不是 Match::operator<：
+    // operator< 认为相似度和 template_id 都相同的两个 Match 是等价的，而 std::sort
+    // 对等价元素的相对顺序不做保证，std::unique 又只删相邻的重复项，于是
+    // "哪些重复项活下来" 会随并行归并顺序变化 —— 同一输入两次调用可能给出不同结果。
+    // 补上 x/y 之后等价元素必然相邻，去重结果就确定了。
+    std::sort(matches.begin(), matches.end(),
+              [](const Match &a, const Match &b) {
+                  if (a.similarity != b.similarity)
+                      return a.similarity > b.similarity;
+                  if (a.template_id != b.template_id)
+                      return a.template_id < b.template_id;
+                  if (a.x != b.x)
+                      return a.x < b.x;
+                  return a.y < b.y;
+              });
     std::vector<Match>::iterator new_end = std::unique(matches.begin(), matches.end());
     matches.erase(new_end, matches.end());
 
