@@ -1,52 +1,94 @@
-cmake_minimum_required(VERSION 2.8)
-set (CMAKE_CXX_STANDARD 14)
-project(shape_based_matching)
+cmake_minimum_required(VERSION 3.11)
+project(shape_based_matching CXX)
 
+set(CMAKE_CXX_STANDARD 14)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# debug or release
-SET(CMAKE_BUILD_TYPE "Release")
-
-
-# arm or x86
-IF(${CMAKE_SYSTEM_PROCESSOR} MATCHES "arm")
-    SET(PLATFORM_COMPILE_FLAGS "-mfpu=neon")
-ELSE()
-    SET(PLATFORM_COMPILE_FLAGS "-march=native")
-
-    # some places of the algorithm are designed for 128 SIMD
-    # so 128 SSE may slightly faster than 256 AVX, you may want this
-#    SET(PLATFORM_COMPILE_FLAGS "-msse -msse2 -msse3 -msse4 -mssse3")  # SSE only
-ENDIF()
-
-# SET(PLATFORM_COMPILE_FLAGS "-DMIPP_NO_INTRINSICS")  # close SIMD
-SET(COMMON_COMPILE_FLAGS "-fopenmp -Wall -Wno-sign-compare")
-SET(CMAKE_CXX_FLAGS "${PLATFORM_COMPILE_FLAGS} ${COMMON_COMPILE_FLAGS} $ENV{CXXFLAGS}")
-SET(CMAKE_CXX_FLAGS_DEBUG "-O0 -g2 -ggdb")
-SET(CMAKE_CXX_FLAGS_RELEASE "-O3")
-
-
-# opencv
-set(CMAKE_PREFIX_PATH ${CMAKE_PREFIX_PATH} /opt/ros/kinetic)
-find_package(OpenCV 3 REQUIRED)
-include_directories(${OpenCV_INCLUDE_DIRS})
-
-
-# include MIPP headers
-include_directories (${INCLUDE_DIRECTORIES} "${CMAKE_CURRENT_SOURCE_DIR}/MIPP/")
-
-
-# icp for refine
-option(USE_CUDA "use cuda or not" OFF)
-
-if(USE_CUDA)
-set(CUDA_TOOLKIT_ROOT_DIR /usr/local/cuda-10.0)
-add_definitions(-DCUDA_ON)
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE "Release")
 endif()
 
-add_subdirectory(cuda_icp)
+
+# ---------------------------------------------------------------- dependencies
+# OpenCV: 本机为 4.13（MSVC/v143 预编译 world 库）
+#   -DOpenCV_DIR=D:/Repos/Projects/CVEX/ThirdParty/opencv/opencv-4.13.0/build
+find_package(OpenCV REQUIRED)
+
+# Eigen 3.4.0，仅 cuda_icp 的 3x3 LDLT 使用
+set(EIGEN3_INCLUDE_DIR "D:/Repos/Projects/CVEX/ThirdParty/Eigen/eigen-3.4.0"
+    CACHE PATH "Eigen include directory (must contain Eigen/Dense)")
+if(NOT EXISTS "${EIGEN3_INCLUDE_DIR}/Eigen/Dense")
+    find_package(Eigen3 QUIET)
+    if(EIGEN3_INCLUDE_DIRS)
+        set(EIGEN3_INCLUDE_DIR "${EIGEN3_INCLUDE_DIRS}")
+    endif()
+endif()
 
 
-# test exe
-add_executable(${PROJECT_NAME}_test line2Dup.cpp test.cpp)
-target_link_libraries(${PROJECT_NAME}_test ${OpenCV_LIBS} cuda_icp)
+# ------------------------------------------------------------------- cuda icp
+# CPU 路径默认可用；CUDA 路径需要 CUDA 工具链且未在本环境验证过
+option(USE_CUDA "use cuda or not" OFF)
 
+set(SBM_SOURCES
+    line2Dup.cpp
+    cuda_icp/icp.cpp
+    cuda_icp/scene/common.cpp
+    cuda_icp/scene/edge_scene/edge_scene.cpp)
+
+if(USE_CUDA)
+    enable_language(CUDA)
+    add_definitions(-DCUDA_ON)
+    list(APPEND SBM_SOURCES
+        cuda_icp/icp.cu
+        cuda_icp/scene/common.cu
+        cuda_icp/scene/edge_scene/edge_scene.cu)
+endif()
+
+
+# ------------------------------------------------------------------ the library
+add_library(shape_based_matching STATIC ${SBM_SOURCES})
+
+target_include_directories(shape_based_matching PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/MIPP
+    ${EIGEN3_INCLUDE_DIR}
+    ${OpenCV_INCLUDE_DIRS})
+
+target_link_libraries(shape_based_matching PUBLIC ${OpenCV_LIBS})
+
+if(MSVC)
+    # 算法按 128/256 位 SIMD 设计，/arch:AVX2 下 mipp::N<uint8_t>() == 32
+    target_compile_options(shape_based_matching PRIVATE /arch:AVX2 /bigobj /utf-8 /wd4267 /wd4244)
+    # MSVC 的 /openmp 只到 OpenMP 2.0，不支持 declare reduction；
+    # cuda_icp/icp.cpp 用了该语法，因此只给 line2Dup.cpp 单独开 /openmp
+    # （icp.cpp 的 OpenMP 段被 #if defined(_OPENMP) 关掉，退化为串行）
+    set_source_files_properties(line2Dup.cpp PROPERTIES COMPILE_OPTIONS "/openmp")
+else()
+    if(${CMAKE_SYSTEM_PROCESSOR} MATCHES "arm")
+        target_compile_options(shape_based_matching PRIVATE -mfpu=neon)
+    else()
+        target_compile_options(shape_based_matching PRIVATE -march=native)
+    endif()
+    target_compile_options(shape_based_matching PRIVATE -Wall -Wno-sign-compare)
+    find_package(OpenMP QUIET)
+    if(OpenMP_CXX_FOUND)
+        target_link_libraries(shape_based_matching PUBLIC OpenMP::OpenMP_CXX)
+    endif()
+endif()
+
+
+# ------------------------------------------------------------------ test exes
+# test.cpp 是仓库自带的 demo，保留作为回归对照
+add_executable(shape_based_matching_test test.cpp)
+target_link_libraries(shape_based_matching_test PRIVATE shape_based_matching)
+target_compile_definitions(shape_based_matching_test PRIVATE
+    "SBM_TEST_PREFIX=\"${CMAKE_CURRENT_SOURCE_DIR}/test/\"")
+
+# Halcon 风格接口的 demo（自检矩阵），随 shape_model.* 一起落地
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/demo_halcon_api.cpp"
+   AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/shape_model.cpp")
+    add_executable(shape_model_demo demo_halcon_api.cpp)
+    target_link_libraries(shape_model_demo PRIVATE shape_based_matching)
+    target_compile_definitions(shape_model_demo PRIVATE
+        "SBM_TEST_PREFIX=\"${CMAKE_CURRENT_SOURCE_DIR}/test/\"")
+endif()

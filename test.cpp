@@ -9,7 +9,10 @@
 using namespace std;
 using namespace cv;
 
-static std::string prefix = "/home/rfjiang/shape_based_matching/test/";
+#ifndef SBM_TEST_PREFIX
+#define SBM_TEST_PREFIX "./test/"
+#endif
+static std::string prefix = SBM_TEST_PREFIX;
 
 // NMS, got from cv::dnn so we don't need opencv contrib
 // just collapse it
@@ -206,13 +209,13 @@ void angle_test(string mode = "test", bool viewICP = false){
         vector<::Vec2f> pcd_buffer, normal_buffer;
         scene.init_Scene_edge_cpu(img, pcd_buffer, normal_buffer);
 
-        if(img.channels() == 1) cvtColor(img, img, CV_GRAY2BGR);
+        if(img.channels() == 1) cvtColor(img, img, cv::COLOR_GRAY2BGR);
 
         cv::Mat edge_global;  // get edge
         {
             cv::Mat gray;
             if(img.channels() > 1){
-                cv::cvtColor(img, gray, CV_BGR2GRAY);
+                cv::cvtColor(img, gray, cv::COLOR_BGR2GRAY);
             }else{
                 gray = img;
             }
@@ -220,7 +223,7 @@ void angle_test(string mode = "test", bool viewICP = false){
             cv::Mat smoothed = gray;
             cv::Canny(smoothed, edge_global, 100, 200);
 
-            if(edge_global.channels() == 1) cvtColor(edge_global, edge_global, CV_GRAY2BGR);
+            if(edge_global.channels() == 1) cvtColor(edge_global, edge_global, cv::COLOR_GRAY2BGR);
         }
 
         for(int i=top5-1; i>=0; i--)
@@ -329,9 +332,14 @@ void MIPP_test(){
     std::cout << "----------" << std::endl << std::endl;
 }
 
-int main(){
+int main(int argc, char** argv){
+    // 默认不开窗口（imshow/waitKey 在无人值守的构建里会阻塞），传 --view 才开
+    bool view = false;
+    for(int i=1; i<argc; i++){
+        if(std::string(argv[i]) == "--view") view = true;
+    }
 
     MIPP_test();
-    angle_test("test", true); // test or train
+    angle_test("test", view); // test or train
     return 0;
 }

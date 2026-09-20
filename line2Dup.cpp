@@ -1129,145 +1129,178 @@ struct MatchPredicate
     float threshold;
 };
 
+void Detector::matchOneTemplate(const LinearMemoryPyramid &lm_pyramid,
+                                const std::vector<Size> &sizes,
+                                float threshold,
+                                const std::string &class_id,
+                                int template_id,
+                                const TemplatePyramid &tp,
+                                std::vector<Match> &out) const
+{
+    // First match over the whole image at the lowest pyramid level
+    const std::vector<LinearMemories> &lowest_lm = lm_pyramid.back();
+
+    std::vector<Match> candidates;
+    {
+        // Compute similarity maps for each ColorGradient at lowest pyramid level
+        Mat similarities;
+        int lowest_start = static_cast<int>(tp.size() - 1);
+        int lowest_T = T_at_level.back();
+        int num_features = 0;
+        int w_templ_margin = (tp[lowest_start].width - 1) / lowest_T + 1;
+        int h_templ_margin = (tp[lowest_start].height - 1) / lowest_T + 1;
+
+        {
+            const Template &templ = tp[lowest_start];
+            num_features += static_cast<int>(templ.features.size());
+
+            if (templ.features.size() < 64){
+                similarity_64(lowest_lm[0], templ, similarities, sizes.back(), lowest_T);
+                similarities.convertTo(similarities, CV_16U);
+            }else if (templ.features.size() < 8192){
+                similarity(lowest_lm[0], templ, similarities, sizes.back(), lowest_T);
+            }else{
+                CV_Error(Error::StsBadArg, "feature size too large");
+            }
+        }
+
+        // Find initial matches
+        for (int r = 0; r < similarities.rows - h_templ_margin; ++r)
+        {
+            ushort *row = similarities.ptr<ushort>(r);
+            for (int c = 0; c < similarities.cols - w_templ_margin; ++c)
+            {
+                int raw_score = row[c];
+                float score = (raw_score * 100.f) / (4 * num_features);
+
+                if (score > threshold)
+                {
+                    int offset = lowest_T / 2 + (lowest_T % 2 - 1);
+                    int x = c * lowest_T + offset;
+                    int y = r * lowest_T + offset;
+                    candidates.push_back(Match(x, y, score, class_id, template_id));
+                }
+            }
+        }
+    }
+
+
+    // Locally refine each match by marching up the pyramid
+    for (int l = pyramid_levels - 2; l >= 0; --l)
+    {
+        const std::vector<LinearMemories> &lms = lm_pyramid[l];
+        int T = T_at_level[l];
+        int start = static_cast<int>(l);
+        Size size = sizes[l];
+        int border = 8 * T;
+        int offset = T / 2 + (T % 2 - 1);
+        int max_x = size.width - tp[start].width - border;
+        int max_y = size.height - tp[start].height - border;
+
+        Mat similarities2;
+        for (int m = 0; m < (int)candidates.size(); ++m)
+        {
+            Match &match2 = candidates[m];
+            int x = match2.x * 2 + 1; /// @todo Support other pyramid distance
+            int y = match2.y * 2 + 1;
+
+            // Require 8 (reduced) row/cols to the up/left
+            x = std::max(x, border);
+            y = std::max(y, border);
+
+            // Require 8 (reduced) row/cols to the down/left, plus the template size
+            x = std::min(x, max_x);
+            y = std::min(y, max_y);
+
+            // Compute local similarity maps for each ColorGradient
+            int numFeatures = 0;
+
+            {
+                const Template &templ = tp[start];
+                numFeatures += static_cast<int>(templ.features.size());
+
+                if (templ.features.size() < 64){
+                    similarityLocal_64(lms[0], templ, similarities2, size, T, Point(x, y));
+                    similarities2.convertTo(similarities2, CV_16U);
+                }else if (templ.features.size() < 8192){
+                    similarityLocal(lms[0], templ, similarities2, size, T, Point(x, y));
+                }else{
+                    CV_Error(Error::StsBadArg, "feature size too large");
+                }
+            }
+
+            // Find best local adjustment
+            float best_score = 0;
+            int best_r = -1, best_c = -1;
+            for (int r = 0; r < similarities2.rows; ++r)
+            {
+                ushort *row = similarities2.ptr<ushort>(r);
+                for (int c = 0; c < similarities2.cols; ++c)
+                {
+                    int score_int = row[c];
+                    float score = (score_int * 100.f) / (4 * numFeatures);
+
+                    if (score > best_score)
+                    {
+                        best_score = score;
+                        best_r = r;
+                        best_c = c;
+                    }
+                }
+            }
+            // Update current match
+            match2.similarity = best_score;
+            match2.x = (x / T - 8 + best_c) * T + offset;
+            match2.y = (y / T - 8 + best_r) * T + offset;
+        }
+
+        // Filter out any matches that drop below the similarity threshold
+        std::vector<Match>::iterator new_end = std::remove_if(candidates.begin(), candidates.end(),
+                                                              MatchPredicate(threshold));
+        candidates.erase(new_end, candidates.end());
+    }
+
+    out.insert(out.end(), candidates.begin(), candidates.end());
+}
+
 void Detector::matchClass(const LinearMemoryPyramid &lm_pyramid,
                           const std::vector<Size> &sizes,
                           float threshold, std::vector<Match> &matches,
                           const std::string &class_id,
                           const std::vector<TemplatePyramid> &template_pyramids) const
 {
+#if defined(_OPENMP) && !defined(_MSC_VER)
 #pragma omp declare reduction \
     (omp_insert: std::vector<Match>: omp_out.insert(omp_out.end(), omp_in.begin(), omp_in.end()))
 
 #pragma omp parallel for reduction(omp_insert:matches)
     for (size_t template_id = 0; template_id < template_pyramids.size(); ++template_id)
     {
-        const TemplatePyramid &tp = template_pyramids[template_id];
-        // First match over the whole image at the lowest pyramid level
-        /// @todo Factor this out into separate function
-        const std::vector<LinearMemories> &lowest_lm = lm_pyramid.back();
-
-        std::vector<Match> candidates;
-        {
-            // Compute similarity maps for each ColorGradient at lowest pyramid level
-            Mat similarities;
-            int lowest_start = static_cast<int>(tp.size() - 1);
-            int lowest_T = T_at_level.back();
-            int num_features = 0;
-            int w_templ_margin = (tp[lowest_start].width - 1) / lowest_T + 1;
-            int h_templ_margin = (tp[lowest_start].height - 1) / lowest_T + 1;
-
-            {
-                const Template &templ = tp[lowest_start];
-                num_features += static_cast<int>(templ.features.size());
-
-                if (templ.features.size() < 64){
-                    similarity_64(lowest_lm[0], templ, similarities, sizes.back(), lowest_T);
-                    similarities.convertTo(similarities, CV_16U);
-                }else if (templ.features.size() < 8192){
-                    similarity(lowest_lm[0], templ, similarities, sizes.back(), lowest_T);
-                }else{
-                    CV_Error(Error::StsBadArg, "feature size too large");
-                }
-            }
-
-            // Find initial matches
-            for (int r = 0; r < similarities.rows - h_templ_margin; ++r)
-            {
-                ushort *row = similarities.ptr<ushort>(r);
-                for (int c = 0; c < similarities.cols - w_templ_margin; ++c)
-                {
-                    int raw_score = row[c];
-                    float score = (raw_score * 100.f) / (4 * num_features);
-
-                    if (score > threshold)
-                    {
-                        int offset = lowest_T / 2 + (lowest_T % 2 - 1);
-                        int x = c * lowest_T + offset;
-                        int y = r * lowest_T + offset;
-                        candidates.push_back(Match(x, y, score, class_id, static_cast<int>(template_id)));
-                    }
-                }
-            }
-        }
-
-
-        // Locally refine each match by marching up the pyramid
-        for (int l = pyramid_levels - 2; l >= 0; --l)
-        {
-            const std::vector<LinearMemories> &lms = lm_pyramid[l];
-            int T = T_at_level[l];
-            int start = static_cast<int>(l);
-            Size size = sizes[l];
-            int border = 8 * T;
-            int offset = T / 2 + (T % 2 - 1);
-            int max_x = size.width - tp[start].width - border;
-            int max_y = size.height - tp[start].height - border;
-
-            Mat similarities2;
-            for (int m = 0; m < (int)candidates.size(); ++m)
-            {
-                Match &match2 = candidates[m];
-                int x = match2.x * 2 + 1; /// @todo Support other pyramid distance
-                int y = match2.y * 2 + 1;
-
-                // Require 8 (reduced) row/cols to the up/left
-                x = std::max(x, border);
-                y = std::max(y, border);
-
-                // Require 8 (reduced) row/cols to the down/left, plus the template size
-                x = std::min(x, max_x);
-                y = std::min(y, max_y);
-
-                // Compute local similarity maps for each ColorGradient
-                int numFeatures = 0;
-
-                {
-                    const Template &templ = tp[start];
-                    numFeatures += static_cast<int>(templ.features.size());
-
-                    if (templ.features.size() < 64){
-                        similarityLocal_64(lms[0], templ, similarities2, size, T, Point(x, y));
-                        similarities2.convertTo(similarities2, CV_16U);
-                    }else if (templ.features.size() < 8192){
-                        similarityLocal(lms[0], templ, similarities2, size, T, Point(x, y));
-                    }else{
-                        CV_Error(Error::StsBadArg, "feature size too large");
-                    }
-                }
-
-                // Find best local adjustment
-                float best_score = 0;
-                int best_r = -1, best_c = -1;
-                for (int r = 0; r < similarities2.rows; ++r)
-                {
-                    ushort *row = similarities2.ptr<ushort>(r);
-                    for (int c = 0; c < similarities2.cols; ++c)
-                    {
-                        int score_int = row[c];
-                        float score = (score_int * 100.f) / (4 * numFeatures);
-
-                        if (score > best_score)
-                        {
-                            best_score = score;
-                            best_r = r;
-                            best_c = c;
-                        }
-                    }
-                }
-                // Update current match
-                match2.similarity = best_score;
-                match2.x = (x / T - 8 + best_c) * T + offset;
-                match2.y = (y / T - 8 + best_r) * T + offset;
-            }
-
-            // Filter out any matches that drop below the similarity threshold
-            std::vector<Match>::iterator new_end = std::remove_if(candidates.begin(), candidates.end(),
-                                                                  MatchPredicate(threshold));
-            candidates.erase(new_end, candidates.end());
-        }
-
-        matches.insert(matches.end(), candidates.begin(), candidates.end());
+        matchOneTemplate(lm_pyramid, sizes, threshold, class_id,
+                         static_cast<int>(template_id), template_pyramids[template_id], matches);
     }
+#elif defined(_OPENMP) && defined(_MSC_VER)
+    // MSVC 的 /openmp 只实现到 OpenMP 2.0：不支持 declare reduction 归约自定义类型，
+    // 也不接受无符号循环变量，这里用线程局部 vector + critical 合并代替。
+#pragma omp parallel
+    {
+        std::vector<Match> local;
+#pragma omp for schedule(dynamic, 4)
+        for (int template_id = 0; template_id < (int)template_pyramids.size(); ++template_id)
+        {
+            matchOneTemplate(lm_pyramid, sizes, threshold, class_id,
+                             template_id, template_pyramids[template_id], local);
+        }
+#pragma omp critical
+        matches.insert(matches.end(), local.begin(), local.end());
+    }
+#else
+    for (size_t template_id = 0; template_id < template_pyramids.size(); ++template_id)
+    {
+        matchOneTemplate(lm_pyramid, sizes, threshold, class_id,
+                         static_cast<int>(template_id), template_pyramids[template_id], matches);
+    }
+#endif
 }
 
 int Detector::addTemplate(const Mat source, const std::string &class_id,

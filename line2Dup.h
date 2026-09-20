@@ -197,6 +197,17 @@ protected:
     // Indexed as [pyramid level][ColorGradient][quantized label]
     typedef std::vector<std::vector<LinearMemories>> LinearMemoryPyramid;
 
+    // 单个模板的匹配流程（金字塔最粗层全图初筛 + 逐层局部细化）。
+    // 抽出来是为了让 matchClass 能在 MSVC 的 OpenMP 2.0 下并行
+    // （MSVC 不支持 declare reduction 归约自定义类型）。
+    void matchOneTemplate(const LinearMemoryPyramid &lm_pyramid,
+                                    const std::vector<cv::Size> &sizes,
+                                    float threshold,
+                                    const std::string &class_id,
+                                    int template_id,
+                                    const TemplatePyramid &tp,
+                                    std::vector<Match> &out) const;
+
     void matchClass(const LinearMemoryPyramid &lm_pyramid,
                                     const std::vector<cv::Size> &sizes,
                                     float threshold, std::vector<Match> &matches,

@@ -367,7 +367,7 @@ void Scene_edge::init_Scene_edge_cpu(cv::Mat img, std::vector<::Vec2f> &pcd_buff
 
     cv::Mat gray;
     if(img.channels() > 1){
-        cv::cvtColor(img, gray, CV_BGR2GRAY);
+        cv::cvtColor(img, gray, cv::COLOR_BGR2GRAY);
     }else{
         gray = img;
     }

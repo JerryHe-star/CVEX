@@ -43,8 +43,11 @@ Mat3x3f eigen_slover_333(float *A, float *b)
 
 void transform_pcd(std::vector<Vec2f>& model_pcd, Mat3x3f& trans){
 
+#ifdef _OPENMP
+    // MSVC 的 /openmp 只到 OpenMP 2.0：循环变量必须是有符号类型
 #pragma omp parallel for
-    for(uint32_t i=0; i < model_pcd.size(); i++){
+#endif
+    for(int i=0; i < (int)model_pcd.size(); i++){
         Vec2f& pcd = model_pcd[i];
         float new_x = trans[0][0]*pcd.x + trans[0][1]*pcd.y + trans[0][2];
         float new_y = trans[1][0]*pcd.x + trans[1][1]*pcd.y + trans[1][2];
@@ -69,6 +72,7 @@ RegistrationResult ICP2D_Point2Plane_cpu(std::vector<Vec2f> &model_pcd, const Sc
 
         Vec11f reducer;
 
+#if defined(_OPENMP) && !defined(_MSC_VER)
 #pragma omp declare reduction( + : Vec11f : omp_out += omp_in) \
                        initializer (omp_priv = Vec11f::Zero())
 
@@ -77,6 +81,14 @@ RegistrationResult ICP2D_Point2Plane_cpu(std::vector<Vec2f> &model_pcd, const Sc
             Vec11f result = trasnformer(model_pcd[pcd_iter]);
             reducer += result;
         }
+#else
+        // MSVC 的 /openmp 是 OpenMP 2.0，不支持 declare reduction / 非符号循环变量，
+        // 这里退化为串行累加（模型点只有几百到几千，代价可忽略）。
+        reducer = Vec11f::Zero();
+        for(size_t pcd_iter=0; pcd_iter<model_pcd.size(); pcd_iter++){
+            reducer += trasnformer(model_pcd[pcd_iter]);
+        }
+#endif
 
         Vec11f& Ab_tight = reducer;
 
