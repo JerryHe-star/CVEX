@@ -156,6 +156,31 @@ public:
                                                      const cv::Mat masks = cv::Mat(),
                                                      int levels = 0) const;
 
+    typedef std::vector<cv::Mat> LinearMemories;
+    // Indexed as [pyramid level][ColorGradient][quantized label]
+    typedef std::vector<std::vector<LinearMemories>> LinearMemoryPyramid;
+
+    /// 预处理好的搜索图（量化响应图 → 线性内存）。
+    /// 构建一次就可以对多组模板复用 —— 这是 find_shape_model 与
+    /// find_shape_models 之间省下的主要开销（建图通常比匹配本身贵一个数量级）。
+    /// 注意 memories 与 T 绑定：只有 pyramid_levels 相同的模型才能共用一份。
+    struct Memories
+    {
+        LinearMemoryPyramid lm_pyramid;
+        std::vector<cv::Size> sizes;   ///< 每层搜索图尺寸，sizes[0] 即补齐后的原图尺寸
+        int levels = 0;                ///< 实际构建的层数
+        std::vector<int> T;            ///< 每层步长
+    };
+
+    /// 构建搜索图的线性内存（match 的昂贵部分）
+    Memories buildMemories(const cv::Mat &source, const cv::Mat &mask = cv::Mat(),
+                           int levels = 0) const;
+
+    /// 用已有的线性内存匹配模板（match 的廉价部分）。
+    /// 调用方需保证 memories.T 与自身的 T_at_level 一致。
+    std::vector<Match> matchMemories(const Memories &memories, float threshold,
+                                     const std::vector<std::string> &class_ids = std::vector<std::string>()) const;
+
     int addTemplate(const cv::Mat sources, const std::string &class_id,
                                     const cv::Mat &object_mask, int num_features = 0);
 
@@ -203,10 +228,6 @@ protected:
     typedef std::vector<Template> TemplatePyramid;
     typedef std::map<std::string, std::vector<TemplatePyramid>> TemplatesMap;
     TemplatesMap class_templates;
-
-    typedef std::vector<cv::Mat> LinearMemories;
-    // Indexed as [pyramid level][ColorGradient][quantized label]
-    typedef std::vector<std::vector<LinearMemories>> LinearMemoryPyramid;
 
     // 单个模板的匹配流程（金字塔最粗层全图初筛 + 逐层局部细化）。
     // 抽出来是为了让 matchClass 能在 MSVC 的 OpenMP 2.0 下并行

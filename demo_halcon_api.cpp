@@ -462,8 +462,9 @@ void testSubPixel()
     FindShapeModel(test, id, 0.0, 2 * CV_PI, 0.9, 1, 0.5, "none", 0, 0.0,
                    &row0, &col0, &ang0, &score0);
 
-    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+
     std::vector<double> row1, col1, ang1, score1;
+    const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
     FindShapeModel(test, id, 0.0, 2 * CV_PI, 0.9, 1, 0.5, "least_squares", 0, 0.0,
                    &row1, &col1, &ang1, &score1);
     const double ms = std::chrono::duration<double, std::milli>(
@@ -648,6 +649,227 @@ void testPaddingStress()
     ClearShapeModel(id);
 }
 
+// ---------------------------------------------------------------- get_shape_model_contours
+
+void testContours()
+{
+    const cv::Mat templ = case1Template();
+    const cv::Mat test = readImage("case1/test.png");
+    if (templ.empty() || test.empty())
+        return;
+
+    ShapeModelID id = kInvalidModelID;
+    CreateShapeModel(templ, 0, 0.0, 2 * CV_PI, deg2rad(2.0), "auto", "use_polarity",
+                     0.0, 0.0, &id);
+
+    std::vector<cv::Point2f> contours;
+    GetShapeModelContours(id, 1, &contours);
+    const size_t n_features =
+        detail::findModel(id)->detector->getTemplates(detail::findModel(id)->class_id, 0)
+            [0].features.size();
+    check(contours.size() == n_features, "contours: one point per feature",
+          fmt("%zu points", contours.size()));
+
+    // 每一层的特征点集是独立选取的（extractTemplate 逐层选点，且每层特征数减半），
+    // 这一点与 Halcon 不同（那边的轮廓是模型区域边界，各层只是重采样）。
+    // 所以这里验证：Level 2 返回的是该层自己的特征集，且坐标尺度随层数减半。
+    std::vector<cv::Point2f> coarse;
+    GetShapeModelContours(id, 2, &coarse);
+    const size_t n_level2 =
+        detail::findModel(id)->detector->getTemplates(detail::findModel(id)->class_id, 0)
+            [1].features.size();
+    check(coarse.size() == n_level2 && coarse.size() < contours.size(),
+          "contours: level 2 returns that level's own feature set",
+          fmt("level1=%zu level2=%zu", contours.size(), coarse.size()));
+
+    const auto extent_x = [](const std::vector<cv::Point2f>& pts) {
+        float lo = pts[0].x, hi = pts[0].x;
+        for (size_t i = 1; i < pts.size(); ++i)
+        {
+            lo = std::min(lo, pts[i].x);
+            hi = std::max(hi, pts[i].x);
+        }
+        return static_cast<double>(hi - lo);
+    };
+    if (!contours.empty() && !coarse.empty())
+    {
+        const double ratio = extent_x(contours) / std::max(extent_x(coarse), 1e-6);
+        check(std::fabs(ratio - 2.0) < 0.4, "contours: coordinates scale with the level",
+              fmt("width ratio %.2f (expect ~2)", ratio));
+    }
+
+    bool threw = false;
+    try
+    {
+        std::vector<cv::Point2f> tmp;
+        GetShapeModelContours(id, 99, &tmp);
+    }
+    catch (const std::invalid_argument&)
+    {
+        threw = true;
+    }
+    check(threw, "contours: out-of-range level throws");
+
+    // 关键语义：轮廓相对模型原点，套上 (Row, Column, Angle) 后应当落在图像的真实边缘上。
+    // 如果误把轮廓做成图像坐标（未减中心），这一项会直接崩掉
+    std::vector<double> row, col, ang, score;
+    FindShapeModel(test, id, 0.0, 2 * CV_PI, 0.9, 1, 0.5, "none", 0, 0.0,
+                   &row, &col, &ang, &score);
+    if (!row.empty())
+    {
+        const double a = ang[0];
+        const double ca = std::cos(a);
+        const double sa = std::sin(a);
+        std::vector<cv::Point2f> placed(contours.size());
+        for (size_t i = 0; i < contours.size(); ++i)
+        {
+            // 图像绕原点旋转 +a（视觉逆时针）在 y 向下的图像坐标里是 [[cos, sin], [-sin, cos]]
+            placed[i] = cv::Point2f(
+                static_cast<float>(col[0] + ca * contours[i].x + sa * contours[i].y),
+                static_cast<float>(row[0] - sa * contours[i].x + ca * contours[i].y));
+        }
+
+        double mag_scale = 0.0;
+        const cv::Mat edge_mask = strongEdgeMask(test, mag_scale);
+        std::vector<double> dists;
+        int hits2 = 0;
+        edgeDistances(edge_mask, placed, 25, dists, hits2);
+        check(percentile(dists, 0.5) <= 2.0, "contours: placed on the instance",
+              fmt("median=%.1fpx p90=%.1fpx", percentile(dists, 0.5),
+                  percentile(dists, 0.9)));
+    }
+
+    ClearShapeModel(id);
+}
+
+// ---------------------------------------------------------------- find_shape_models
+
+void testFindShapeModels()
+{
+    const cv::Mat templ = case1Template();
+    const cv::Mat test = readImage("case1/test.png");
+    if (templ.empty() || test.empty())
+        return;
+
+    // 模型 A：整个工件；模型 B：工件内部的一小块（必然与 A 重叠）
+    ShapeModelID a = kInvalidModelID;
+    CreateShapeModel(templ, 0, 0.0, 2 * CV_PI, deg2rad(2.0), "auto", "use_polarity",
+                     0.0, 0.0, &a);
+    const cv::Mat inner = templ(cv::Rect(75, 75, 120, 120)).clone();
+    ShapeModelID b = kInvalidModelID;
+    CreateShapeModel(inner, 0, 0.0, 2 * CV_PI, deg2rad(2.0), "auto", "use_polarity",
+                     0.0, 0.0, &b);
+
+    // 分开调用：两个模型会在同一个位置各报一个结果
+    std::vector<double> r1, c1, g1, s1, r2, c2, g2, s2;
+    FindShapeModel(test, a, 0.0, 2 * CV_PI, 0.5, 1, 0.5, "none", 0, 0.0, &r1, &c1, &g1, &s1);
+    FindShapeModel(test, b, 0.0, 2 * CV_PI, 0.5, 1, 0.5, "none", 0, 0.0, &r2, &c2, &g2, &s2);
+    check(!r1.empty() && !r2.empty(), "two models each find the instance separately",
+          fmt("A score %.3f at (%.0f,%.0f), B score %.3f at (%.0f,%.0f)",
+              s1.empty() ? 0.0 : s1[0], c1.empty() ? 0.0 : c1[0], r1.empty() ? 0.0 : r1[0],
+              s2.empty() ? 0.0 : s2[0], c2.empty() ? 0.0 : c2[0], r2.empty() ? 0.0 : r2[0]));
+
+    // 跨模型重叠抑制：把同一个模型传两次，两次的结果是完全一样的，
+    // 于是"有没有被抑制"可以精确判定，不需要挑阈值窗口。
+    std::vector<double> row, col, ang, score;
+    std::vector<int> model;
+    FindShapeModels(test, { a, a }, 0.0, 2 * CV_PI, 0.5, 2, 1.0, "none", 0, 0.0,
+                    &row, &col, &ang, &score, &model);
+    const bool same_spot = row.size() == 2 && row[0] == row[1] && col[0] == col[1] &&
+                           model[0] == 0 && model[1] == 1;
+    check(same_spot, "MaxOverlap=1: both entries report the same spot",
+          fmt("%zu results, models %d/%d", row.size(),
+              model.empty() ? -1 : model[0], model.size() < 2 ? -1 : model[1]));
+
+    // MaxOverlap=0.5：同一位置的重复结果必须被抑制掉。
+    // 这里断言的是"两条结果不会落在同一个点上"，而不是具体条数 ——
+    // 图上还能容纳几个互不重叠的位置取决于模板尺寸与图像尺寸
+    std::vector<double> row2, col2, ang2, score2;
+    std::vector<int> model2;
+    FindShapeModels(test, { a, a }, 0.0, 2 * CV_PI, 0.5, 2, 0.5, "none", 0, 0.0,
+                    &row2, &col2, &ang2, &score2, &model2);
+    const bool duplicated = row2.size() > 1 && row2[0] == row2[1] && col2[0] == col2[1];
+    check(!row2.empty() && !duplicated && row2.size() < row.size(),
+          "MaxOverlap=0.5: the duplicate at the same spot is suppressed",
+          fmt("%zu result(s) vs %zu without suppression, first (%.0f,%.0f)", row2.size(),
+              row.size(), row2.empty() ? 0.0 : row2[0], col2.empty() ? 0.0 : col2[0]));
+
+    // 两个不同模型一起查：Model 下标必须落在 [0,2) 且能对上位置
+    std::vector<double> rowM, colM, angM, scoreM;
+    std::vector<int> modelM;
+    FindShapeModels(test, { a, b }, 0.0, 2 * CV_PI, 0.5, 4, 0.5, "none", 0, 0.0,
+                    &rowM, &colM, &angM, &scoreM, &modelM);
+    bool indices_ok = !rowM.empty();
+    for (size_t i = 0; i < modelM.size() && indices_ok; ++i)
+        indices_ok = (modelM[i] == 0 || modelM[i] == 1);
+    check(indices_ok, "two different models: Model index identifies the source",
+          fmt("%zu result(s), models %d/%d/%d/%d", rowM.size(),
+              modelM.size() > 0 ? modelM[0] : -1, modelM.size() > 1 ? modelM[1] : -1,
+              modelM.size() > 2 ? modelM[2] : -1, modelM.size() > 3 ? modelM[3] : -1));
+
+    // 合并调用应当明显快于两次单独调用（少建一次响应图）。
+    // 注意 NumMatches 要给一个小值：NumMatches=0 时 NMS 是 O(n*k)，
+    // 上千个候选会淹没掉响应图的差异
+    std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
+    FindShapeModel(test, a, 0.0, 2 * CV_PI, 0.5, 1, 0.5, "none", 0, 0.0, &r1, &c1, &g1, &s1);
+    FindShapeModel(test, b, 0.0, 2 * CV_PI, 0.5, 1, 0.5, "none", 0, 0.0, &r2, &c2, &g2, &s2);
+    const double separate_ms = std::chrono::duration<double, std::milli>(
+                                   std::chrono::steady_clock::now() - t1).count();
+
+    std::vector<double> row3, col3, ang3, score3;
+    std::vector<int> model3;
+    std::chrono::steady_clock::time_point t2 = std::chrono::steady_clock::now();
+    FindShapeModels(test, { a, b }, 0.0, 2 * CV_PI, 0.5, 1, 0.5, "none", 0, 0.0,
+                    &row3, &col3, &ang3, &score3, &model3);
+    const double combined_top1_ms = std::chrono::duration<double, std::milli>(
+                                        std::chrono::steady_clock::now() - t2).count();
+    // ASan 会把响应图构建放大约 30 倍，两个分支的固定开销都被它主导，
+    // 比值失去意义 —— 那种构建下只要求"不比分开调用慢"
+#if defined(__SANITIZE_ADDRESS__)
+    const double budget = 1.0;
+#else
+    const double budget = 0.8;
+#endif
+    check(combined_top1_ms < separate_ms * budget, "combined call shares the response map",
+          fmt("%.0fms vs %.0fms for two separate calls (ratio %.2f)",
+              combined_top1_ms, separate_ms,
+              separate_ms > 0 ? combined_top1_ms / separate_ms : 0.0));
+
+    // NumMatches 是跨模型的 top-N
+    check(row3.size() == 1, "NumMatches=1 takes the best across models",
+          fmt("%zu result(s), Model=%d", row3.size(), model3.empty() ? -1 : model3[0]));
+
+    // 层数不同的模型要能一起查（内部按层数分组，各建一份响应图）
+    ShapeModelID c = kInvalidModelID;
+    CreateShapeModel(templ, 3, 0.0, 2 * CV_PI, deg2rad(5.0), "auto", "use_polarity",
+                     0.0, 0.0, &c);
+    std::vector<double> row4, col4, ang4, score4;
+    std::vector<int> model4;
+    FindShapeModels(test, { a, c }, 0.0, 2 * CV_PI, 0.5, 0, 0.5, "none", 0, 0.0,
+                    &row4, &col4, &ang4, &score4, &model4);
+    check(!row4.empty(), "models with different pyramid levels work in one call",
+          fmt("%zu result(s)", row4.size()));
+
+    // 异常路径
+    bool threw = false;
+    try
+    {
+        std::vector<double> rr, cc, aa, ss;
+        std::vector<int> mm;
+        FindShapeModels(test, {}, 0.0, 2 * CV_PI, 0.5, 1, 0.5, "none", 0, 0.0,
+                        &rr, &cc, &aa, &ss, &mm);
+    }
+    catch (const std::invalid_argument&)
+    {
+        threw = true;
+    }
+    check(threw, "empty ModelIDs throws");
+
+    ClearShapeModel(a);
+    ClearShapeModel(b);
+    ClearShapeModel(c);
+}
+
 // ---------------------------------------------------------------- case0 冒烟
 
 void testCase0()
@@ -692,6 +914,8 @@ int main(int argc, char** argv)
     testPaddingStress();
     testConcurrency();
     testContrastScale();
+    testContours();
+    testFindShapeModels();
     testCase0();
 
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

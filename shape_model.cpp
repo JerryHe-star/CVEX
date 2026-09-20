@@ -430,19 +430,94 @@ Canvas prepareCanvas(const cv::Mat& image, const std::vector<int>& T, int used_l
 
 // ---------------------------------------------------------------- 重叠率
 
+namespace {
+
+double cross2d(const cv::Point2f& o, const cv::Point2f& a, const cv::Point2f& b)
+{
+    return static_cast<double>(a.x - o.x) * (b.y - o.y) -
+           static_cast<double>(a.y - o.y) * (b.x - o.x);
+}
+
+/// 把多边形规整成一致的绕向（按有符号面积判断），裁剪算法依赖它
+void normalizeWinding(std::vector<cv::Point2f>& poly)
+{
+    double area = 0.0;
+    for (size_t i = 0; i < poly.size(); ++i)
+    {
+        const cv::Point2f& p = poly[i];
+        const cv::Point2f& q = poly[(i + 1) % poly.size()];
+        area += static_cast<double>(p.x) * q.y - static_cast<double>(q.x) * p.y;
+    }
+    if (area < 0.0)
+        std::reverse(poly.begin(), poly.end());
+}
+
+double polygonArea(const std::vector<cv::Point2f>& poly)
+{
+    double area = 0.0;
+    for (size_t i = 0; i < poly.size(); ++i)
+    {
+        const cv::Point2f& p = poly[i];
+        const cv::Point2f& q = poly[(i + 1) % poly.size()];
+        area += static_cast<double>(p.x) * q.y - static_cast<double>(q.x) * p.y;
+    }
+    return std::fabs(area) * 0.5;
+}
+
+/// Sutherland–Hodgman：用凸多边形 clip 裁剪凸多边形 subject（两个旋转矩形都是凸的）
+std::vector<cv::Point2f> clipConvexPolygon(const std::vector<cv::Point2f>& subject,
+                                           const std::vector<cv::Point2f>& clip)
+{
+    std::vector<cv::Point2f> out = subject;
+    for (size_t i = 0; i < clip.size() && !out.empty(); ++i)
+    {
+        const cv::Point2f a = clip[i];
+        const cv::Point2f b = clip[(i + 1) % clip.size()];
+        const std::vector<cv::Point2f> in = out;
+        out.clear();
+        for (size_t j = 0; j < in.size(); ++j)
+        {
+            const cv::Point2f p = in[j];
+            const cv::Point2f q = in[(j + 1) % in.size()];
+            const double sp = cross2d(a, b, p);
+            const double sq = cross2d(a, b, q);
+            if (sp >= 0.0)
+                out.push_back(p);
+            if ((sp > 0.0 && sq < 0.0) || (sp < 0.0 && sq > 0.0))
+            {
+                const double t = sp / (sp - sq);
+                out.push_back(cv::Point2f(static_cast<float>(p.x + t * (q.x - p.x)),
+                                          static_cast<float>(p.y + t * (q.y - p.y))));
+            }
+        }
+    }
+    return out;
+}
+
+} // namespace
+
 double rotatedOverlap(const cv::RotatedRect& a, const cv::RotatedRect& b)
 {
-    std::vector<cv::Point2f> intersection;
-    const int n = cv::rotatedRectangleIntersection(a, b, intersection);
-    if (n < 3)
-        return 0.0;
-    const double inter = std::fabs(cv::contourArea(intersection));
-    const double areaA = a.size.width * a.size.height;
-    const double areaB = b.size.width * b.size.height;
+    const double areaA = static_cast<double>(a.size.width) * a.size.height;
+    const double areaB = static_cast<double>(b.size.width) * b.size.height;
     const double denom = std::min(areaA, areaB);
     if (denom <= 0.0)
         return 0.0;
-    return inter / denom;
+
+    // 用 Sutherland–Hodgman 自己求交，而不是 cv::rotatedRectangleIntersection：
+    // 后者对**完全重合**的两个矩形会返回"无交点"（角点落在对方边界上时，
+    // 点在多边形内的判定不成立），而"两个模型报在同一位置"正是多模型查找
+    // 最需要抑制的情况 —— 用它会漏掉这类重复。
+    std::vector<cv::Point2f> pa(4), pb(4);
+    a.points(pa.data());
+    b.points(pb.data());
+    normalizeWinding(pa);
+    normalizeWinding(pb);
+
+    const std::vector<cv::Point2f> inter = clipConvexPolygon(pa, pb);
+    if (inter.size() < 3)
+        return 0.0;
+    return polygonArea(inter) / denom;
 }
 
 } // namespace
@@ -573,7 +648,347 @@ void CreateShapeModel(const cv::Mat& Template,
     *ModelID = registerModel(model);
 }
 
-// ---------------------------------------------------------------- FindShapeModel
+// ---------------------------------------------------------------- Find 实现
+
+namespace detail {
+
+namespace {
+
+/// MinScore 归一化：Halcon 是 0~1；沿用本仓库 0~100 习惯的调用方给个警告
+double normalizeMinScore(double min_score)
+{
+    if (min_score > 1.0 && min_score <= 100.0)
+    {
+        warnOnce("minscore:percent",
+                 "MinScore > 1 is interpreted as a percentage (0~100); pass 0~1 to be explicit.");
+        min_score /= 100.0;
+    }
+    if (min_score < 0.0 || min_score > 1.0)
+    {
+        warnOnce("minscore:clamped", "MinScore out of [0,1], clamped");
+        min_score = std::min(std::max(min_score, 0.0), 1.0);
+    }
+    return min_score;
+}
+
+bool resolveSubPixel(const std::string& sub_pixel)
+{
+    const std::string sp = toLowerTrimmed(sub_pixel);
+    if (sp.empty() || sp == "none")
+        return false;
+    if (sp == "least_squares" || sp == "interpolation")
+        return true;
+    if (sp.compare(0, 15, "max_deformation") == 0)
+    {
+        warnOnce("subpixel:deformation",
+                 "SubPixel=\"max_deformation\" is not supported, falling back to "
+                 "least_squares refinement");
+        return true;
+    }
+    warnOnce("subpixel:unknown",
+             "unknown SubPixel \"" + sub_pixel + "\", treated as \"least_squares\"");
+    return true;
+}
+
+void checkGreediness(double greediness)
+{
+    if (greediness < 0.0 || greediness > 1.0)
+        warnOnce("greediness:range", "Greediness out of [0,1], ignored anyway");
+    else if (greediness > 0.0)
+        warnOnce("greediness:ignored",
+                 "Greediness has no effect here: this implementation has no early termination, "
+                 "the parameter only trades speed for recall in Halcon.");
+}
+
+struct Candidate
+{
+    double col = 0, row = 0;      ///< 原图坐标
+    double angle_deg = 0;
+    double score = 0;
+    size_t model_index = 0;       ///< 在 models 里的下标
+    size_t template_id = 0;
+    int group = 0;                ///< 响应图分组（同一组的模型共用一份 canvas / scene）
+    cv::Size box;                 ///< level-0 模板 bbox，用于重叠抑制
+};
+
+/// 收集一个模型的匹配结果并换算到原图坐标（含角度范围过滤）
+void collectModelMatches(const std::shared_ptr<Model>& model, size_t model_index, int group,
+                         const Canvas& canvas, const std::vector<line2Dup::Match>& raw,
+                         double start_deg, double extent_deg,
+                         std::vector<Candidate>& candidates)
+{
+    const double tol_deg = 0.5 * model->angle_step_deg + 1e-9;
+
+    std::vector<size_t> in_range;
+    in_range.reserve(raw.size());
+    for (size_t i = 0; i < raw.size(); ++i)
+    {
+        const double angle_deg = model->angles_deg[raw[i].template_id];
+        if (angleInRange(angle_deg, start_deg, extent_deg, tol_deg))
+            in_range.push_back(i);
+    }
+
+    const bool filter_ok = !in_range.empty();
+    if (!filter_ok && !raw.empty())
+    {
+        warnOnce("find:angle_empty",
+                 "a requested angle range does not intersect a model's angle table; "
+                 "the angle filter is disabled for it in this call");
+    }
+
+    if (filter_ok)
+    {
+        for (size_t k = 0; k < in_range.size(); ++k)
+        {
+            const line2Dup::Match& m = raw[in_range[k]];
+            const std::vector<line2Dup::Template>& tp =
+                model->detector->getTemplates(model->class_id, m.template_id);
+            Candidate c;
+            c.col = static_cast<double>(m.x) - canvas.pad_left - tp[0].tl_x +
+                    model->train_width / 2.0;
+            c.row = static_cast<double>(m.y) - canvas.pad_top - tp[0].tl_y +
+                    model->train_height / 2.0;
+            c.angle_deg = model->angles_deg[m.template_id];
+            c.score = m.similarity / 100.0;
+            c.model_index = model_index;
+            c.template_id = static_cast<size_t>(m.template_id);
+            c.group = group;
+            c.box = cv::Size(tp[0].width, tp[0].height);
+            candidates.push_back(c);
+        }
+        return;
+    }
+
+    // 请求的角度范围与模型的角度表没有交集：退回全范围（已警告）
+    for (size_t i = 0; i < raw.size(); ++i)
+    {
+        const line2Dup::Match& m = raw[i];
+        const std::vector<line2Dup::Template>& tp =
+            model->detector->getTemplates(model->class_id, m.template_id);
+        Candidate c;
+        c.col = static_cast<double>(m.x) - canvas.pad_left - tp[0].tl_x +
+                model->train_width / 2.0;
+        c.row = static_cast<double>(m.y) - canvas.pad_top - tp[0].tl_y +
+                model->train_height / 2.0;
+        c.angle_deg = model->angles_deg[m.template_id];
+        c.score = m.similarity / 100.0;
+        c.model_index = model_index;
+        c.template_id = static_cast<size_t>(m.template_id);
+        c.group = group;
+        c.box = cv::Size(tp[0].width, tp[0].height);
+        candidates.push_back(c);
+    }
+}
+
+} // namespace
+
+void findImpl(const cv::Mat& image,
+              const std::vector<std::shared_ptr<Model>>& models,
+              double angle_start_rad, double angle_extent_rad,
+              double min_score_raw, int num_matches, double max_overlap,
+              const std::string& sub_pixel, int num_levels, double greediness,
+              std::vector<FoundInstance>& out)
+{
+    out.clear();
+    if (models.empty())
+        return;
+
+    const double min_score = normalizeMinScore(min_score_raw);
+    const bool do_subpixel = resolveSubPixel(sub_pixel);
+    checkGreediness(greediness);
+    const double start_deg = rad2deg(angle_start_rad);
+    const double extent_deg = rad2deg(angle_extent_rad);
+
+    // 按金字塔层数分组：只有层数相同（即 T 相同）的模型才能共用一份响应图。
+    // 这决定了 find_shape_models 相对多次 find_shape_model 省下的开销 ——
+    // 建响应图通常比模板匹配本身贵一个数量级。
+    std::vector<int> group_of(models.size(), 0);
+    std::vector<int> group_levels;
+    std::vector<std::vector<size_t>> groups;
+    for (size_t i = 0; i < models.size(); ++i)
+    {
+        const int lv = models[i]->pyramid_levels;
+        size_t g = 0;
+        for (; g < group_levels.size(); ++g)
+            if (group_levels[g] == lv)
+                break;
+        if (g == group_levels.size())
+        {
+            group_levels.push_back(lv);
+            groups.push_back(std::vector<size_t>());
+        }
+        groups[g].push_back(i);
+        group_of[i] = static_cast<int>(g);
+    }
+
+    std::vector<Candidate> candidates;
+    std::vector<Canvas> canvases(groups.size());
+
+    for (size_t g = 0; g < groups.size(); ++g)
+    {
+        const int pyramid_levels = group_levels[g];
+        int used_levels = (num_levels > 0) ? std::min(num_levels, pyramid_levels) : pyramid_levels;
+        used_levels = std::max(used_levels, 1);
+
+        // padding 取组内所有模型、所有模板在各层的最大值（一份 canvas 服务整组）
+        std::vector<int> maxTemplW(used_levels, 0);
+        std::vector<int> maxTemplH(used_levels, 0);
+        for (size_t k = 0; k < groups[g].size(); ++k)
+        {
+            const std::shared_ptr<Model>& m = models[groups[g][k]];
+            const int n = m->detector->numTemplates(m->class_id);
+            for (int t = 0; t < n; ++t)
+            {
+                const std::vector<line2Dup::Template>& tp =
+                    m->detector->getTemplates(m->class_id, t);
+                for (int l = 0; l < used_levels && l < static_cast<int>(tp.size()); ++l)
+                {
+                    maxTemplW[l] = std::max(maxTemplW[l], tp[l].width);
+                    maxTemplH[l] = std::max(maxTemplH[l], tp[l].height);
+                }
+            }
+        }
+
+        canvases[g] = prepareCanvas(image, models[groups[g][0]]->T, used_levels,
+                                    maxTemplW, maxTemplH);
+
+        // 整组共用一份响应图
+        const line2Dup::Detector::Memories memories =
+            models[groups[g][0]]->detector->buildMemories(canvases[g].image, cv::Mat(),
+                                                          used_levels);
+
+        for (size_t k = 0; k < groups[g].size(); ++k)
+        {
+            const std::shared_ptr<Model>& m = models[groups[g][k]];
+            const std::vector<line2Dup::Match> raw =
+                m->detector->matchMemories(memories, static_cast<float>(min_score * 100.0),
+                                           std::vector<std::string>(1, m->class_id));
+            if (raw.empty())
+                continue;
+            collectModelMatches(m, groups[g][k], static_cast<int>(g), canvases[g], raw,
+                                start_deg, extent_deg, candidates);
+        }
+    }
+
+    if (candidates.empty())
+        return;
+
+    if (num_matches == 0 && candidates.size() > 20000)
+        warnOnce("find:many",
+                 "NumMatches=0 with more than 20000 candidates: overlap suppression is O(n*k)");
+
+    // 跨模型统一按分数降序（确定性的全序，避免同样的输入给出不同结果）
+    std::stable_sort(candidates.begin(), candidates.end(),
+                     [](const Candidate& a, const Candidate& b) {
+                         if (a.score != b.score)
+                             return a.score > b.score;
+                         if (a.model_index != b.model_index)
+                             return a.model_index < b.model_index;
+                         if (a.template_id != b.template_id)
+                             return a.template_id < b.template_id;
+                         if (a.col != b.col)
+                             return a.col < b.col;
+                         return a.row < b.row;
+                     });
+
+    // 贪心 NMS + top-k。重叠判定用旋转框，且**跨模型**生效 ——
+    // 这正是 Halcon find_shape_models 的语义：两个不同模型不能在同一位置各报一个结果。
+    std::vector<Candidate> kept;
+    for (size_t i = 0; i < candidates.size(); ++i)
+    {
+        if (num_matches > 0 && static_cast<int>(kept.size()) >= num_matches)
+            break;
+
+        const Candidate& c = candidates[i];
+        bool ok = true;
+        if (max_overlap < 1.0)
+        {
+            const cv::RotatedRect rc(
+                cv::Point2f(static_cast<float>(c.col), static_cast<float>(c.row)),
+                cv::Size2f(static_cast<float>(c.box.width), static_cast<float>(c.box.height)),
+                static_cast<float>(-c.angle_deg));
+            for (size_t k = 0; k < kept.size() && ok; ++k)
+            {
+                const cv::RotatedRect rk(
+                    cv::Point2f(static_cast<float>(kept[k].col), static_cast<float>(kept[k].row)),
+                    cv::Size2f(static_cast<float>(kept[k].box.width),
+                               static_cast<float>(kept[k].box.height)),
+                    static_cast<float>(-kept[k].angle_deg));
+                if (rotatedOverlap(rc, rk) > max_overlap)
+                    ok = false;
+            }
+        }
+        if (ok)
+            kept.push_back(c);
+    }
+
+    if (kept.empty())
+        return;
+
+    // 亚像素精修：每个分组的 scene 只建一次，逐个候选求解（放在 NMS 之后，只对保留项做）
+    if (do_subpixel)
+    {
+        std::vector<std::shared_ptr<IcpScene>> scenes(groups.size());
+        for (size_t i = 0; i < kept.size(); ++i)
+        {
+            Candidate& c = kept[i];
+            const std::shared_ptr<Model>& model = models[c.model_index];
+            const Canvas& canvas = canvases[c.group];
+            const std::vector<line2Dup::Template>& tp =
+                model->detector->getTemplates(model->class_id,
+                                              static_cast<int>(c.template_id));
+
+            // 当前整像素位姿下，模板特征在 canvas 坐标系中的位置
+            const int raw_x = static_cast<int>(c.col + canvas.pad_left + tp[0].tl_x -
+                                               model->train_width / 2.0 + 0.5);
+            const int raw_y = static_cast<int>(c.row + canvas.pad_top + tp[0].tl_y -
+                                               model->train_height / 2.0 + 0.5);
+            std::vector<cv::Point2f> model_points(tp[0].features.size());
+            for (size_t f = 0; f < tp[0].features.size(); ++f)
+            {
+                model_points[f] = cv::Point2f(static_cast<float>(tp[0].features[f].x + raw_x),
+                                              static_cast<float>(tp[0].features[f].y + raw_y));
+            }
+
+            if (!scenes[c.group])
+                scenes[c.group] = std::make_shared<IcpScene>(canvas.image);
+
+            const double pivot_x = c.col + canvas.pad_left;
+            const double pivot_y = c.row + canvas.pad_top;
+            const IcpRefineResult r = scenes[c.group]->refine(model_points, pivot_x, pivot_y);
+            if (!r.ok || r.fitness < kIcpMinFitness)
+                continue;
+
+            const double shift = std::sqrt((r.pivot_x - pivot_x) * (r.pivot_x - pivot_x) +
+                                           (r.pivot_y - pivot_y) * (r.pivot_y - pivot_y));
+            if (shift > kIcpMaxShiftPx || std::fabs(r.dangle_rad) > kIcpMaxAngleRad)
+            {
+                warnOnce("icp:rejected",
+                         "ICP refinement moved the pose too far, keeping the pixel-accurate pose");
+                continue;
+            }
+
+            c.col = r.pivot_x - canvas.pad_left;
+            c.row = r.pivot_y - canvas.pad_top;
+            c.angle_deg += rad2deg(r.dangle_rad);
+        }
+    }
+
+    out.reserve(kept.size());
+    for (size_t i = 0; i < kept.size(); ++i)
+    {
+        FoundInstance fi;
+        fi.col = kept[i].col;
+        fi.row = kept[i].row;
+        fi.angle_deg = normalize180(kept[i].angle_deg);
+        fi.score = kept[i].score;
+        fi.model_index = kept[i].model_index;
+        fi.template_id = kept[i].template_id;
+        out.push_back(fi);
+    }
+}
+
+} // namespace detail
 
 void FindShapeModel(const cv::Mat& Image,
                     ShapeModelID ModelID,
@@ -599,248 +1014,132 @@ void FindShapeModel(const cv::Mat& Image,
     Angle->clear();
     Score->clear();
 
+    if (NumMatches < 0)
+        throw std::invalid_argument("FindShapeModel: NumMatches must be >= 0");
+
     const std::shared_ptr<Model> model = findModel(ModelID);
     const cv::Mat image = toSupportedImage(Image, "Image");
 
+    std::vector<FoundInstance> found;
+    findImpl(image, std::vector<std::shared_ptr<Model>>(1, model),
+             AngleStart, AngleExtent, MinScore, NumMatches, MaxOverlap,
+             SubPixel, NumLevels, Greediness, found);
+
+    Row->reserve(found.size());
+    Column->reserve(found.size());
+    Angle->reserve(found.size());
+    Score->reserve(found.size());
+    for (size_t i = 0; i < found.size(); ++i)
+    {
+        Row->push_back(found[i].row);
+        Column->push_back(found[i].col);
+        Angle->push_back(deg2rad(found[i].angle_deg));
+        Score->push_back(found[i].score);
+    }
+}
+
+void FindShapeModels(const cv::Mat& Image,
+                     const std::vector<ShapeModelID>& ModelIDs,
+                     double AngleStart,
+                     double AngleExtent,
+                     double MinScore,
+                     int NumMatches,
+                     double MaxOverlap,
+                     const std::string& SubPixel,
+                     int NumLevels,
+                     double Greediness,
+                     std::vector<double>* Row,
+                     std::vector<double>* Column,
+                     std::vector<double>* Angle,
+                     std::vector<double>* Score,
+                     std::vector<int>* Model)
+{
+    using namespace detail;
+
+    if (Row == NULL || Column == NULL || Angle == NULL || Score == NULL || Model == NULL)
+        throw std::invalid_argument("FindShapeModels: output pointers must not be null");
+    Row->clear();
+    Column->clear();
+    Angle->clear();
+    Score->clear();
+    Model->clear();
+
+    if (ModelIDs.empty())
+        throw std::invalid_argument("FindShapeModels: ModelIDs must not be empty");
     if (NumMatches < 0)
-        throw std::invalid_argument("FindShapeModel: NumMatches must be >= 0");
-    if (Greediness < 0.0 || Greediness > 1.0)
-        warnOnce("greediness:range", "Greediness out of [0,1], ignored anyway");
-    else if (Greediness > 0.0)
-        warnOnce("greediness:ignored",
-                 "Greediness has no effect here: this implementation has no early termination, "
-                 "the parameter only trades speed for recall in Halcon.");
+        throw std::invalid_argument("FindShapeModels: NumMatches must be >= 0");
 
-    // MinScore：Halcon 是 0~1；沿用本仓库 0~100 习惯的调用方给个警告
-    double min_score = MinScore;
-    if (min_score > 1.0 && min_score <= 100.0)
+    const cv::Mat image = toSupportedImage(Image, "Image");
+
+    // 句柄 → 模型；一次调用里重复传同一个模型是允许的（各自独立上报）。
+    // 注意：这里必须写全 detail::Model，因为形参 Model 遮蔽了同名类型
+    std::vector<std::shared_ptr<detail::Model>> models;
+    models.reserve(ModelIDs.size());
+    for (size_t i = 0; i < ModelIDs.size(); ++i)
+        models.push_back(findModel(ModelIDs[i]));
+
+    std::vector<FoundInstance> found;
+    findImpl(image, models, AngleStart, AngleExtent, MinScore, NumMatches, MaxOverlap,
+             SubPixel, NumLevels, Greediness, found);
+
+    Row->reserve(found.size());
+    Column->reserve(found.size());
+    Angle->reserve(found.size());
+    Score->reserve(found.size());
+    Model->reserve(found.size());
+    for (size_t i = 0; i < found.size(); ++i)
     {
-        warnOnce("minscore:percent",
-                 "MinScore > 1 is interpreted as a percentage (0~100); pass 0~1 to be explicit.");
-        min_score /= 100.0;
+        Row->push_back(found[i].row);
+        Column->push_back(found[i].col);
+        Angle->push_back(deg2rad(found[i].angle_deg));
+        Score->push_back(found[i].score);
+        Model->push_back(static_cast<int>(found[i].model_index));
     }
-    if (min_score < 0.0 || min_score > 1.0)
+}
+
+// ---------------------------------------------------------------- GetShapeModelContours
+
+void GetShapeModelContours(ShapeModelID ModelID, int Level, std::vector<cv::Point2f>* Contours)
+{
+    using namespace detail;
+
+    if (Contours == NULL)
+        throw std::invalid_argument("GetShapeModelContours: Contours must not be null");
+    Contours->clear();
+
+    const std::shared_ptr<Model> model = findModel(ModelID);
+    if (Level < 1 || Level > model->pyramid_levels)
+        throw std::invalid_argument(
+            "GetShapeModelContours: Level must be in [1, model NumLevels] (" +
+            std::to_string(model->pyramid_levels) + ")");
+
+    const int l = Level - 1;
+    const std::vector<line2Dup::Template>& tp =
+        model->detector->getTemplates(model->class_id, 0);
+    if (l >= static_cast<int>(tp.size()))
+        throw std::invalid_argument("GetShapeModelContours: Level out of range");
+
+    const line2Dup::Template& templ = tp[l];
+
+    // 参考点（模型原点）= 训练图像中心；坐标相对原点，与 Halcon 一致，
+    // 因此可以直接用 vector_angle_to_rigid(0,0,0 → Row,Column,Angle) 那套方式变换到实例上
+    const double cx = (model->train_width >> l) / 2.0;
+    const double cy = (model->train_height >> l) / 2.0;
+
+    // 模板 0 对应 angles_deg[0] 的旋转；把它转回参考姿态（Halcon 的模型轮廓是参考姿态）
+    const double a = deg2rad(model->angles_deg.empty() ? 0.0 : model->angles_deg[0]);
+    const double ca = std::cos(a);
+    const double sa = std::sin(a);
+
+    Contours->reserve(templ.features.size());
+    for (size_t f = 0; f < templ.features.size(); ++f)
     {
-        warnOnce("minscore:clamped", "MinScore out of [0,1], clamped");
-        min_score = std::min(std::max(min_score, 0.0), 1.0);
-    }
-
-    // SubPixel
-    bool do_subpixel = false;
-    {
-        const std::string sp = toLowerTrimmed(SubPixel);
-        if (sp.empty() || sp == "none")
-            do_subpixel = false;
-        else if (sp == "least_squares" || sp == "interpolation")
-            do_subpixel = true;
-        else if (sp.compare(0, 15, "max_deformation") == 0)
-        {
-            warnOnce("subpixel:deformation",
-                     "SubPixel=\"max_deformation\" is not supported, falling back to "
-                     "least_squares refinement");
-            do_subpixel = true;
-        }
-        else
-        {
-            warnOnce("subpixel:unknown",
-                     "unknown SubPixel \"" + SubPixel + "\", treated as \"least_squares\"");
-            do_subpixel = true;
-        }
-    }
-
-    // 使用层数：只用最精细的 NumLevels 层
-    int used_levels = model->pyramid_levels;
-    if (NumLevels > 0)
-        used_levels = std::min(NumLevels, model->pyramid_levels);
-    used_levels = std::max(used_levels, 1);
-
-    // 每个模板的 bbox 不同，padding 按各层最大值算
-    const size_t num_templates =
-        static_cast<size_t>(model->detector->numTemplates(model->class_id));
-    std::vector<int> maxTemplW(used_levels, 0);
-    std::vector<int> maxTemplH(used_levels, 0);
-    std::vector<cv::Size> templ_size(num_templates, cv::Size(0, 0));
-    for (size_t t = 0; t < num_templates; ++t)
-    {
-        const std::vector<line2Dup::Template>& tp =
-            model->detector->getTemplates(model->class_id, static_cast<int>(t));
-        templ_size[t] = cv::Size(tp[0].width, tp[0].height);
-        for (int l = 0; l < used_levels && l < static_cast<int>(tp.size()); ++l)
-        {
-            maxTemplW[l] = std::max(maxTemplW[l], tp[l].width);
-            maxTemplH[l] = std::max(maxTemplH[l], tp[l].height);
-        }
-    }
-
-    const Canvas canvas = prepareCanvas(image, model->T, used_levels, maxTemplW, maxTemplH);
-
-    const std::vector<line2Dup::Match> raw =
-        model->detector->match(canvas.image, static_cast<float>(min_score * 100.0),
-                               std::vector<std::string>(1, model->class_id), cv::Mat(),
-                               used_levels);
-
-    if (raw.empty())
-        return;
-
-    // 换算到原图坐标 + 角度范围过滤
-    const double start_deg = rad2deg(AngleStart);
-    const double extent_deg = rad2deg(AngleExtent);
-    const double tol_deg = 0.5 * model->angle_step_deg + 1e-9;
-
-    struct Candidate
-    {
-        double col, row;      ///< 原图坐标
-        double angle_deg;
-        double score;
-        size_t template_id;
-    };
-
-    std::vector<Candidate> candidates;
-    candidates.reserve(raw.size());
-    bool any_angle_in_range = false;
-    for (size_t i = 0; i < raw.size(); ++i)
-    {
-        const line2Dup::Match& m = raw[i];
-        const std::vector<line2Dup::Template>& tp =
-            model->detector->getTemplates(model->class_id, m.template_id);
-        const double angle_deg = model->angles_deg[m.template_id];
-        if (angleInRange(angle_deg, start_deg, extent_deg, tol_deg))
-            any_angle_in_range = true;
-        else
-            continue;
-
-        Candidate c;
-        c.col = static_cast<double>(m.x) - canvas.pad_left - tp[0].tl_x +
-                model->train_width / 2.0;
-        c.row = static_cast<double>(m.y) - canvas.pad_top - tp[0].tl_y +
-                model->train_height / 2.0;
-        c.angle_deg = angle_deg;
-        c.score = m.similarity / 100.0;
-        c.template_id = static_cast<size_t>(m.template_id);
-        candidates.push_back(c);
-    }
-
-    if (!any_angle_in_range)
-    {
-        warnOnce("find:angle_empty",
-                 "the requested angle range does not intersect the model's angle table; "
-                 "the angle filter is disabled for this call");
-        for (size_t i = 0; i < raw.size(); ++i)
-        {
-            const line2Dup::Match& m = raw[i];
-            const std::vector<line2Dup::Template>& tp =
-                model->detector->getTemplates(model->class_id, m.template_id);
-            Candidate c;
-            c.col = static_cast<double>(m.x) - canvas.pad_left - tp[0].tl_x +
-                    model->train_width / 2.0;
-            c.row = static_cast<double>(m.y) - canvas.pad_top - tp[0].tl_y +
-                    model->train_height / 2.0;
-            c.angle_deg = model->angles_deg[m.template_id];
-            c.score = m.similarity / 100.0;
-            c.template_id = static_cast<size_t>(m.template_id);
-            candidates.push_back(c);
-        }
-    }
-
-    if (candidates.empty())
-        return;
-
-    if (NumMatches == 0 && candidates.size() > 20000)
-        warnOnce("find:many",
-                 "NumMatches=0 with more than 20000 candidates: overlap suppression is O(n*k)");
-
-    // 贪心 NMS + top-k（候选已按分数降序）。重叠判定用旋转框，
-    // 角度符号对交集面积没有影响（两个框用同一约定）。
-    std::vector<Candidate> kept;
-    for (size_t i = 0; i < candidates.size(); ++i)
-    {
-        if (NumMatches > 0 && static_cast<int>(kept.size()) >= NumMatches)
-            break;
-
-        const Candidate& c = candidates[i];
-        bool ok = true;
-        if (MaxOverlap < 1.0)
-        {
-            const cv::Size s = templ_size[c.template_id];
-            const cv::RotatedRect rc(cv::Point2f(static_cast<float>(c.col),
-                                                 static_cast<float>(c.row)),
-                                     cv::Size2f(static_cast<float>(s.width),
-                                                static_cast<float>(s.height)),
-                                     static_cast<float>(-c.angle_deg));
-            for (size_t k = 0; k < kept.size() && ok; ++k)
-            {
-                const cv::Size sk = templ_size[kept[k].template_id];
-                const cv::RotatedRect rk(cv::Point2f(static_cast<float>(kept[k].col),
-                                                     static_cast<float>(kept[k].row)),
-                                         cv::Size2f(static_cast<float>(sk.width),
-                                                    static_cast<float>(sk.height)),
-                                         static_cast<float>(-kept[k].angle_deg));
-                if (rotatedOverlap(rc, rk) > MaxOverlap)
-                    ok = false;
-            }
-        }
-        if (ok)
-            kept.push_back(c);
-    }
-
-    if (kept.empty())
-        return;
-
-    // 亚像素精修：scene 只建一次，逐个候选求解（放在 NMS 之后，只对保留项做）
-    if (do_subpixel)
-    {
-        IcpScene scene(canvas.image);
-
-        for (size_t i = 0; i < kept.size(); ++i)
-        {
-            Candidate& c = kept[i];
-            const std::vector<line2Dup::Template>& tp =
-                model->detector->getTemplates(model->class_id,
-                                              static_cast<int>(c.template_id));
-
-            // 当前整像素位姿下，模板特征在 canvas 坐标系中的位置
-            const int raw_x = static_cast<int>(c.col + canvas.pad_left + tp[0].tl_x -
-                                               model->train_width / 2.0 + 0.5);
-            const int raw_y = static_cast<int>(c.row + canvas.pad_top + tp[0].tl_y -
-                                               model->train_height / 2.0 + 0.5);
-            std::vector<cv::Point2f> model_points(tp[0].features.size());
-            for (size_t f = 0; f < tp[0].features.size(); ++f)
-            {
-                model_points[f] = cv::Point2f(static_cast<float>(tp[0].features[f].x + raw_x),
-                                              static_cast<float>(tp[0].features[f].y + raw_y));
-            }
-
-            const double pivot_x = c.col + canvas.pad_left;
-            const double pivot_y = c.row + canvas.pad_top;
-            const IcpRefineResult r = scene.refine(model_points, pivot_x, pivot_y);
-            if (!r.ok || r.fitness < kIcpMinFitness)
-                continue;
-
-            const double shift = std::sqrt((r.pivot_x - pivot_x) * (r.pivot_x - pivot_x) +
-                                           (r.pivot_y - pivot_y) * (r.pivot_y - pivot_y));
-            if (shift > kIcpMaxShiftPx || std::fabs(r.dangle_rad) > kIcpMaxAngleRad)
-            {
-                warnOnce("icp:rejected",
-                         "ICP refinement moved the pose too far, keeping the pixel-accurate pose");
-                continue;
-            }
-
-            c.col = r.pivot_x - canvas.pad_left;
-            c.row = r.pivot_y - canvas.pad_top;
-            c.angle_deg += rad2deg(r.dangle_rad);
-        }
-    }
-
-    Row->reserve(kept.size());
-    Column->reserve(kept.size());
-    Angle->reserve(kept.size());
-    Score->reserve(kept.size());
-    for (size_t i = 0; i < kept.size(); ++i)
-    {
-        Row->push_back(kept[i].row);
-        Column->push_back(kept[i].col);
-        Angle->push_back(deg2rad(normalize180(kept[i].angle_deg)));
-        Score->push_back(kept[i].score);
+        const double px = templ.features[f].x + templ.tl_x - cx;
+        const double py = templ.features[f].y + templ.tl_y - cy;
+        // 图像绕中心旋转 +a ≡ 点的坐标绕中心旋转 -a；这里做逆变换
+        const double x = ca * px - sa * py;
+        const double y = sa * px + ca * py;
+        Contours->push_back(cv::Point2f(static_cast<float>(x), static_cast<float>(y)));
     }
 }
 

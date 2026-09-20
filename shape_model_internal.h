@@ -56,6 +56,31 @@ void writeModelBytes(const Model& model, std::string& out);
 /// 解析字节流；失败时抛 std::runtime_error
 std::shared_ptr<Model> readModelBytes(const char* data, size_t size);
 
+// ---------------------------------------------------------------- 查找实现
+
+/// 一条查找结果（FindShapeModel / FindShapeModels 共用）
+struct FoundInstance
+{
+    double col = 0;         ///< 原图列坐标（模型参考点）
+    double row = 0;
+    double angle_deg = 0;   ///< 已归一到 (-180, 180]
+    double score = 0;       ///< 0~1
+    size_t model_index = 0; ///< 对应传入 models 的下标
+    size_t template_id = 0;
+};
+
+/**
+ * 查找实现：在 image 中查找 models 里的所有模型，跨模型统一做重叠抑制。
+ * 各模型按金字塔层数分组，同组共用一份响应图与 canvas。
+ * 参数归一化（MinScore、SubPixel、Greediness 的告警）也在这里做。
+ */
+void findImpl(const cv::Mat& image,
+              const std::vector<std::shared_ptr<Model>>& models,
+              double angle_start_rad, double angle_extent_rad,
+              double min_score_raw, int num_matches, double max_overlap,
+              const std::string& sub_pixel, int num_levels, double greediness,
+              std::vector<FoundInstance>& out);
+
 // ---------------------------------------------------------------- 亚像素精修
 struct IcpRefineResult
 {

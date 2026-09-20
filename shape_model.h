@@ -123,6 +123,60 @@ SBM_EXPORTS void FindShapeModel(const cv::Mat& Image,
                                 std::vector<double>* Score);
 
 /**
+ * @brief 一次在图像中查找多个模型（对应 Halcon find_shape_models）
+ *
+ * 与连续调用多次 FindShapeModel 的区别（两点都是 Halcon 的语义）：
+ *   1. **重叠抑制跨模型生效**：两个不同模型不会在同一位置各报一个结果，
+ *      所以可以直接用来回答"这里是 A 还是 B"；
+ *   2. **响应图只构建一次**：金层数（金字塔层数）相同的模型共用一份预处理结果，
+ *      而建响应图通常比模板匹配本身贵一个数量级。
+ *      层数不同的模型会自动分成多组，各组各建一份。
+ *
+ * @param ModelIDs  模型句柄数组
+ * @param Row Column Angle Score 输出：四条平行数组，一条结果一个元素
+ * @param Model     输出：每条结果属于 ModelIDs 的下标（Halcon 的 Model / ModelIndex）
+ *
+ * 参数含义与 FindShapeModel 完全一致，都是对所有模型统一生效（Halcon 里这些参数
+ * 可以传成"每模型一个值"的 tuple，本接口暂不支持，需要时请分开调用）。
+ * NumMatches 的语义与 Halcon 的"单值"形式一致：跨模型取前 N 名；
+ * 想要"每个模型各 N 个"请分别调用。
+ *
+ * @throws std::invalid_argument 句柄非法、句柄数组为空、输出指针为空
+ */
+SBM_EXPORTS void FindShapeModels(const cv::Mat& Image,
+                                 const std::vector<ShapeModelID>& ModelIDs,
+                                 double AngleStart,
+                                 double AngleExtent,
+                                 double MinScore,
+                                 int NumMatches,
+                                 double MaxOverlap,
+                                 const std::string& SubPixel,
+                                 int NumLevels,
+                                 double Greediness,
+                                 std::vector<double>* Row,
+                                 std::vector<double>* Column,
+                                 std::vector<double>* Angle,
+                                 std::vector<double>* Score,
+                                 std::vector<int>* Model);
+
+/**
+ * @brief 取模型的特征点（对应 Halcon get_shape_model_contours）
+ *
+ * Halcon 返回的是模型区域边界的 XLD 轮廓；本库的模型是**特征点集**（梯度方向上的
+ * 边缘点），没有存区域边界，所以返回的是这些特征点本身。用法与 Halcon 一致：
+ * 坐标相对**模型原点**（模板图像中心），因此可以直接套
+ * `vector_angle_to_rigid(0, 0, 0, Row, Column, Angle)` 那套变换把轮廓叠到实例上。
+ *
+ * @param ModelID   模型句柄
+ * @param Level     金字塔层，1 = 全分辨率（Halcon 的编号方式），最大为模型的 NumLevels
+ * @param Contours  输出：特征点，坐标单位是第 Level 层的像素
+ *
+ * @throws std::invalid_argument 句柄非法、Level 超出范围、输出指针为空
+ */
+SBM_EXPORTS void GetShapeModelContours(ShapeModelID ModelID, int Level,
+                                       std::vector<cv::Point2f>* Contours);
+
+/**
  * @brief 释放模型（对应 Halcon clear_shape_model）。
  *        传入非法句柄不会抛异常，只是什么都不做（便于清理路径重复调用）。
  */

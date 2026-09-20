@@ -1047,17 +1047,16 @@ Detector::Detector(int num_features, std::vector<int> T, float weak_thresh, floa
     T_at_level = T;
 }
 
-std::vector<Match> Detector::match(Mat source, float threshold,
-                                   const std::vector<std::string> &class_ids, const Mat mask,
-                                   int levels) const
+Detector::Memories Detector::buildMemories(const Mat &source, const Mat &mask, int levels) const
 {
-    Timer timer;
-    std::vector<Match> matches;
+    Memories memories;
 
     // levels <= 0（或超范围）表示使用全部金字塔层；
     // 传更小的值则只从第 levels-1 层（较精细的一层）开始搜索，
     // 省掉更粗层的响应图构建时间，代价是初筛更慢、召回略降。
     const int used_levels = (levels > 0 && levels < pyramid_levels) ? levels : pyramid_levels;
+    memories.levels = used_levels;
+    memories.T.assign(T_at_level.begin(), T_at_level.begin() + used_levels);
 
     // Initialize each ColorGradient with our sources
     std::vector<Ptr<ColorGradientPyramid>> quantizers;
@@ -1065,15 +1064,14 @@ std::vector<Match> Detector::match(Mat source, float threshold,
     quantizers.push_back(modality->process(source, mask));
 
     // pyramid level -> ColorGradient -> quantization
-    LinearMemoryPyramid lm_pyramid(used_levels,
-                                   std::vector<LinearMemories>(1, LinearMemories(8)));
+    memories.lm_pyramid.assign(used_levels,
+                               std::vector<LinearMemories>(1, LinearMemories(8)));
 
     // For each pyramid level, precompute linear memories for each ColorGradient
-    std::vector<Size> sizes;
     for (int l = 0; l < used_levels; ++l)
     {
         int T = T_at_level[l];
-        std::vector<LinearMemories> &lm_level = lm_pyramid[l];
+        std::vector<LinearMemories> &lm_level = memories.lm_pyramid[l];
 
         if (l > 0)
         {
@@ -1089,15 +1087,24 @@ std::vector<Match> Detector::match(Mat source, float threshold,
             spread(quantized, spread_quantized, T);
             computeResponseMaps(spread_quantized, response_maps);
 
-            LinearMemories &memories = lm_level[i];
+            LinearMemories &lm = lm_level[i];
             for (int j = 0; j < 8; ++j)
-                linearize(response_maps[j], memories[j], T);
+                linearize(response_maps[j], lm[j], T);
         }
 
-        sizes.push_back(quantized.size());
+        memories.sizes.push_back(quantized.size());
     }
 
-    timer.out("construct response map");
+    return memories;
+}
+
+std::vector<Match> Detector::matchMemories(const Memories &memories, float threshold,
+                                           const std::vector<std::string> &class_ids) const
+{
+    std::vector<Match> matches;
+    const LinearMemoryPyramid &lm_pyramid = memories.lm_pyramid;
+    const std::vector<Size> &sizes = memories.sizes;
+    const int used_levels = memories.levels;
 
     if (class_ids.empty())
     {
@@ -1116,7 +1123,6 @@ std::vector<Match> Detector::match(Mat source, float threshold,
                 matchClass(lm_pyramid, sizes, threshold, matches, it->first, it->second, used_levels);
         }
     }
-
     // Sort matches by similarity, and prune any duplicates introduced by pyramid refinement.
     //
     // 这里用的是全序（相似度 -> template_id -> x -> y）而不是 Match::operator<：
@@ -1137,6 +1143,19 @@ std::vector<Match> Detector::match(Mat source, float threshold,
     std::vector<Match>::iterator new_end = std::unique(matches.begin(), matches.end());
     matches.erase(new_end, matches.end());
 
+    return matches;
+}
+
+std::vector<Match> Detector::match(Mat source, float threshold,
+                                   const std::vector<std::string> &class_ids, const Mat mask,
+                                   int levels) const
+{
+    Timer timer;
+
+    const Memories memories = buildMemories(source, mask, levels);
+    timer.out("construct response map");
+
+    std::vector<Match> matches = matchMemories(memories, threshold, class_ids);
     timer.out("templ match");
 
     return matches;

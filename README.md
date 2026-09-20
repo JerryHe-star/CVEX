@@ -47,6 +47,26 @@ SerializeShapeModel(id, &blob);       // 字节与文件完全一致
 ClearShapeModel(id);
 ```
 
+多模型一次查找（对应 Halcon `find_shape_models`）与取轮廓（对应 `get_shape_model_contours`）：
+
+```cpp
+// 一帧图里同时找 A、B 两个型号：重叠抑制跨模型生效，
+// 所以"这儿到底是 A 还是 B"不需要调用方自己去重
+std::vector<double> row, col, angle, score;
+std::vector<int> which;                       // 每条结果属于 ModelIDs 的下标
+FindShapeModels(image, {idA, idB}, 0.0, 2*CV_PI, 0.5, 1, 0.5,
+                "least_squares", 0, 0.0,
+                &row, &col, &angle, &score, &which);
+
+// 轮廓坐标相对模型原点，直接套 (Row, Column, Angle) 就能叠到实例上
+std::vector<cv::Point2f> contours;
+GetShapeModelContours(id, /*Level*/1, &contours);
+```
+
+`FindShapeModels` 相对连续调用多次 `FindShapeModel` 省下的不只是速度（响应图只建一次，
+实测两个模型 48ms vs 78ms）：更重要的是**语义**——分开调用时同一个位置上 A、B
+会各报一个结果，得调用方自己按位置去重。
+
 ### 与 Halcon 的差异（调参前务必看）
 
 | 项目 | 说明 |
@@ -58,6 +78,8 @@ ClearShapeModel(id);
 | Greediness | 本库没有提前终止机制，忽略并警告 |
 | Optimization | 映射到每层特征数：`auto`→128、`none`→256、`low`→128、`medium`→64、`high`→32（库上限 8191） |
 | NumLevels | 每层步长 `T[l] = 4<<l`（库的金字塔上行假定步长逐层翻倍）。Create 传 0 时按模板尺寸自动选 2~3 层；Find 的 NumLevels 只搜索最精细的 n 层 |
+| MaxOverlap | 重叠率 = 交集面积 / 较小框面积，贪心抑制（跨模型生效）。交集用自实现的凸多边形裁剪算，不用 `cv::rotatedRectangleIntersection` —— 后者对**完全重合**的两个矩形会判成无交点，会导致同一位置的重复结果一个都抑制不掉 |
+| GetShapeModelContours | 本库的模型是特征点集而不是区域边界，因此返回的是特征点，**每层的点集不同**（逐层独立选点且每层特征数减半）。坐标相对模型原点，与 Halcon 的 XLD 轮廓用法一致 |
 | 精度 | 不做亚像素时坐标落在 T=4 的网格上（约 ±2px）、角度被量化到 AngleStep 网格（约 ±AngleStep/2）；开 SubPixel 后 case1 实测角度误差从 0.5° 降到 0.12° |
 
 ### 构建与自检
@@ -66,7 +88,7 @@ ClearShapeModel(id);
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 ^
       -DOpenCV_DIR=<opencv>\build            :: 本仓库实测用 OpenCV 4.13 (v143)
 cmake --build build --config Release
-build\Release\shape_model_demo.exe           :: 28 项自检
+build\Release\shape_model_demo.exe           :: 41 项自检
 build\Release\shape_model_demo.exe --view    :: 顺便画出结果图
 ```
 
