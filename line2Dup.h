@@ -153,7 +153,8 @@ public:
 
     std::vector<Match> match(cv::Mat sources, float threshold,
                                                      const std::vector<std::string> &class_ids = std::vector<std::string>(),
-                                                     const cv::Mat masks = cv::Mat()) const;
+                                                     const cv::Mat masks = cv::Mat(),
+                                                     int levels = 0) const;
 
     int addTemplate(const cv::Mat sources, const std::string &class_id,
                                     const cv::Mat &object_mask, int num_features = 0);
@@ -164,9 +165,19 @@ public:
 
     int getT(int pyramid_level) const { return T_at_level[pyramid_level]; }
 
+    /// 每层线性内存的抽取步长（T[l] = 4 << l），供自定义序列化使用
+    const std::vector<int> &getT() const { return T_at_level; }
+
     int pyramidLevels() const { return pyramid_levels; }
 
     const std::vector<Template> &getTemplates(const std::string &class_id, int template_id) const;
+
+    /// \brief 直接注入一个模板金字塔（跳过特征提取），追加到 class_id 末尾并返回 template_id。
+    ///        主要给自定义反序列化用；不做任何校验，调用方保证 levels.size() == pyramidLevels()。
+    int importTemplate(const std::string &class_id, std::vector<Template> &&levels);
+
+    /// \brief 清掉某个 class 的全部模板（反序列化前置清理用）
+    void clearClass(const std::string &class_id);
 
     int numTemplates() const;
     int numTemplates(const std::string &class_id) const;
@@ -200,19 +211,25 @@ protected:
     // 单个模板的匹配流程（金字塔最粗层全图初筛 + 逐层局部细化）。
     // 抽出来是为了让 matchClass 能在 MSVC 的 OpenMP 2.0 下并行
     // （MSVC 不支持 declare reduction 归约自定义类型）。
+    //
+    // 不变量：lm_pyramid.size() == sizes.size() == used_levels，
+    // 而 tp.size() == pyramid_levels >= used_levels；
+    // 因此对 tp 的所有索引都必须 <= used_levels - 1。
     void matchOneTemplate(const LinearMemoryPyramid &lm_pyramid,
                                     const std::vector<cv::Size> &sizes,
                                     float threshold,
                                     const std::string &class_id,
                                     int template_id,
                                     const TemplatePyramid &tp,
+                                    int used_levels,
                                     std::vector<Match> &out) const;
 
     void matchClass(const LinearMemoryPyramid &lm_pyramid,
                                     const std::vector<cv::Size> &sizes,
                                     float threshold, std::vector<Match> &matches,
                                     const std::string &class_id,
-                                    const std::vector<TemplatePyramid> &template_pyramids) const;
+                                    const std::vector<TemplatePyramid> &template_pyramids,
+                                    int used_levels) const;
 };
 
 } // namespace line2Dup

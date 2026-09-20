@@ -1048,10 +1048,16 @@ Detector::Detector(int num_features, std::vector<int> T, float weak_thresh, floa
 }
 
 std::vector<Match> Detector::match(Mat source, float threshold,
-                                   const std::vector<std::string> &class_ids, const Mat mask) const
+                                   const std::vector<std::string> &class_ids, const Mat mask,
+                                   int levels) const
 {
     Timer timer;
     std::vector<Match> matches;
+
+    // levels <= 0（或超范围）表示使用全部金字塔层；
+    // 传更小的值则只从第 levels-1 层（较精细的一层）开始搜索，
+    // 省掉更粗层的响应图构建时间，代价是初筛更慢、召回略降。
+    const int used_levels = (levels > 0 && levels < pyramid_levels) ? levels : pyramid_levels;
 
     // Initialize each ColorGradient with our sources
     std::vector<Ptr<ColorGradientPyramid>> quantizers;
@@ -1059,12 +1065,12 @@ std::vector<Match> Detector::match(Mat source, float threshold,
     quantizers.push_back(modality->process(source, mask));
 
     // pyramid level -> ColorGradient -> quantization
-    LinearMemoryPyramid lm_pyramid(pyramid_levels,
+    LinearMemoryPyramid lm_pyramid(used_levels,
                                    std::vector<LinearMemories>(1, LinearMemories(8)));
 
     // For each pyramid level, precompute linear memories for each ColorGradient
     std::vector<Size> sizes;
-    for (int l = 0; l < pyramid_levels; ++l)
+    for (int l = 0; l < used_levels; ++l)
     {
         int T = T_at_level[l];
         std::vector<LinearMemories> &lm_level = lm_pyramid[l];
@@ -1098,7 +1104,7 @@ std::vector<Match> Detector::match(Mat source, float threshold,
         // Match all templates
         TemplatesMap::const_iterator it = class_templates.begin(), itend = class_templates.end();
         for (; it != itend; ++it)
-            matchClass(lm_pyramid, sizes, threshold, matches, it->first, it->second);
+            matchClass(lm_pyramid, sizes, threshold, matches, it->first, it->second, used_levels);
     }
     else
     {
@@ -1107,7 +1113,7 @@ std::vector<Match> Detector::match(Mat source, float threshold,
         {
             TemplatesMap::const_iterator it = class_templates.find(class_ids[i]);
             if (it != class_templates.end())
-                matchClass(lm_pyramid, sizes, threshold, matches, it->first, it->second);
+                matchClass(lm_pyramid, sizes, threshold, matches, it->first, it->second, used_levels);
         }
     }
 
@@ -1135,17 +1141,20 @@ void Detector::matchOneTemplate(const LinearMemoryPyramid &lm_pyramid,
                                 const std::string &class_id,
                                 int template_id,
                                 const TemplatePyramid &tp,
+                                int used_levels,
                                 std::vector<Match> &out) const
 {
-    // First match over the whole image at the lowest pyramid level
-    const std::vector<LinearMemories> &lowest_lm = lm_pyramid.back();
+    // First match over the whole image at the coarsest level in use.
+    // 注意：tp 的长度是 pyramid_levels，可能大于 used_levels，
+    // 所以这里一律用 used_levels-1 索引，不能用 tp.size()-1 / *.back()。
+    const std::vector<LinearMemories> &lowest_lm = lm_pyramid[used_levels - 1];
 
     std::vector<Match> candidates;
     {
         // Compute similarity maps for each ColorGradient at lowest pyramid level
         Mat similarities;
-        int lowest_start = static_cast<int>(tp.size() - 1);
-        int lowest_T = T_at_level.back();
+        int lowest_start = used_levels - 1;
+        int lowest_T = T_at_level[used_levels - 1];
         int num_features = 0;
         int w_templ_margin = (tp[lowest_start].width - 1) / lowest_T + 1;
         int h_templ_margin = (tp[lowest_start].height - 1) / lowest_T + 1;
@@ -1155,10 +1164,10 @@ void Detector::matchOneTemplate(const LinearMemoryPyramid &lm_pyramid,
             num_features += static_cast<int>(templ.features.size());
 
             if (templ.features.size() < 64){
-                similarity_64(lowest_lm[0], templ, similarities, sizes.back(), lowest_T);
+                similarity_64(lowest_lm[0], templ, similarities, sizes[used_levels - 1], lowest_T);
                 similarities.convertTo(similarities, CV_16U);
             }else if (templ.features.size() < 8192){
-                similarity(lowest_lm[0], templ, similarities, sizes.back(), lowest_T);
+                similarity(lowest_lm[0], templ, similarities, sizes[used_levels - 1], lowest_T);
             }else{
                 CV_Error(Error::StsBadArg, "feature size too large");
             }
@@ -1186,7 +1195,7 @@ void Detector::matchOneTemplate(const LinearMemoryPyramid &lm_pyramid,
 
 
     // Locally refine each match by marching up the pyramid
-    for (int l = pyramid_levels - 2; l >= 0; --l)
+    for (int l = used_levels - 2; l >= 0; --l)
     {
         const std::vector<LinearMemories> &lms = lm_pyramid[l];
         int T = T_at_level[l];
@@ -1267,7 +1276,8 @@ void Detector::matchClass(const LinearMemoryPyramid &lm_pyramid,
                           const std::vector<Size> &sizes,
                           float threshold, std::vector<Match> &matches,
                           const std::string &class_id,
-                          const std::vector<TemplatePyramid> &template_pyramids) const
+                          const std::vector<TemplatePyramid> &template_pyramids,
+                          int used_levels) const
 {
 #if defined(_OPENMP) && !defined(_MSC_VER)
 #pragma omp declare reduction \
@@ -1277,7 +1287,8 @@ void Detector::matchClass(const LinearMemoryPyramid &lm_pyramid,
     for (size_t template_id = 0; template_id < template_pyramids.size(); ++template_id)
     {
         matchOneTemplate(lm_pyramid, sizes, threshold, class_id,
-                         static_cast<int>(template_id), template_pyramids[template_id], matches);
+                         static_cast<int>(template_id), template_pyramids[template_id],
+                         used_levels, matches);
     }
 #elif defined(_OPENMP) && defined(_MSC_VER)
     // MSVC 的 /openmp 只实现到 OpenMP 2.0：不支持 declare reduction 归约自定义类型，
@@ -1289,7 +1300,7 @@ void Detector::matchClass(const LinearMemoryPyramid &lm_pyramid,
         for (int template_id = 0; template_id < (int)template_pyramids.size(); ++template_id)
         {
             matchOneTemplate(lm_pyramid, sizes, threshold, class_id,
-                             template_id, template_pyramids[template_id], local);
+                             template_id, template_pyramids[template_id], used_levels, local);
         }
 #pragma omp critical
         matches.insert(matches.end(), local.begin(), local.end());
@@ -1298,9 +1309,22 @@ void Detector::matchClass(const LinearMemoryPyramid &lm_pyramid,
     for (size_t template_id = 0; template_id < template_pyramids.size(); ++template_id)
     {
         matchOneTemplate(lm_pyramid, sizes, threshold, class_id,
-                         static_cast<int>(template_id), template_pyramids[template_id], matches);
+                         static_cast<int>(template_id), template_pyramids[template_id],
+                         used_levels, matches);
     }
 #endif
+}
+
+int Detector::importTemplate(const std::string &class_id, std::vector<Template> &&levels)
+{
+    std::vector<TemplatePyramid> &template_pyramids = class_templates[class_id];
+    template_pyramids.push_back(std::move(levels));
+    return static_cast<int>(template_pyramids.size()) - 1;
+}
+
+void Detector::clearClass(const std::string &class_id)
+{
+    class_templates.erase(class_id);
 }
 
 int Detector::addTemplate(const Mat source, const std::string &class_id,

@@ -57,8 +57,10 @@ target_include_directories(shape_based_matching PUBLIC
 target_link_libraries(shape_based_matching PUBLIC ${OpenCV_LIBS})
 
 if(MSVC)
-    # 算法按 128/256 位 SIMD 设计，/arch:AVX2 下 mipp::N<uint8_t>() == 32
-    target_compile_options(shape_based_matching PRIVATE /arch:AVX2 /bigobj /utf-8 /wd4267 /wd4244)
+    # /arch:AVX2 决定 mipp::N<uint8_t>()（AVX2 -> 32，SSE2 -> 16），会改变 padding 约束，
+    # /utf-8 用于头文件里的中文注释 —— 两者都必须与调用方一致，故用 PUBLIC 传递
+    target_compile_options(shape_based_matching PUBLIC /arch:AVX2 /utf-8)
+    target_compile_options(shape_based_matching PRIVATE /bigobj /wd4267 /wd4244)
     # MSVC 的 /openmp 只到 OpenMP 2.0，不支持 declare reduction；
     # cuda_icp/icp.cpp 用了该语法，因此只给 line2Dup.cpp 单独开 /openmp
     # （icp.cpp 的 OpenMP 段被 #if defined(_OPENMP) 关掉，退化为串行）
