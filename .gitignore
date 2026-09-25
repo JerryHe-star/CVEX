@@ -7,3 +7,4 @@ demo_case1_result.png
 build-asan/
 *.pdb
 case1_ncc.ncm
+build-mfc/

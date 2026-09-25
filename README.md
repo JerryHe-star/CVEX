@@ -21,31 +21,78 @@ halcon match solution guide for how to select matching methods([halcon documenta
 
 3. cmake make & run. To learn usage, see different tests in test.cpp. Particularly, scale_test are fully commented.
 
-## Halcon 风格接口（`shape_model.h`）
+## 两套匹配算法，一个 `match` 命名空间
 
-分支 `halcon_api` 在本库之上加了一层 Halcon 命名与参数顺序的算子封装，
-不用 Halcon SDK，也不用 HObject/HTuple：图像是 `cv::Mat`，句柄是 `int`，
-结果通过 `std::vector<double>` 返回。
+本仓库现在收了两套模板匹配算法，都挂在 `namespace match` 下，互不依赖、各自独立：
+
+| 算法 | 头文件 | 内核 | 原理 |
+|---|---|---|---|
+| **形状匹配**（Linemod） | `shape_model.h` | `line2Dup.*` → `match::shape` | 梯度方向量化 + 线性内存，对光照变化不敏感 |
+| **NCC** | `ncc/ncc_model.h` | `ncc/*` → `match::ncc` | 金字塔归一化互相关 + SSE2，灰度相关，精度高 |
+
+NCC 内核来自 [Fastest_Image_Pattern_Matching](https://github.com/DennisLiu1993/Fastest_Image_Pattern_Matching)
+（Briechle & Hanebeck 的快速 NCC）。搬过来时只保留了算法本体 `ncc/`，
+丢掉了它那层自研的 `Halcon/` 接口——那层里是自己实现的 `HObject`/`HTuple`，
+正是本仓库刻意避开的东西。对外接口按与形状侧相同的风格重写：`cv::Mat` /
+`std::string` / `double` / `int`，角度用弧度，错误用异常。
+
+两套算法的算子名与参数顺序都照 Halcon，但**不用 Halcon SDK**：
 
 ```cpp
-using namespace shape_based_matching;
+using namespace match;
 
-ShapeModelID id;
+// ---- 形状匹配 ----
+ShapeModelID shapeId;
 CreateShapeModel(templ, /*NumLevels*/0, /*AngleStart*/0.0, /*AngleExtent*/2*CV_PI,
                  /*AngleStep*/deg2rad(1.0), "auto", "use_polarity",
-                 /*Contrast*/0.0, /*MinContrast*/0.0, &id,
+                 /*Contrast*/0.0, /*MinContrast*/0.0, &shapeId,
                  /*TemplateMask*/cv::Mat());
-
 std::vector<double> row, col, angle, score;   // angle 是弧度
-FindShapeModel(image, id, 0.0, 2*CV_PI, /*MinScore*/0.5, /*NumMatches*/1,
+FindShapeModel(image, shapeId, 0.0, 2*CV_PI, /*MinScore*/0.5, /*NumMatches*/1,
                /*MaxOverlap*/0.5, /*SubPixel*/"least_squares",
                /*NumLevels*/0, /*Greediness*/0.0, &row, &col, &angle, &score);
+WriteShapeModel(shapeId, "model.sbm");   // 自包含：角度表与特征都在里面
+ReadShapeModel("model.sbm", &shapeId);   // 不需要额外的 info.yaml
 
-WriteShapeModel(id, "model.sbm");     // 自包含：角度表与特征都在里面
-ReadShapeModel("model.sbm", &id);     // 不需要额外的 info.yaml
-SerializeShapeModel(id, &blob);       // 字节与文件完全一致
-ClearShapeModel(id);
+// ---- NCC ----
+NccModelID nccId;
+CreateNccModel(templ, /*NumLevels*/0, /*AngleStart*/-ncc::kPi, /*AngleExtent*/2*ncc::kPi,
+               /*AngleStep auto*/0.0, "use_polarity", &nccId, /*MinReduceArea*/256);
+FindNccModel(image, nccId, -ncc::kPi, 2*ncc::kPi, /*MinScore*/0.5, /*NumMatches*/1,
+             /*MaxOverlap*/0.5, /*SubPixel*/"least_squares",
+             /*NumLevels*/0, /*Greediness*/0.0, &row, &col, &angle, &score);
+WriteNccModel(nccId, "model.ncm");
+ClearNccModel(nccId);
 ```
+
+两者的**约定完全一致**：角度入参与出参都是弧度、逆时针为正；`Row`/`Column` 是
+模板图像中心（参考点）。所以同一份真值可以同时校验两套算法——`test/case1`
+上形状匹配给出 (263, 244) / -20.0°，NCC 给出 (264.35, 242.04) / -19.66°，
+而独立测量值是 (265, 243) / -19.5°。
+
+### 测试界面（`MatchTool/`，MFC）
+
+`MatchTool/` 是带界面的测试工具（从 Fastest_Image_Pattern_Matching 搬来），
+**同一界面里用下拉框切换 NCC / 形状匹配**：载入模板与原图 → Learn → Execute，
+结果同时画在原图和表格里。切换算法只改执行路径，两套模型各自保留自己的句柄，
+不用重新建模。注意 `Min Reduce Area` / `SIMD` / `Debug` / 反转 只对 NCC 有效。
+
+构建需要 MFC：CMake 会自动探测，当前工具集没有 MFC 就跳过这个目标并给出提示。
+本机实测 **VS2022 Community 没装 MFC（只有 ATL），VS18 Professional 有**：
+
+```bat
+:: 库与控制台自检（VS2022 / v143）
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 ^
+      -DOpenCV_DIR=<opencv>\build
+cmake --build build --config Release
+
+:: 测试界面（用装了 MFC 的工具集；VS18 自带 cmake 才认这个生成器）
+cmake -S . -B build-mfc -G "Visual Studio 18 2026" -A x64 ^
+      -DOpenCV_DIR=<opencv>\build
+cmake --build build-mfc --config Release --target match_tool
+```
+
+### 形状匹配：多模型与轮廓
 
 多模型一次查找（对应 Halcon `find_shape_models`）与取轮廓（对应 `get_shape_model_contours`）：
 
@@ -88,14 +135,22 @@ GetShapeModelContours(id, /*Level*/1, &contours);
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 ^
       -DOpenCV_DIR=<opencv>\build            :: 本仓库实测用 OpenCV 4.13 (v143)
 cmake --build build --config Release
-build\Release\shape_model_demo.exe           :: 41 项自检
-build\Release\shape_model_demo.exe --view    :: 顺便画出结果图
+build\Release\shape_model_demo.exe           :: 形状侧 41 项自检
+build\Release\ncc_model_demo.exe             :: NCC 侧 18 项自检
+build\Release\shape_based_matching_test.exe  :: 上游 demo 的回归对照
+:: 两个 demo 都支持 --view 出图；ncc 的还支持 --levels N --minscore X --sweep
 ```
 
-`demo_halcon_api.cpp` 的自检覆盖：case1 的位姿与独立测得的真值比对、特征点投回图像
+`demo_halcon_api.cpp` 覆盖：case1 的位姿与独立测得的真值比对、特征点投回图像
 落在强边缘上、二进制 round-trip 逐位一致、随机尺寸图像的 padding 压力测试、
-并发 Find、异常路径。另外建议用 ASan 跑一遍（padding 相关的越界在 Release 下
-不会触发断言，只有 ASan 能发现）：
+并发 Find、异常路径。
+
+`demo_ncc_api.cpp` 用**同一份数据与同一条真值**验证 NCC：位姿与形状侧一致，
+另外和一个独立的 `cv::matchTemplate` 单点对拍（真值位姿处 NCC = 0.952）、
+SIMD 开关一致、模型文件 round-trip、双角度区间、多模型、异常路径。
+
+另外建议用 ASan 跑一遍（padding 相关的越界在 Release 下不会触发断言，
+只有 ASan 能发现）：
 
 ```bat
 cmake -S . -B build-asan -G "Visual Studio 17 2022" -A x64 ^

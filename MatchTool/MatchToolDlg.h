@@ -1,0 +1,148 @@
+﻿
+// MatchToolDlg.h: 標頭檔
+//
+#include <opencv2/opencv.hpp>
+#ifdef OPENCV_4X
+#include <opencv2/highgui/highgui_c.h>
+#include <opencv2/imgproc/imgproc_c.h>
+#include <opencv2/imgproc/types_c.h>
+#endif
+using namespace cv;
+using namespace std;
+#pragma once
+
+// 两套算法都在 match 命名空间下：
+//   ncc/ncc_model.h    NCC（归一化互相关，来自 Fastest_Image_Pattern_Matching）
+//   shape_model.h      形状匹配（Linemod）
+// 界面用下拉框在两者之间切换，结果统一成 match::NccMatch 后走同一套显示逻辑。
+#include "../ncc/ncc_types.h"
+#include "../ncc/ncc_geometry.h"
+#include "../ncc/ncc_model.h"
+#include "../shape_model.h"
+
+// CMatchToolDlg 對話方塊
+class CMatchToolDlg : public CDialogEx
+{
+// 建構
+public:
+	CMatchToolDlg(CWnd* pParent = nullptr);	// 標準建構函式
+
+// 對話方塊資料
+#ifdef AFX_DESIGN_TIME
+	enum { IDD = IDD_MATCHTOOL_DIALOG };
+#endif
+
+	protected:
+	virtual void DoDataExchange(CDataExchange* pDX);	// DDX/DDV 支援
+
+
+// 程式碼實作
+protected:
+	HICON m_hIcon;
+
+	// 產生的訊息對應函式
+	virtual BOOL OnInitDialog();
+	afx_msg void OnPaint();
+	afx_msg HCURSOR OnQueryDragIcon();
+	DECLARE_MESSAGE_MAP()
+public:
+	int m_iMaxPos;
+	double m_dMaxOverlap;
+	double m_dScore;
+	double m_dToleranceAngle;
+	int m_iMinReduceArea;
+	int m_iMessageCount;
+	afx_msg void OnLoadSrc ();
+private:
+	CMenu m_Menu;
+private:
+	cv::Mat m_matSrc;
+	cv::Mat m_matDst;
+	void RefreshSrcView ();
+	void RefreshDstView ();
+	double m_dSrcScale;
+	double m_dDstScale;
+	CPoint m_ptMouseMove;
+	match::NccModelID m_nccModel = match::kInvalidNccModelID;        // NCC 模型句柄
+	match::ShapeModelID m_shapeModel = match::kInvalidModelID;  // 形状模型句柄
+	Mat m_matInvertedSrc;                // 取反后的搜索图（供调试窗口显示）
+	void LearnPattern ();
+	BOOL Match ();
+	std::vector<match::NccMatch> m_vecSingleTargetData;
+	void DrawDashLine (Mat& matDraw, Point ptStart, Point ptEnd, Scalar color1 = Scalar (0, 0, 255), Scalar color2 = Scalar::all (255));
+	void DrawMarkCross (Mat& matDraw, int iX, int iY, int iLength, Scalar color, int iThickness);
+	LRESULT OnShowMSG (WPARAM wMSGPointer, LPARAM lIsShowTime);
+	CString m_strExecureTime;
+	void LoadSrc ();
+	void LoadDst ();
+	BOOL m_bShowResult;
+public:
+	afx_msg void OnLoadDst ();
+	afx_msg void OnDropFiles (HDROP hDropInfo);
+	afx_msg void OnMouseMove (UINT nFlags, CPoint point);
+	afx_msg void OnBnClickedButtonExecute ();
+	CListCtrl m_listMsg;
+	BOOL m_bDebugMode;
+	CScrollBar m_vScrollBar;
+	CScrollBar m_hScrollBar;
+	afx_msg BOOL OnMouseWheel (UINT nFlags, short zDelta, CPoint pt);
+	afx_msg void OnHScroll (UINT nSBCode, UINT nPos, CScrollBar* pScrollBar);
+	afx_msg void OnVScroll (UINT nSBCode, UINT nPos, CScrollBar* pScrollBar);
+	//縮放
+	int m_iScaleTimes;
+	double m_dNewScale;
+	CStatusBar m_statusBar;
+	//
+	BOOL bInitial;
+	int m_iDlgOrgWidth;
+	int m_iDlgOrgHeight;
+	int m_iScreenWidth;
+	int m_iScreenHeight;
+	float m_fMaxScaleX;
+	float m_fMaxScaleY;
+	CList<CRect, CRect> m_listRect;
+	afx_msg void OnSize (UINT nType, int cx, int cy);
+	CStatic m_staticMaxPos;
+	CFont m_font;
+	afx_msg HBRUSH OnCtlColor (CDC* pDC, CWnd* pWnd, UINT nCtlColor);
+	CButton m_ckOutputROI;
+
+	//輸出ROI
+	void OutputRoi (const match::NccMatch& res);
+
+	// 算法切换：0 = NCC，1 = 形状匹配（Linemod）
+	int m_iAlgo = 0;
+	CComboBox m_cbAlgo;
+	afx_msg void OnCbnSelchangeComboAlgo ();
+	CString m_strAlgoHint;   // 状态栏里显示当前算法
+
+	CButton m_ckBitwiseNot;
+	afx_msg void OnLvnKeydownListMsg (NMHDR *pNMHDR, LRESULT *pResult);
+	CButton m_bSubPixel;
+
+	afx_msg void OnBnClickedButtonChangeToleranceMode ();
+	BOOL m_bToleranceRange;
+	double m_dTolerance1;
+	double m_dTolerance2;
+	double m_dTolerance3;
+	double m_dTolerance4;
+	bool m_bStopLayer1;//FastMode
+
+	void PumpMessages ();
+	CComboBox m_cbLanSelect;
+
+
+	void ChangeLanguage (CString strLan);
+	CString m_strLanIndex;
+	CString m_strLanScore;
+	CString m_strLanAngle;
+	CString m_strLanPosX;
+	CString m_strLanPosY;
+	CString m_strLanExecutionTime;
+	CString m_strLanSourceImageSize;
+	CString m_strLanDstImageSize;
+	CString m_strLanPixelPos;
+	afx_msg void OnCbnSelchangeComboLan ();
+	CButton m_ckSIMD;
+	CString m_strTotalNum;
+};

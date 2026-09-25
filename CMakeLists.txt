@@ -104,3 +104,27 @@ add_executable(ncc_model_demo demo_ncc_api.cpp)
 target_link_libraries(ncc_model_demo PRIVATE shape_based_matching)
 target_compile_definitions(ncc_model_demo PRIVATE
     "SBM_TEST_PREFIX=\"${CMAKE_CURRENT_SOURCE_DIR}/test/\"")
+
+
+# ------------------------------------------------------------------ 测试界面
+# MFC 对话框程序（Windows only）：同一界面里切换 NCC / Shape 两套算法。
+# MFC 不是 MSVC 默认安装的组件（VS2022 Community 只装了 ATL），所以这里探测
+# 一下当前工具集有没有 atlmfc 的库：没有就跳过并给出提示，避免整套构建失败。
+option(SBM_BUILD_MATCH_TOOL "build the MFC test GUI" ON)
+
+if(MSVC AND WIN32 AND SBM_BUILD_MATCH_TOOL)
+    get_filename_component(_msvc_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    get_filename_component(_msvc_bin "${_msvc_bin}" DIRECTORY)
+    get_filename_component(_msvc_bin "${_msvc_bin}" DIRECTORY)
+    get_filename_component(_msvc_root "${_msvc_bin}" DIRECTORY)
+    file(GLOB _mfc_libs "${_msvc_root}/atlmfc/lib/x64/mfc*.lib")
+    if(_mfc_libs)
+        add_subdirectory(MatchTool)
+    else()
+        message(STATUS "跳过 MatchTool 测试界面：当前工具集没有 MFC（${_msvc_root}/atlmfc）")
+        message(STATUS "  需要的话在 Visual Studio 安装程序里勾选「C++ MFC 生成工具」，")
+        message(STATUS "  或换一个装了 MFC 的工具集（本机 VS2022 Community 没有，VS18 有）")
+    endif()
+elseif(MSVC AND WIN32)
+    message(STATUS "SBM_BUILD_MATCH_TOOL=OFF：不构建 MFC 测试界面")
+endif()
