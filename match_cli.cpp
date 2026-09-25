@@ -1,0 +1,159 @@
+// 命令行匹配工具：拿一对图片跑 match 命名空间下的两套算法，打印耗时与结果。
+//
+//   match_cli <模板图> <搜索图> [选项]
+//     --algo ncc|shape|both   默认 both
+//     --tol <度>              ± 角度容差，默认 30
+//     --score <0~1>           MinScore，默认 0.5
+//     --maxpos <n>            最多输出几个，默认 5
+//     --levels <n>            金字塔层数，0 = 自动（默认）
+//     --nosubpixel            关掉亚像素精修（默认开）
+//
+// 用来快速验证一对新图能不能匹配、耗时多少，不依赖界面。
+
+#include "shape_model.h"
+#include "ncc/ncc_model.h"
+
+#include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+namespace {
+
+double g_tolDeg = 30.0;
+double g_minScore = 0.5;
+int g_maxPos = 5;
+int g_levels = 0;
+bool g_subPixel = true;
+
+double nowMs(const std::chrono::steady_clock::time_point& t0)
+{
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+void printResults(const std::vector<double>& row, const std::vector<double>& col,
+                  const std::vector<double>& ang, const std::vector<double>& score)
+{
+    if (row.empty())
+    {
+        std::printf("   没有结果（MinScore=%.2f ±%.0f 度）\n", g_minScore, g_tolDeg);
+        return;
+    }
+    for (size_t i = 0; i < row.size(); ++i)
+        std::printf("    #%zu  Row=%9.2f  Column=%9.2f  Angle=%8.3f deg  Score=%.4f\n", i, row[i],
+                    col[i], match::rad2deg(ang[i]), score[i]);
+}
+
+void runNcc(const cv::Mat& templ, const cv::Mat& scene)
+{
+    std::printf("[NCC]\n");
+    match::NccModelID id = match::kInvalidNccModelID;
+    try
+    {
+        std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        match::CreateNccModel(templ, g_levels, match::deg2rad(-180.0), match::deg2rad(360.0),
+                              0.0, "use_polarity", &id, 256);
+        const double learn = nowMs(t0);
+
+        int levels = 0;
+        match::GetNccModelParams(id, &levels, NULL, NULL, NULL, NULL);
+
+        std::vector<double> row, col, ang, score;
+        t0 = std::chrono::steady_clock::now();
+        match::FindNccModel(scene, id, match::deg2rad(-g_tolDeg), match::deg2rad(2 * g_tolDeg),
+                            g_minScore, g_maxPos, 0.5, g_subPixel ? "least_squares" : "none",
+                            g_levels, 0.0, &row, &col, &ang, &score);
+        std::printf("  建模 %.0fms（%d 层）  查找 %.0fms（%zu 个结果）\n", learn, levels, nowMs(t0),
+                    row.size());
+        printResults(row, col, ang, score);
+        match::ClearNccModel(id);
+    }
+    catch (const std::exception& e)
+    {
+        std::printf("  失败：%s\n", e.what());
+        match::ClearNccModel(id);
+    }
+}
+
+void runShape(const cv::Mat& templ, const cv::Mat& scene)
+{
+    std::printf("[Shape / Linemod]\n");
+    match::ShapeModelID id = match::kInvalidModelID;
+    try
+    {
+        std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        match::CreateShapeModel(templ, g_levels, 0.0, 2 * CV_PI, match::deg2rad(1.0), "auto",
+                                "use_polarity", 0.0, 0.0, &id);
+        const double learn = nowMs(t0);
+
+        std::vector<double> row, col, ang, score;
+        t0 = std::chrono::steady_clock::now();
+        match::FindShapeModel(scene, id, match::deg2rad(-g_tolDeg), match::deg2rad(2 * g_tolDeg),
+                              g_minScore, g_maxPos, 0.5, g_subPixel ? "least_squares" : "none",
+                              0, 0.0, &row, &col, &ang, &score);
+        std::printf("  建模 %.0fms  查找 %.0fms（%zu 个结果）\n", learn, nowMs(t0), row.size());
+        printResults(row, col, ang, score);
+        match::ClearShapeModel(id);
+    }
+    catch (const std::exception& e)
+    {
+        std::printf("  失败：%s\n", e.what());
+        match::ClearShapeModel(id);
+    }
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    if (argc < 3)
+    {
+        std::printf("用法：match_cli <模板图> <搜索图> [--algo ncc|shape|both] [--tol 度] "
+                    "[--score 0~1] [--maxpos n] [--levels n] [--nosubpixel]\n");
+        return 1;
+    }
+
+    const std::string templPath = argv[1];
+    const std::string scenePath = argv[2];
+    std::string algo = "both";
+    for (int i = 3; i < argc; ++i)
+    {
+        const std::string a = argv[i];
+        if (a == "--algo" && i + 1 < argc)
+            algo = argv[++i];
+        else if (a == "--tol" && i + 1 < argc)
+            g_tolDeg = std::atof(argv[++i]);
+        else if (a == "--score" && i + 1 < argc)
+            g_minScore = std::atof(argv[++i]);
+        else if (a == "--maxpos" && i + 1 < argc)
+            g_maxPos = std::atoi(argv[++i]);
+        else if (a == "--levels" && i + 1 < argc)
+            g_levels = std::atoi(argv[++i]);
+        else if (a == "--nosubpixel")
+            g_subPixel = false;
+    }
+
+    const cv::Mat templ = cv::imread(templPath);
+    const cv::Mat scene = cv::imread(scenePath);
+    if (templ.empty() || scene.empty())
+    {
+        std::printf("读图失败：%s%s\n", templ.empty() ? templPath.c_str() : scenePath.c_str(), "");
+        return 1;
+    }
+
+    std::printf("模板 %s (%dx%d, %d 通道)\n搜索图 %s (%dx%d, %d 通道)\n参数：±%.0f 度, MinScore=%.2f, "
+                "MaxPos=%d, Levels=%d, SubPixel=%s\n\n",
+                templPath.c_str(), templ.cols, templ.rows, templ.channels(), scenePath.c_str(),
+                scene.cols, scene.rows, scene.channels(), g_tolDeg, g_minScore, g_maxPos, g_levels,
+                g_subPixel ? "on" : "off");
+
+    if (algo == "ncc" || algo == "both")
+        runNcc(templ, scene);
+    if (algo == "shape" || algo == "both")
+        runShape(templ, scene);
+    return 0;
+}

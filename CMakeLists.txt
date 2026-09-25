@@ -105,6 +105,10 @@ target_link_libraries(ncc_model_demo PRIVATE shape_based_matching)
 target_compile_definitions(ncc_model_demo PRIVATE
     "SBM_TEST_PREFIX=\"${CMAKE_CURRENT_SOURCE_DIR}/test/\"")
 
+# 命令行匹配工具：拿一对图片跑两套算法，打印耗时与结果
+add_executable(match_cli match_cli.cpp)
+target_link_libraries(match_cli PRIVATE shape_based_matching)
+
 
 # ------------------------------------------------------------------ 测试界面
 # MFC 对话框程序（Windows only）：同一界面里切换 NCC / Shape 两套算法。
