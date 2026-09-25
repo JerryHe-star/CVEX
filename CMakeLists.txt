@@ -36,7 +36,12 @@ set(SBM_SOURCES
     cuda_icp/scene/edge_scene/edge_scene.cpp
     shape_model.cpp
     shape_model_io.cpp
-    shape_model_icp.cpp)
+    shape_model_icp.cpp
+    ncc/ncc_geometry.cpp
+    ncc/ncc_template.cpp
+    ncc/ncc_matcher.cpp
+    ncc/ncc_serialize.cpp
+    ncc/ncc_model.cpp)
 
 if(USE_CUDA)
     enable_language(CUDA)
@@ -89,11 +94,13 @@ target_link_libraries(shape_based_matching_test PRIVATE shape_based_matching)
 target_compile_definitions(shape_based_matching_test PRIVATE
     "SBM_TEST_PREFIX=\"${CMAKE_CURRENT_SOURCE_DIR}/test/\"")
 
-# Halcon 风格接口的 demo（自检矩阵），随 shape_model.* 一起落地
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/demo_halcon_api.cpp"
-   AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/shape_model.cpp")
-    add_executable(shape_model_demo demo_halcon_api.cpp)
-    target_link_libraries(shape_model_demo PRIVATE shape_based_matching)
-    target_compile_definitions(shape_model_demo PRIVATE
-        "SBM_TEST_PREFIX=\"${CMAKE_CURRENT_SOURCE_DIR}/test/\"")
-endif()
+# 对外接口的自检 demo：shape 一套、ncc 一套
+add_executable(shape_model_demo demo_halcon_api.cpp)
+target_link_libraries(shape_model_demo PRIVATE shape_based_matching)
+target_compile_definitions(shape_model_demo PRIVATE
+    "SBM_TEST_PREFIX=\"${CMAKE_CURRENT_SOURCE_DIR}/test/\"")
+
+add_executable(ncc_model_demo demo_ncc_api.cpp)
+target_link_libraries(ncc_model_demo PRIVATE shape_based_matching)
+target_compile_definitions(ncc_model_demo PRIVATE
+    "SBM_TEST_PREFIX=\"${CMAKE_CURRENT_SOURCE_DIR}/test/\"")

@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-namespace shape_based_matching {
+namespace match {
 namespace detail {
 
 /// 一个 Halcon 风格 shape model 的全部状态
@@ -19,7 +19,7 @@ struct Model
     ShapeModelID id = kInvalidModelID;
     std::string class_id = "shape_model";     ///< Detector 内部的 class 名，一个模型一个 class
 
-    std::shared_ptr<line2Dup::Detector> detector;
+    std::shared_ptr<match::shape::Detector> detector;
 
     std::vector<int> T;                       ///< 每层线性内存的抽取步长（T[l] = 4 << l）
     int pyramid_levels = 0;
@@ -115,6 +115,6 @@ private:
 };
 
 } // namespace detail
-} // namespace shape_based_matching
+} // namespace match
 
 #endif // SHAPE_BASED_MATCHING_SHAPE_MODEL_INTERNAL_H

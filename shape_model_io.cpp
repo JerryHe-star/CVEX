@@ -19,7 +19,7 @@
 #include <fstream>
 #include <stdexcept>
 
-namespace shape_based_matching {
+namespace match {
 namespace detail {
 
 namespace {
@@ -151,7 +151,7 @@ void writeModelBytes(const Model& model, std::string& out)
 
     for (size_t t = 0; t < model.angles_deg.size(); ++t)
     {
-        const std::vector<line2Dup::Template>& tp =
+        const std::vector<match::shape::Template>& tp =
             model.detector->getTemplates(model.class_id, static_cast<int>(t));
 
         pw.i32(static_cast<int32_t>(t));
@@ -159,7 +159,7 @@ void writeModelBytes(const Model& model, std::string& out)
         pw.i32(static_cast<int32_t>(tp.size()));
         for (size_t l = 0; l < tp.size(); ++l)
         {
-            const line2Dup::Template& templ = tp[l];
+            const match::shape::Template& templ = tp[l];
             pw.i32(templ.width);
             pw.i32(templ.height);
             pw.i32(templ.tl_x);
@@ -168,7 +168,7 @@ void writeModelBytes(const Model& model, std::string& out)
             pw.i32(static_cast<int32_t>(templ.features.size()));
             for (size_t f = 0; f < templ.features.size(); ++f)
             {
-                const line2Dup::Feature& feat = templ.features[f];
+                const match::shape::Feature& feat = templ.features[f];
                 pw.i32(feat.x);
                 pw.i32(feat.y);
                 pw.i32(feat.label);
@@ -287,7 +287,7 @@ std::shared_ptr<Model> readModelBytes(const char* data, size_t size)
             throw std::runtime_error("shape_model: invalid pyramid stride");
     }
 
-    model->detector = std::make_shared<line2Dup::Detector>(
+    model->detector = std::make_shared<match::shape::Detector>(
         model->num_features, model->T, model->weak, model->strong);
 
     model->angles_deg.reserve(static_cast<size_t>(num_templates));
@@ -302,10 +302,10 @@ std::shared_ptr<Model> readModelBytes(const char* data, size_t size)
         if (level_count != model->pyramid_levels)
             throw std::runtime_error("shape_model: template level count mismatch");
 
-        std::vector<line2Dup::Template> levels(static_cast<size_t>(level_count));
+        std::vector<match::shape::Template> levels(static_cast<size_t>(level_count));
         for (int32_t l = 0; l < level_count; ++l)
         {
-            line2Dup::Template& templ = levels[static_cast<size_t>(l)];
+            match::shape::Template& templ = levels[static_cast<size_t>(l)];
             templ.width = p.i32();
             templ.height = p.i32();
             templ.tl_x = p.i32();
@@ -319,7 +319,7 @@ std::shared_ptr<Model> readModelBytes(const char* data, size_t size)
             templ.features.resize(static_cast<size_t>(feature_count));
             for (int32_t f = 0; f < feature_count; ++f)
             {
-                line2Dup::Feature& feat = templ.features[static_cast<size_t>(f)];
+                match::shape::Feature& feat = templ.features[static_cast<size_t>(f)];
                 feat.x = p.i32();
                 feat.y = p.i32();
                 feat.label = p.i32();
@@ -396,4 +396,4 @@ void DeserializeShapeModel(const std::string& SerializedItem, ShapeModelID* Mode
     *ModelID = detail::registerModel(model);
 }
 
-} // namespace shape_based_matching
+} // namespace match

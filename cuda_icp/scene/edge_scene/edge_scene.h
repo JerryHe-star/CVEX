@@ -1,6 +1,8 @@
 #pragma once
 
 #include "../common.h"
+namespace match {
+namespace icp {
 
 // frame of scene edge
 // o -------> x
@@ -54,3 +56,5 @@ struct Scene_edge{
         return;
     }
 };
+} // namespace icp
+} // namespace match

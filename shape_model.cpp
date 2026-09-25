@@ -12,10 +12,10 @@
 #include <mutex>
 #include <set>
 
-namespace shape_based_matching {
+namespace match {
 
-double deg2rad(double deg) { return deg * CV_PI / 180.0; }
-double rad2deg(double rad) { return rad * 180.0 / CV_PI; }
+
+
 
 namespace detail {
 
@@ -620,16 +620,16 @@ void CreateShapeModel(const cv::Mat& Template,
             cv::Mat(side, side, CV_8UC1, cv::Scalar(255))
                 .copyTo(mask_canvas(cv::Rect(dw, dh, templ.cols, templ.rows)));
 
-        train_img = shape_based_matching::shapeInfo_producer::transform(
+        train_img = match::shape::shapeInfo_producer::transform(
             canvas, static_cast<float>(first_angle), 1.0f);
-        train_mask = shape_based_matching::shapeInfo_producer::transform(
+        train_mask = match::shape::shapeInfo_producer::transform(
                          mask_canvas, static_cast<float>(first_angle), 1.0f) > 0;
     }
 
     model->train_width = train_img.cols;
     model->train_height = train_img.rows;
 
-    model->detector = std::make_shared<line2Dup::Detector>(num_features, T, weak, strong);
+    model->detector = std::make_shared<match::shape::Detector>(num_features, T, weak, strong);
 
     const int first_id =
         model->detector->addTemplate(train_img, model->class_id, train_mask, num_features);
@@ -713,7 +713,7 @@ struct Candidate
 
 /// 收集一个模型的匹配结果并换算到原图坐标（含角度范围过滤）
 void collectModelMatches(const std::shared_ptr<Model>& model, size_t model_index, int group,
-                         const Canvas& canvas, const std::vector<line2Dup::Match>& raw,
+                         const Canvas& canvas, const std::vector<match::shape::Match>& raw,
                          double start_deg, double extent_deg,
                          std::vector<Candidate>& candidates)
 {
@@ -740,8 +740,8 @@ void collectModelMatches(const std::shared_ptr<Model>& model, size_t model_index
     {
         for (size_t k = 0; k < in_range.size(); ++k)
         {
-            const line2Dup::Match& m = raw[in_range[k]];
-            const std::vector<line2Dup::Template>& tp =
+            const match::shape::Match& m = raw[in_range[k]];
+            const std::vector<match::shape::Template>& tp =
                 model->detector->getTemplates(model->class_id, m.template_id);
             Candidate c;
             c.col = static_cast<double>(m.x) - canvas.pad_left - tp[0].tl_x +
@@ -762,8 +762,8 @@ void collectModelMatches(const std::shared_ptr<Model>& model, size_t model_index
     // 请求的角度范围与模型的角度表没有交集：退回全范围（已警告）
     for (size_t i = 0; i < raw.size(); ++i)
     {
-        const line2Dup::Match& m = raw[i];
-        const std::vector<line2Dup::Template>& tp =
+        const match::shape::Match& m = raw[i];
+        const std::vector<match::shape::Template>& tp =
             model->detector->getTemplates(model->class_id, m.template_id);
         Candidate c;
         c.col = static_cast<double>(m.x) - canvas.pad_left - tp[0].tl_x +
@@ -839,7 +839,7 @@ void findImpl(const cv::Mat& image,
             const int n = m->detector->numTemplates(m->class_id);
             for (int t = 0; t < n; ++t)
             {
-                const std::vector<line2Dup::Template>& tp =
+                const std::vector<match::shape::Template>& tp =
                     m->detector->getTemplates(m->class_id, t);
                 for (int l = 0; l < used_levels && l < static_cast<int>(tp.size()); ++l)
                 {
@@ -853,14 +853,14 @@ void findImpl(const cv::Mat& image,
                                     maxTemplW, maxTemplH);
 
         // 整组共用一份响应图
-        const line2Dup::Detector::Memories memories =
+        const match::shape::Detector::Memories memories =
             models[groups[g][0]]->detector->buildMemories(canvases[g].image, cv::Mat(),
                                                           used_levels);
 
         for (size_t k = 0; k < groups[g].size(); ++k)
         {
             const std::shared_ptr<Model>& m = models[groups[g][k]];
-            const std::vector<line2Dup::Match> raw =
+            const std::vector<match::shape::Match> raw =
                 m->detector->matchMemories(memories, static_cast<float>(min_score * 100.0),
                                            std::vector<std::string>(1, m->class_id));
             if (raw.empty())
@@ -934,7 +934,7 @@ void findImpl(const cv::Mat& image,
             Candidate& c = kept[i];
             const std::shared_ptr<Model>& model = models[c.model_index];
             const Canvas& canvas = canvases[c.group];
-            const std::vector<line2Dup::Template>& tp =
+            const std::vector<match::shape::Template>& tp =
                 model->detector->getTemplates(model->class_id,
                                               static_cast<int>(c.template_id));
 
@@ -1114,12 +1114,12 @@ void GetShapeModelContours(ShapeModelID ModelID, int Level, std::vector<cv::Poin
             std::to_string(model->pyramid_levels) + ")");
 
     const int l = Level - 1;
-    const std::vector<line2Dup::Template>& tp =
+    const std::vector<match::shape::Template>& tp =
         model->detector->getTemplates(model->class_id, 0);
     if (l >= static_cast<int>(tp.size()))
         throw std::invalid_argument("GetShapeModelContours: Level out of range");
 
-    const line2Dup::Template& templ = tp[l];
+    const match::shape::Template& templ = tp[l];
 
     // 参考点（模型原点）= 训练图像中心；坐标相对原点，与 Halcon 一致，
     // 因此可以直接用 vector_angle_to_rigid(0,0,0 → Row,Column,Angle) 那套方式变换到实例上
@@ -1150,4 +1150,4 @@ void ClearShapeModel(ShapeModelID ModelID)
     detail::unregisterModel(ModelID);
 }
 
-} // namespace shape_based_matching
+} // namespace match

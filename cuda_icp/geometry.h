@@ -20,6 +20,8 @@
 #include <vector>
 #include <cassert>
 #include <iostream>
+namespace match {
+namespace icp {
 
 template<size_t DimCols,size_t DimRows,typename T> class mat;
 
@@ -331,3 +333,5 @@ template <> template <> __device__ __host__
 inline vec<2,int>  ::vec(const vec<2,float> &v) : x(int(v.x+.5f)),y(int(v.y+.5f)) {}
 template <> template <> __device__ __host__
 inline vec<2,float>::vec(const vec<2,int> &v)   : x(v.x),y(v.y) {}
+} // namespace icp
+} // namespace match

@@ -23,7 +23,7 @@
 #define SBM_TEST_PREFIX "./test/"
 #endif
 
-using namespace shape_based_matching;
+using namespace match;
 
 namespace {
 
@@ -170,7 +170,7 @@ std::vector<cv::Point2f> featurePointsAtPose(ShapeModelID id, int template_id,
                                              double col, double row)
 {
     const std::shared_ptr<detail::Model> model = detail::findModel(id);
-    const std::vector<line2Dup::Template>& tp =
+    const std::vector<match::shape::Template>& tp =
         model->detector->getTemplates(model->class_id, template_id);
 
     const double raw_x = col + tp[0].tl_x - model->train_width / 2.0;
@@ -252,7 +252,7 @@ void testCase1(bool view)
                        1, cv::Scalar(0, 255, 0), -1);
 
         const std::shared_ptr<detail::Model> model = detail::findModel(id);
-        const std::vector<line2Dup::Template>& tp =
+        const std::vector<match::shape::Template>& tp =
             model->detector->getTemplates(model->class_id, 0);
         cv::RotatedRect rr(cv::Point2f(static_cast<float>(col[0]), static_cast<float>(row[0])),
                            cv::Size2f(static_cast<float>(tp[0].width),

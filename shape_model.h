@@ -28,12 +28,14 @@
 #include <string>
 #include <vector>
 
+#include "match_math.h"   // deg2rad / rad2deg
+
 // 静态库时为空的导出宏；接入动态库（例如 CVPro）时把 SBM_EXPORTS 定义为 CVEx_EXPORTS
 #ifndef SBM_EXPORTS
 #define SBM_EXPORTS
 #endif
 
-namespace shape_based_matching {
+namespace match {
 
 /// 模型句柄。0 与负数永远非法，创建失败时为 -1。
 using ShapeModelID = int;
@@ -43,8 +45,7 @@ static const ShapeModelID kInvalidModelID = -1;
 /// Contrast / MinContrast / AngleStep 传该值表示 "auto"
 static const double kAuto = 0.0;
 
-SBM_EXPORTS double deg2rad(double deg);
-SBM_EXPORTS double rad2deg(double rad);
+/// 角度换算（与 NCC 侧共用同一份实现，见 match_math.h）
 
 /**
  * @brief 创建形状模板（对应 Halcon create_shape_model）
@@ -214,6 +215,6 @@ SBM_EXPORTS void SerializeShapeModel(ShapeModelID ModelID, std::string* Serializ
  */
 SBM_EXPORTS void DeserializeShapeModel(const std::string& SerializedItem, ShapeModelID* ModelID);
 
-} // namespace shape_based_matching
+} // namespace match
 
 #endif // SHAPE_BASED_MATCHING_SHAPE_MODEL_H

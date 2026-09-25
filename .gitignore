@@ -6,3 +6,4 @@ demo_case1_result.png
 *.sbm
 build-asan/
 *.pdb
+case1_ncc.ncm

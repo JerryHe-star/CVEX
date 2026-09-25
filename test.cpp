@@ -128,7 +128,7 @@ private:
 };
 
 void angle_test(string mode = "test", bool viewICP = false){
-    line2Dup::Detector detector(128, {4, 8});
+    match::shape::Detector detector(128, {4, 8});
 
 //    mode = "test";
     if(mode == "train"){
@@ -147,11 +147,11 @@ void angle_test(string mode = "test", bool viewICP = false){
         cv::Mat padded_mask = cv::Mat(mask.rows + 2*padding, mask.cols + 2*padding, mask.type(), cv::Scalar::all(0));
         mask.copyTo(padded_mask(Rect(padding, padding, img.cols, img.rows)));
 
-        shape_based_matching::shapeInfo_producer shapes(padded_img, padded_mask);
+        match::shape::shapeInfo_producer shapes(padded_img, padded_mask);
         shapes.angle_range = {0, 360};
         shapes.angle_step = 1;
         shapes.produce_infos();
-        std::vector<shape_based_matching::shapeInfo_producer::Info> infos_have_templ;
+        std::vector<match::shape::shapeInfo_producer::Info> infos_have_templ;
         string class_id = "test";
         for(auto& info: shapes.infos){
             imshow("train", shapes.src_of(info));
@@ -173,7 +173,7 @@ void angle_test(string mode = "test", bool viewICP = false){
         detector.readClasses(ids, prefix+"case1/%s_templ.yaml");
 
         // angle & scale are saved here, fetched by match id
-        auto infos = shape_based_matching::shapeInfo_producer::load_infos(prefix + "case1/test_info.yaml");
+        auto infos = match::shape::shapeInfo_producer::load_infos(prefix + "case1/test_info.yaml");
 
         Mat test_img = imread(prefix+"case1/train.png");
         assert(!test_img.empty() && "check your img path");
@@ -204,9 +204,9 @@ void angle_test(string mode = "test", bool viewICP = false){
         if(top5>matches.size()) top5=matches.size();
 
         // construct scene
-        Scene_edge scene;
+        match::icp::Scene_edge scene;
         // buffer
-        vector<::Vec2f> pcd_buffer, normal_buffer;
+        vector<match::icp::Vec2f> pcd_buffer, normal_buffer;
         scene.init_Scene_edge_cpu(img, pcd_buffer, normal_buffer);
 
         if(img.channels() == 1) cvtColor(img, img, cv::COLOR_GRAY2BGR);
@@ -248,7 +248,7 @@ void angle_test(string mode = "test", bool viewICP = false){
             float x =  match.x - templ[0].tl_x + train_img_half_width;
             float y =  match.y - templ[0].tl_y + train_img_half_width;
 
-            vector<::Vec2f> model_pcd(templ[0].features.size());
+            vector<match::icp::Vec2f> model_pcd(templ[0].features.size());
             for(int i=0; i<templ[0].features.size(); i++){
                 auto& feat = templ[0].features[i];
                 model_pcd[i] = {
@@ -256,7 +256,7 @@ void angle_test(string mode = "test", bool viewICP = false){
                     float(feat.y + match.y)
                 };
             }
-            cuda_icp::RegistrationResult result = cuda_icp::ICP2D_Point2Plane_cpu(model_pcd, scene);
+            match::icp::RegistrationResult result = match::icp::ICP2D_Point2Plane_cpu(model_pcd, scene);
 
             cv::Vec3b randColor;
             randColor[0] = 0;

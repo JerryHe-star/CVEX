@@ -1,4 +1,6 @@
 #include "edge_scene.h"
+namespace match {
+namespace icp {
 
 using namespace cv;
 using namespace std;
@@ -358,8 +360,8 @@ static inline void eigenvals(vector<double> &a, double eigval[2], double eigvec[
 template<class T>
 T pow2(const T& in){return in*in;}
 
-void Scene_edge::init_Scene_edge_cpu(cv::Mat img, std::vector<::Vec2f> &pcd_buffer,
-                                     std::vector<::Vec2f>& normal_buffer, float max_dist_diff)
+void Scene_edge::init_Scene_edge_cpu(cv::Mat img, std::vector<Vec2f> &pcd_buffer,
+                                     std::vector<Vec2f>& normal_buffer, float max_dist_diff)
 {
     width = img.cols;
     height = img.rows;
@@ -399,10 +401,10 @@ void Scene_edge::init_Scene_edge_cpu(cv::Mat img, std::vector<::Vec2f> &pcd_buff
     normal_buffer.resize(img.rows * img.cols);
 
     pcd_buffer.clear();
-    pcd_buffer.resize(img.rows * img.cols, ::Vec2f(-1, -1)); // -1 indicate no edge around
+    pcd_buffer.resize(img.rows * img.cols, Vec2f(-1, -1)); // -1 indicate no edge around
 
-    std::vector<::Vec2f> pcd_buffer_fixed = pcd_buffer;
-    std::vector<::Vec2f> normal_buffer_fixed = normal_buffer;
+    std::vector<Vec2f> pcd_buffer_fixed = pcd_buffer;
+    std::vector<Vec2f> normal_buffer_fixed = normal_buffer;
 
     for(int r=0; r<img.rows; r++){
         for(int c=0; c<img.cols; c++){
@@ -482,3 +484,5 @@ void Scene_edge::init_Scene_edge_cpu(cv::Mat img, std::vector<::Vec2f> &pcd_buff
 }
 
 
+} // namespace icp
+} // namespace match

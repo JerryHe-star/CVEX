@@ -1,6 +1,6 @@
 // 亚像素精修：把 cuda_icp 的 CPU ICP 包成一个 pimpl 类。
 //
-// 这一层存在的唯一目的是把 cuda_icp 的全局类型（Vec2f / Mat3x3f / vec<>）
+// 这一层存在的唯一目的是把 cuda_icp 的全局类型（match::icp::Vec2f / match::icp::Mat3x3f / vec<>）
 // 挡在 shape_model_internal.h 的使用者之外 —— 那些类型定义在全局命名空间里，
 // 直接 include 会把它们带进调用方的 TU。
 //
@@ -18,14 +18,14 @@
 #include <cmath>
 #include <stdexcept>
 
-namespace shape_based_matching {
+namespace match {
 namespace detail {
 
 struct IcpScene::Impl
 {
-    Scene_edge scene;
-    std::vector<Vec2f> pcd_buffer;      // scene 只持裸指针，buffer 必须活得比它久
-    std::vector<Vec2f> normal_buffer;
+    match::icp::Scene_edge scene;
+    std::vector<match::icp::Vec2f> pcd_buffer;      // scene 只持裸指针，buffer 必须活得比它久
+    std::vector<match::icp::Vec2f> normal_buffer;
 };
 
 IcpScene::IcpScene(const cv::Mat& canvas)
@@ -46,17 +46,17 @@ IcpRefineResult IcpScene::refine(const std::vector<cv::Point2f>& modelPoints,
     if (modelPoints.empty())
         return out;
 
-    std::vector<Vec2f> model_pcd(modelPoints.size());
+    std::vector<match::icp::Vec2f> model_pcd(modelPoints.size());
     for (size_t i = 0; i < modelPoints.size(); ++i)
     {
         model_pcd[i].x = modelPoints[i].x;
         model_pcd[i].y = modelPoints[i].y;
     }
 
-    const cuda_icp::RegistrationResult r =
-        cuda_icp::ICP2D_Point2Plane_cpu(model_pcd, impl_->scene);
+    const match::icp::RegistrationResult r =
+        match::icp::ICP2D_Point2Plane_cpu(model_pcd, impl_->scene);
 
-    const Mat3x3f& t = r.transformation_;
+    const match::icp::Mat3x3f& t = r.transformation_;
     if (!std::isfinite(t[0][0]) || !std::isfinite(t[1][0]) ||
         !std::isfinite(t[0][2]) || !std::isfinite(t[1][2]))
         return out;
@@ -72,4 +72,4 @@ IcpRefineResult IcpScene::refine(const std::vector<cv::Point2f>& modelPoints,
 }
 
 } // namespace detail
-} // namespace shape_based_matching
+} // namespace match

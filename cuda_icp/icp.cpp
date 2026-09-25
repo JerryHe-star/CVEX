@@ -3,7 +3,8 @@
 #include <Eigen/Cholesky>
 #include <Eigen/Geometry>
 
-namespace cuda_icp{
+namespace match {
+namespace icp {
 
 Eigen::Matrix3d TransformVector3dToMatrix3d(const Eigen::Matrix<double, 3, 1> &input) {
     Eigen::Matrix3d output =
@@ -132,7 +133,8 @@ RegistrationResult ICP2D_Point2Plane_cpu(std::vector<Vec2f> &model_pcd, const Sc
 
 template RegistrationResult ICP2D_Point2Plane_cpu(std::vector<Vec2f> &model_pcd, const Scene_edge scene,
 const ICPConvergenceCriteria criteria);
-}
+} // namespace icp
+} // namespace match
 
 
 

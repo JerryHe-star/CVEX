@@ -24,8 +24,8 @@ private:
     std::chrono::time_point<clock_> beg_;
 };
 
-namespace line2Dup
-{
+namespace match {
+namespace shape {
 /**
  * \brief Get the label [0,8) of the single bit set in quantized.
  */
@@ -1602,4 +1602,5 @@ void Detector::writeClasses(const std::string &format) const
     }
 }
 
-} // namespace line2Dup
+} // namespace shape
+} // namespace match

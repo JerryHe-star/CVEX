@@ -9,7 +9,8 @@
 
 #include "scene/edge_scene/edge_scene.h"
 
-namespace cuda_icp {
+namespace match {
+namespace icp {
 
 // use custom mat/vec here, otherwise we have to mix eigen with cuda
 // then we may face some error due to eigen vesrion
@@ -125,5 +126,6 @@ struct thrust__plus{
 };
 
 }
+} // namespace match
 
 

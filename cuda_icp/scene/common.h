@@ -7,6 +7,8 @@
 #include <opencv2/imgproc.hpp>
 #include <opencv2/highgui/highgui.hpp>
 #include <opencv2/core/core.hpp>
+namespace match {
+namespace icp {
 
 #ifdef CUDA_ON
 // thrust device vector can't be used in cpp by design
@@ -38,3 +40,5 @@ public:
 
 extern template class device_vector_holder<Vec2f>;
 #endif
+} // namespace icp
+} // namespace match

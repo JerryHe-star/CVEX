@@ -7,8 +7,8 @@
 
 #include "mipp.h"  // for SIMD in different platforms
 
-namespace line2Dup
-{
+namespace match {
+namespace shape {
 
 struct Feature
 {
@@ -253,9 +253,11 @@ protected:
                                     int used_levels) const;
 };
 
-} // namespace line2Dup
+} // namespace shape
+} // namespace match
 
-namespace shape_based_matching {
+namespace match {
+namespace shape {
 class shapeInfo_producer{
 public:
     cv::Mat src;
@@ -381,5 +383,6 @@ public:
 };
 
 }
+} // namespace match
 
 #endif
