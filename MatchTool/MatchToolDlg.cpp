@@ -731,6 +731,13 @@ void CMatchToolDlg::ChangeLanguage (CString strLan)
 	}
 	
 }
+// 回车键的处理：本对话框没有 IDOK 按钮，CDialogEx 的默认实现会 EndDialog(IDOK)，
+// 于是"在数值框里敲回车"会让整个程序直接退出。这里改成回车等同于点 Execute。
+void CMatchToolDlg::OnOK ()
+{
+	OnBnClickedButtonExecute ();
+}
+
 void CMatchToolDlg::OnBnClickedButtonExecute ()
 {
 	Match ();
@@ -738,15 +745,31 @@ void CMatchToolDlg::OnBnClickedButtonExecute ()
 }
 BOOL CMatchToolDlg::Match ()
 {
+	// 早退一律给出原因：静默返回会让界面看起来"没反应"（既没结果也没耗时），
+	// 排查时无从下手
 	if (m_matSrc.empty () || m_matDst.empty ())
+	{
+		AfxMessageBox (L"请先载入模板图（Template）与原图（Source）");
+		m_statusBar.SetPaneText (0, m_strLanExecutionTime);
 		return FALSE;
+	}
 	if ((m_matDst.cols < m_matSrc.cols && m_matDst.rows > m_matSrc.rows) || (m_matDst.cols > m_matSrc.cols && m_matDst.rows < m_matSrc.rows))
+	{
+		AfxMessageBox (L"模板与原图的宽高关系不对（一个更宽一个更高），请检查是否载反了");
 		return FALSE;
+	}
 	if (m_matDst.size ().area () > m_matSrc.size ().area ())
+	{
+		AfxMessageBox (L"模板比搜索图还大");
 		return FALSE;
+	}
 	if (m_iAlgo == 1 ? (m_shapeModel == match::kInvalidModelID)
 		: (m_nccModel == match::kInvalidNccModelID))
+	{
+		AfxMessageBox (L"当前算法还没有建立模型：请点 Execute 前先执行一次 Learn，"
+			L"或重新载入一次模板图");
 		return FALSE;
+	}
 
 	UpdateData (1);
 
@@ -888,7 +911,14 @@ BOOL CMatchToolDlg::Match ()
 	m_listMsg.DeleteAllItems ();
 	const int iMatchSize = (int)m_vecSingleTargetData.size ();
 	if (iMatchSize == 0)
+	{
+		// 0 个结果不是错误，但界面要如实反映：清表格、计数归零、重画
+		m_strTotalNum.Format (L"%d", 0);
+		UpdateData (FALSE);
+		m_bShowResult = FALSE;
+		RefreshSrcView ();
 		return FALSE;
+	}
 
 	for (int i = 0; i < iMatchSize; i++)
 		OutputRoi (m_vecSingleTargetData[i]);
@@ -1485,6 +1515,17 @@ void CMatchToolDlg::OnCbnSelchangeComboAlgo ()
 		m_iAlgo = 0;
 	m_statusBar.SetPaneText (0, m_iAlgo == 1 ? L"Algorithm: Shape (Linemod)" : L"Algorithm: NCC");
 	m_bShowResult = FALSE;
+
+	// 模型是在载入模板图时建的（LearnPattern），切换算法不会建。
+	// 这里就地补建一次，否则切过去以后 Execute 会因为"没有模型"直接返回，
+	// 界面上既没有结果也没有耗时，看起来像坏了。
+	if (!m_matDst.empty ())
+	{
+		const bool bNeedLearn = (m_iAlgo == 1) ? (m_shapeModel == match::kInvalidModelID)
+											   : (m_nccModel == match::kInvalidNccModelID);
+		if (bNeedLearn)
+			LearnPattern ();
+	}
 	RefreshSrcView ();
 }
 

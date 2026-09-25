@@ -81,6 +81,9 @@ public:
 	afx_msg void OnDropFiles (HDROP hDropInfo);
 	afx_msg void OnMouseMove (UINT nFlags, CPoint point);
 	afx_msg void OnBnClickedButtonExecute ();
+	// 回车不要关闭对话框（本对话框没有 IDOK 按钮，默认处理会 EndDialog，
+	// 表现出来就是"在数值框里按回车程序直接退出"）
+	virtual void OnOK ();
 	CListCtrl m_listMsg;
 	BOOL m_bDebugMode;
 	CScrollBar m_vScrollBar;
