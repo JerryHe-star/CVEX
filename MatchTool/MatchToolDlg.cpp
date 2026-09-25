@@ -203,7 +203,9 @@ BOOL CMatchToolDlg::OnInitDialog()
 		TRACE0 ("Can't create status bar\n");
 		return false;
 	}
-	m_statusBar.SetPaneInfo (0, indicators[0], SBPS_NOBORDERS, 150);//设置状态栏的宽度
+	// 第一格显示耗时："Execution Time : 1093 ms" / "执行时间 : 1093 ms"，
+	// 150px 会截断，放到 240px
+	m_statusBar.SetPaneInfo (0, indicators[0], SBPS_NOBORDERS, 240);
 	m_statusBar.SetPaneInfo (1, indicators[1], SBPS_STRETCH, 200);
 	m_statusBar.SetPaneInfo (2, indicators[2], SBPS_STRETCH, 200);
 	m_statusBar.SetPaneInfo (3, indicators[3], SBPS_STRETCH, 200);
@@ -261,14 +263,19 @@ BOOL CMatchToolDlg::OnInitDialog()
 	//語言
 	ChangeLanguage (L"English");
 
-	// 演算法選擇：動態建立，避免改動 UTF-16 的 .rc / .Lang
+	// 演算法選擇：動態建立，避免改動 UTF-16 的 .rc / .Lang。
+	// 位置用對話框單位寫死再換算成畫素（MapDialogRect），
+	// 之前按"語言下拉框往上挪兩行"算，正好壓在 Execute 按鈕上（那按鈕在
+	// 對話框單位 y=98..123），這裡改成放在 Execute 與 Language 之間的空檔：
+	// y=149..163 上方是 Execute(到 123)、下方是 Debug 核取框(從 164 開始)
 	{
-		CRect rcLan;
-		m_cbLanSelect.GetWindowRect (&rcLan);
-		ScreenToClient (&rcLan);
-		const int iComboH = rcLan.Height ();
-		const CRect rcAlgo (rcLan.left, rcLan.top - iComboH * 2 - 8,
-			rcLan.left + 170, rcLan.top - iComboH - 8);
+		CRect rcLabel (445, 151, 489, 161);   // 對話框單位
+		MapDialogRect (&rcLabel);
+		m_stAlgo.Create (L"Algorithm:", WS_CHILD | WS_VISIBLE | SS_LEFT, rcLabel, this);
+		m_stAlgo.SetFont (&m_font);
+
+		CRect rcAlgo (491, 149, 605, 163);   // 對話框單位
+		MapDialogRect (&rcAlgo);
 		m_cbAlgo.Create (CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP | WS_VISIBLE, rcAlgo,
 			this, IDC_COMBO_ALGO);
 		m_cbAlgo.AddString (L"NCC");

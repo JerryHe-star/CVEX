@@ -181,6 +181,27 @@ SBM_EXPORTS void GetShapeModelContours(ShapeModelID ModelID, int Level,
  * @brief 释放模型（对应 Halcon clear_shape_model）。
  *        传入非法句柄不会抛异常，只是什么都不做（便于清理路径重复调用）。
  */
+/**
+ * @brief 查询模型参数（对应 Halcon get_shape_model_params 的一部分）
+ *
+ * 各输出指针可以为 NULL，表示不关心那一项。
+ * 注意 AngleStart/AngleExtent 返回的是**模型里实际烘焙的角度范围**
+ * （角度表的最小/最大值，单位弧度）——由于第 0 个模板固定是"未旋转"的基础模板，
+ * 当创建时 AngleStart 不为 0 时，这个范围会比请求的范围多包含 0 度。
+ * Metric 没有输出参数：本库的梯度量化是极性无关的，实际行为等价于
+ * ignore_local_polarity（传 use_polarity 时创建阶段会打印一次警告）。
+ *
+ * @throws std::invalid_argument 句柄非法
+ */
+SBM_EXPORTS void GetShapeModelParams(ShapeModelID ModelID,
+                                     int* NumLevels,
+                                     double* AngleStart,
+                                     double* AngleExtent,
+                                     double* AngleStep,
+                                     int* NumFeatures,
+                                     int* TrainWidth,
+                                     int* TrainHeight);
+
 SBM_EXPORTS void ClearShapeModel(ShapeModelID ModelID);
 
 /**

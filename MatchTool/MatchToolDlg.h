@@ -116,6 +116,7 @@ public:
 	// 算法切换：0 = NCC，1 = 形状匹配（Linemod）
 	int m_iAlgo = 0;
 	CComboBox m_cbAlgo;
+	CStatic m_stAlgo;        // "Algorithm:" 标签（与下拉框一起动态建立）
 	afx_msg void OnCbnSelchangeComboAlgo ();
 	CString m_strAlgoHint;   // 状态栏里显示当前算法
 

@@ -29,6 +29,9 @@ double g_minScore = 0.5;
 int g_maxPos = 5;
 int g_levels = 0;
 bool g_subPixel = true;
+double g_angleStartDeg = 0.0;   // 形状侧的训练起始角；界面用的是 -180
+double g_contrast = 0.0;        // 形状侧的 Contrast（0 = 自动）
+bool g_gray = false;            // 按灰度读图（界面就是这样读的）
 
 double nowMs(const std::chrono::steady_clock::time_point& t0)
 {
@@ -86,9 +89,19 @@ void runShape(const cv::Mat& templ, const cv::Mat& scene)
     try
     {
         std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
-        match::CreateShapeModel(templ, g_levels, 0.0, 2 * CV_PI, match::deg2rad(1.0), "auto",
-                                "use_polarity", 0.0, 0.0, &id);
+        match::CreateShapeModel(templ, g_levels, match::deg2rad(g_angleStartDeg), 2 * CV_PI, match::deg2rad(1.0), "auto",
+                                "use_polarity", g_contrast, 0.0, &id);
         const double learn = nowMs(t0);
+
+        int levels = 0, numFeatures = 0, tw = 0, th = 0;
+        double aStart = 0, aExtent = 0, aStep = 0;
+        match::GetShapeModelParams(id, &levels, &aStart, &aExtent, &aStep, &numFeatures, &tw, &th);
+        const int iTemplates =
+            (aStep > 1e-9) ? (int)(match::rad2deg(aExtent) / match::rad2deg(aStep) + 1.5) : 0;
+        std::printf("  %d 层金字塔, 角度表 %.0f~%.0f 度（步长 %.2f 度, 约 %d 个模板）, "
+                    "每层特征数上限 %d, 训练图 %dx%d\n",
+                    levels, match::rad2deg(aStart), match::rad2deg(aStart + aExtent),
+                    match::rad2deg(aStep), iTemplates, numFeatures, tw, th);
 
         std::vector<double> row, col, ang, score;
         t0 = std::chrono::steady_clock::now();
@@ -135,10 +148,17 @@ int main(int argc, char** argv)
             g_levels = std::atoi(argv[++i]);
         else if (a == "--nosubpixel")
             g_subPixel = false;
+        else if (a == "--anglestart" && i + 1 < argc)
+            g_angleStartDeg = std::atof(argv[++i]);
+        else if (a == "--gray")
+            g_gray = true;
+        else if (a == "--contrast" && i + 1 < argc)
+            g_contrast = std::atof(argv[++i]);
     }
 
-    const cv::Mat templ = cv::imread(templPath);
-    const cv::Mat scene = cv::imread(scenePath);
+    const int readFlag = g_gray ? cv::IMREAD_GRAYSCALE : cv::IMREAD_COLOR;
+    const cv::Mat templ = cv::imread(templPath, readFlag);
+    const cv::Mat scene = cv::imread(scenePath, readFlag);
     if (templ.empty() || scene.empty())
     {
         std::printf("读图失败：%s%s\n", templ.empty() ? templPath.c_str() : scenePath.c_str(), "");
@@ -149,7 +169,7 @@ int main(int argc, char** argv)
                 "MaxPos=%d, Levels=%d, SubPixel=%s\n\n",
                 templPath.c_str(), templ.cols, templ.rows, templ.channels(), scenePath.c_str(),
                 scene.cols, scene.rows, scene.channels(), g_tolDeg, g_minScore, g_maxPos, g_levels,
-                g_subPixel ? "on" : "off");
+                g_subPixel ? "on" : "off", g_angleStartDeg);
 
     if (algo == "ncc" || algo == "both")
         runNcc(templ, scene);

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <algorithm>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -601,49 +602,22 @@ void CreateShapeModel(const cv::Mat& Template,
     model->weak = weak;
     model->strong = strong;
     model->num_features = num_features;
-    model->angles_deg = angles_deg;
     model->angle_step_deg = step_deg;
+    // 角度表在下面按实际加入的模板逐个填（第 0 项是未旋转的基础模板）
 
-    // 第一个模板必须真实提一次特征；它对应 "相对模板图像旋转 angles_deg[0]" 的位姿。
-    // 若 AngleStart != 0，需要先把模板图旋转过去 —— 为了不裁掉内容，先补一块
-    // 能容下旋转的画布，并把掩码的补边部分置 0（否则留白会变成人工边缘特征）。
-    cv::Mat train_img = templ;
-    cv::Mat train_mask = mask;
-    const double first_angle = angles_deg.empty() ? 0.0 : angles_deg[0];
-
-    if (std::fabs(first_angle) > 1e-9)
-    {
-        const int side = static_cast<int>(
-            std::ceil(std::sqrt(static_cast<double>(templ.cols) * templ.cols +
-                                static_cast<double>(templ.rows) * templ.rows)));
-        const int dw = (side - templ.cols) / 2;
-        const int dh = (side - templ.rows) / 2;
-
-        cv::Mat canvas(side, side, templ.type(), cv::Scalar::all(0));
-        templ.copyTo(canvas(cv::Rect(dw, dh, templ.cols, templ.rows)));
-
-        cv::Mat mask_canvas(side, side, CV_8UC1, cv::Scalar(0));
-        const cv::Rect inner(dw, dh, templ.cols, templ.rows);
-        if (!mask.empty())
-            mask.copyTo(mask_canvas(inner));
-        else
-            // 注意用 setTo 而不是 copyTo：ROI 是 fixedSize 的子矩阵，
-            // 往它 copyTo 一张尺寸不同的图会触发 _OutputArray::create 的断言
-            mask_canvas(inner).setTo(255);
-
-        train_img = match::shape::shapeInfo_producer::transform(
-            canvas, static_cast<float>(first_angle), 1.0f);
-        train_mask = match::shape::shapeInfo_producer::transform(
-                         mask_canvas, static_cast<float>(first_angle), 1.0f) > 0;
-    }
-
-    model->train_width = train_img.cols;
-    model->train_height = train_img.rows;
+    // 特征只在**未旋转**的模板图上提取一次，其余角度靠旋转特征得到
+    // （addTemplate_rotate 是纯坐标/方向运算，不重采样）。
+    //
+    // 不要改成"把模板图 warpAffine 到画布上再提特征"：插值会把梯度抹平一点，
+    // 而粗层经过 pyrDown + 7x7 高斯之后梯度会掉到 weak 阈值以下，
+    // hysteresisGradient 的方向位图被清空 —— 实测 54x54 的模板用那种做法
+    // 在粗层只有 <=4 个候选点，建模直接失败（降 Contrast 也救不回来）。
+    model->train_width = templ.cols;
+    model->train_height = templ.rows;
 
     model->detector = std::make_shared<match::shape::Detector>(num_features, T, weak, strong);
 
-    const int first_id =
-        model->detector->addTemplate(train_img, model->class_id, train_mask, num_features);
+    const int first_id = model->detector->addTemplate(templ, model->class_id, mask, num_features);
     if (first_id < 0)
         throw std::runtime_error(
             "CreateShapeModel: the template yields too few features (<=4 at some level). "
@@ -651,11 +625,18 @@ void CreateShapeModel(const cv::Mat& Template,
             ", using " + std::to_string(levels) + " pyramid level(s). "
             "Try a larger template, a lower Contrast, or pass NumLevels=1.");
 
-    const cv::Point2f center(train_img.cols / 2.0f, train_img.rows / 2.0f);
-    for (size_t i = 1; i < angles_deg.size(); ++i)
+    // 基础模板 = 相对模板图像旋转 0 度，先记进角度表；
+    // 其余角度由它旋转特征得到（每个模板的绝对角度就是它在表里的值）
+    model->angles_deg.clear();
+    model->angles_deg.push_back(0.0f);
+
+    const cv::Point2f center(templ.cols / 2.0f, templ.rows / 2.0f);
+    for (size_t i = 0; i < angles_deg.size(); ++i)
     {
-        model->detector->addTemplate_rotate(
-            model->class_id, first_id, angles_deg[i] - first_angle, center);
+        if (std::fabs(angles_deg[i]) < 1e-6)
+            continue;   // 0 度就是基础模板本身，不用再转一份
+        model->detector->addTemplate_rotate(model->class_id, first_id, angles_deg[i], center);
+        model->angles_deg.push_back(angles_deg[i]);
     }
 
     *ModelID = registerModel(model);
@@ -1153,6 +1134,40 @@ void GetShapeModelContours(ShapeModelID ModelID, int Level, std::vector<cv::Poin
         const double x = ca * px - sa * py;
         const double y = sa * px + ca * py;
         Contours->push_back(cv::Point2f(static_cast<float>(x), static_cast<float>(y)));
+    }
+}
+
+// ---------------------------------------------------------------- GetShapeModelParams
+
+void GetShapeModelParams(ShapeModelID ModelID, int* NumLevels, double* AngleStart,
+                         double* AngleExtent, double* AngleStep, int* NumFeatures,
+                         int* TrainWidth, int* TrainHeight)
+{
+    const std::shared_ptr<Model> model = detail::findModel(ModelID);
+
+    if (NumLevels != NULL)
+        *NumLevels = model->pyramid_levels;
+    if (AngleStep != NULL)
+        *AngleStep = deg2rad(model->angle_step_deg);
+    if (NumFeatures != NULL)
+        *NumFeatures = model->num_features;
+    if (TrainWidth != NULL)
+        *TrainWidth = model->train_width;
+    if (TrainHeight != NULL)
+        *TrainHeight = model->train_height;
+
+    if ((AngleStart != NULL || AngleExtent != NULL) && !model->angles_deg.empty())
+    {
+        float lo = model->angles_deg[0], hi = model->angles_deg[0];
+        for (size_t i = 1; i < model->angles_deg.size(); ++i)
+        {
+            lo = std::min(lo, model->angles_deg[i]);
+            hi = std::max(hi, model->angles_deg[i]);
+        }
+        if (AngleStart != NULL)
+            *AngleStart = deg2rad(lo);
+        if (AngleExtent != NULL)
+            *AngleExtent = deg2rad(hi - lo);
     }
 }
 
