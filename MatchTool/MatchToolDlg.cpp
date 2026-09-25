@@ -489,6 +489,8 @@ void CMatchToolDlg::LearnPattern ()
 	if (m_matDst.empty ())
 		return;
 
+	m_strAlgoHint = L"";
+
 	// 控件与文档状态只能在 UI 执行绪读取。两套算法都走 match 命名空间下的
 	// 朴素类型接口（cv::Mat / double / int），不需要 HALCON，也没有 HObject/HTuple。
 	try
@@ -502,9 +504,24 @@ void CMatchToolDlg::LearnPattern ()
 				m_shapeModel = match::kInvalidModelID;
 			}
 			// 训练角度范围取满一圈；步长 1 度（界面没有这个控件，取兼顾速度与精度的常用值）
-			match::CreateShapeModel (m_matDst, /*NumLevels*/0,
-				-match::ncc::kPi, 2.0 * match::ncc::kPi, match::deg2rad (1.0),
-				"auto", "use_polarity", /*Contrast*/0.0, /*MinContrast*/0.0, &m_shapeModel);
+			try
+			{
+				match::CreateShapeModel (m_matDst, /*NumLevels*/0,
+					-match::ncc::kPi, 2.0 * match::ncc::kPi, match::deg2rad (1.0),
+					"auto", "use_polarity", /*Contrast auto*/0.0, /*MinContrast auto*/0.0,
+					&m_shapeModel);
+			}
+			catch (const std::exception&)
+			{
+				// 小块或低对比度的模板在默认阈值下可能选不出特征点（核心要求每层 >4 个）。
+				// 这里降到 Contrast=20 再试一次；仍然失败就把错误抛给上层去提示，
+				// 错误信息里带模板尺寸与层数，便于判断是不是模板本身太小。
+				match::CreateShapeModel (m_matDst, /*NumLevels*/0,
+					-match::ncc::kPi, 2.0 * match::ncc::kPi, match::deg2rad (1.0),
+					"auto", "use_polarity", /*Contrast*/20.0, /*MinContrast auto*/0.0,
+					&m_shapeModel);
+				m_strAlgoHint = L"（已自动降低对比度阈值）";
+			}
 		}
 		else
 		{
@@ -525,6 +542,12 @@ void CMatchToolDlg::LearnPattern ()
 		strMsg.Format (L"建模失败：%S", e.what ());
 		AfxMessageBox (strMsg);
 	}
+
+	// 建模结果反映到状态栏（含"降对比度重试"的提示，不做静默兜底）
+	CString strPane;
+	strPane.Format (L"Algorithm: %s %s", m_iAlgo == 1 ? L"Shape (Linemod)" : L"NCC",
+		(LPCTSTR)m_strAlgoHint);
+	m_statusBar.SetPaneText (0, strPane);
 }
 
 void CMatchToolDlg::OnLoadDst ()

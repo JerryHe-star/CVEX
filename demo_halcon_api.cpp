@@ -870,6 +870,73 @@ void testFindShapeModels()
     ClearShapeModel(c);
 }
 
+// ---------------------------------------------------------------- 小模板
+
+void testSmallTemplate()
+{
+    // 小模板也必须能建模：自动层数要按模板尺寸退化。
+    // 否则最粗一层的模板只剩一半尺寸、选不出特征点，addTemplate 返回 -1，
+    // 封装层抛"建模失败"——界面上的表现就是载入小图后一点 Learn 就报错。
+    //
+    // 用真实的图像内容（把 case1 模板缩下来）而不是合成图形：合成图形的强梯度
+    // 集中在少数几条边上，16px 那种尺寸本来就不够，测不出这里要测的东西。
+    const cv::Mat big = case1Template();
+    if (big.empty())
+        return;
+
+    const int sizes[4] = { 24, 32, 40, 64 };
+    for (int k = 0; k < 4; ++k)
+    {
+        const int sz = sizes[k];
+        cv::Mat small;
+        cv::resize(big, small, cv::Size(sz, sz), 0, 0, cv::INTER_AREA);
+
+        ShapeModelID id = kInvalidModelID;
+        bool threw = false;
+        std::string err;
+        try
+        {
+            CreateShapeModel(small, /*NumLevels*/0, 0.0, 2 * CV_PI, deg2rad(5.0), "auto",
+                             "use_polarity", 0.0, 0.0, &id);
+        }
+        catch (const std::exception& e)
+        {
+            threw = true;
+            err = e.what();
+        }
+        check(!threw && id > 0, fmt("small template %dx%d trains with auto levels", sz, sz),
+              threw ? err : fmt("handle=%d", id));
+        if (id > 0)
+            ClearShapeModel(id);
+    }
+
+    // 16x16 已经低于这套算法的实用下限：核心要求每层选得出 >4 个特征点，
+    // 而 16px 的图上 7x7 模糊 + 5x5 NMS + 方向直方图投票之后几乎什么都不剩
+    // （降 Contrast 也救不回来）。所以这里不要求它成功，只要求失败时
+    // 给出的信息足以定位问题——界面就是把这句原文弹给用户的。
+    {
+        cv::Mat tiny;
+        cv::resize(big, tiny, cv::Size(16, 16), 0, 0, cv::INTER_AREA);
+        ShapeModelID id = kInvalidModelID;
+        bool threw = false;
+        std::string err;
+        try
+        {
+            CreateShapeModel(tiny, 0, 0.0, 2 * CV_PI, deg2rad(5.0), "auto", "use_polarity",
+                             0.0, 0.0, &id);
+        }
+        catch (const std::exception& e)
+        {
+            threw = true;
+            err = e.what();
+        }
+        check(threw && err.find("16x16") != std::string::npos && err.find("level") != std::string::npos,
+              "16x16 fails with a message naming the size and levels", err);
+        if (id > 0)
+            ClearShapeModel(id);
+    }
+}
+
 // ---------------------------------------------------------------- case0 冒烟
 
 void testCase0()
@@ -914,6 +981,7 @@ int main(int argc, char** argv)
     testPaddingStress();
     testConcurrency();
     testContrastScale();
+    testSmallTemplate();
     testContours();
     testFindShapeModels();
     testCase0();

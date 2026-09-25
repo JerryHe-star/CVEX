@@ -52,6 +52,8 @@ const int kMaxLevels = 5;
 const int kAutoLevelsSmall = 2;
 const int kAutoLevelsLarge = 3;
 const int kAutoLevelsLargePx = 512;
+/// 自动层数时要求最粗一层的模板短边不小于这个值（见 autoLevels 的说明）
+const int kMinCoarsestSizePx = 20;
 
 std::mutex g_mutex;
 std::map<ShapeModelID, std::shared_ptr<Model>> g_models;
@@ -324,7 +326,14 @@ std::vector<int> makeT(int levels)
 int autoLevels(int width, int height)
 {
     const int m = std::min(width, height);
-    return (m >= kAutoLevelsLargePx) ? kAutoLevelsLarge : kAutoLevelsSmall;
+    int levels = (m >= kAutoLevelsLargePx) ? kAutoLevelsLarge : kAutoLevelsSmall;
+    // 逐层往下减，直到最粗一层的模板仍有足够尺寸。
+    // 实测（合成方块/直线模板，自动 Contrast）：最粗层短边 >= 20px 时 2 层可用，
+    // 小于它就只能用 1 层 —— 否则那一层选不出特征点（5x5 NMS + 强阈值之后不足 5 个），
+    // addTemplate 返回 -1，建模直接失败。
+    while (levels > 1 && (m >> (levels - 1)) < kMinCoarsestSizePx)
+        --levels;
+    return levels;
 }
 
 /// 归一化到 (-180, 180]
@@ -635,8 +644,10 @@ void CreateShapeModel(const cv::Mat& Template,
         model->detector->addTemplate(train_img, model->class_id, train_mask, num_features);
     if (first_id < 0)
         throw std::runtime_error(
-            "CreateShapeModel: template has too few features (<=4). "
-            "Lower Contrast, use a larger template, or check TemplateMask.");
+            "CreateShapeModel: the template yields too few features (<=4 at some level). "
+            "Template is " + std::to_string(templ.cols) + "x" + std::to_string(templ.rows) +
+            ", using " + std::to_string(levels) + " pyramid level(s). "
+            "Try a larger template, a lower Contrast, or pass NumLevels=1.");
 
     const cv::Point2f center(train_img.cols / 2.0f, train_img.rows / 2.0f);
     for (size_t i = 1; i < angles_deg.size(); ++i)
