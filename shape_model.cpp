@@ -623,11 +623,13 @@ void CreateShapeModel(const cv::Mat& Template,
         templ.copyTo(canvas(cv::Rect(dw, dh, templ.cols, templ.rows)));
 
         cv::Mat mask_canvas(side, side, CV_8UC1, cv::Scalar(0));
+        const cv::Rect inner(dw, dh, templ.cols, templ.rows);
         if (!mask.empty())
-            mask.copyTo(mask_canvas(cv::Rect(dw, dh, templ.cols, templ.rows)));
+            mask.copyTo(mask_canvas(inner));
         else
-            cv::Mat(side, side, CV_8UC1, cv::Scalar(255))
-                .copyTo(mask_canvas(cv::Rect(dw, dh, templ.cols, templ.rows)));
+            // 注意用 setTo 而不是 copyTo：ROI 是 fixedSize 的子矩阵，
+            // 往它 copyTo 一张尺寸不同的图会触发 _OutputArray::create 的断言
+            mask_canvas(inner).setTo(255);
 
         train_img = match::shape::shapeInfo_producer::transform(
             canvas, static_cast<float>(first_angle), 1.0f);

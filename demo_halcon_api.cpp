@@ -870,6 +870,55 @@ void testFindShapeModels()
     ClearShapeModel(c);
 }
 
+// ---------------------------------------------------------------- AngleStart != 0
+
+void testNonZeroAngleStart()
+{
+    // 界面默认传 AngleStart = -pi，会走封装层里"补一块画布、把模板图旋转过去"的分支
+    // （为了不裁掉内容）；demo 其余用例都是 AngleStart = 0，走不到那里
+    const cv::Mat templ = case1Template();
+    if (templ.empty())
+        return;
+
+    ShapeModelID id = kInvalidModelID;
+    bool threw = false;
+    std::string err;
+    try
+    {
+        CreateShapeModel(templ, /*NumLevels*/0, -CV_PI, 2 * CV_PI, deg2rad(1.0),
+                         "auto", "use_polarity", 0.0, 0.0, &id);
+    }
+    catch (const std::exception& e)
+    {
+        threw = true;
+        err = e.what();
+    }
+    check(!threw && id > 0, "AngleStart != 0 trains (the GUI default path)",
+          threw ? err : fmt("handle=%d", id));
+    if (id > 0)
+        ClearShapeModel(id);
+
+    // 同一分支下带 TemplateMask 的路径（画布上的掩码只在模板区域非零）
+    ShapeModelID id2 = kInvalidModelID;
+    threw = false;
+    err.clear();
+    try
+    {
+        const cv::Mat mask(templ.size(), CV_8UC1, cv::Scalar(255));
+        CreateShapeModel(templ, /*NumLevels*/0, -CV_PI, 2 * CV_PI, deg2rad(1.0),
+                         "auto", "use_polarity", 0.0, 0.0, &id2, mask);
+    }
+    catch (const std::exception& e)
+    {
+        threw = true;
+        err = e.what();
+    }
+    check(!threw && id2 > 0, "AngleStart != 0 with TemplateMask trains",
+          threw ? err : fmt("handle=%d", id2));
+    if (id2 > 0)
+        ClearShapeModel(id2);
+}
+
 // ---------------------------------------------------------------- 小模板
 
 void testSmallTemplate()
@@ -981,6 +1030,7 @@ int main(int argc, char** argv)
     testPaddingStress();
     testConcurrency();
     testContrastScale();
+    testNonZeroAngleStart();
     testSmallTemplate();
     testContours();
     testFindShapeModels();
