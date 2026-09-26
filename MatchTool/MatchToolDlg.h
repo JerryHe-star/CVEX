@@ -120,6 +120,28 @@ public:
 	afx_msg void OnCbnSelchangeComboAlgo ();
 	CString m_strAlgoHint;   // 状态栏里显示当前算法
 
+	// ---- Shape 建模参数（右侧新增一列，控件全部动态建立）----
+	// 这几个参数是**烘进模型里**的，改了必须重建模型才生效，
+	// 所以 Match() 在每次 Execute 前都按界面上的值重建一次（建模只要十几毫秒）。
+	// 只在 Shape 模式下有效，切到 NCC 时这些控件会置灰。
+	int m_iShapeLevels;          // 金字塔层数，0 = 自动
+	double m_dShapeStepDeg;      // 角度步长（度），0 = 自动
+	double m_dShapeContrast;     // Contrast，0 = 自动
+	int m_iShapeReduction;       // 抽稀档位：0=auto 1=none 2=low 3=medium 4=high
+	int m_iShapeSearchLevels;    // 查找时用的金字塔层数，0 = 全部
+	CButton m_grpShape;              // "Shape Model" 分组框
+	CStatic m_aShapeLabel[5];        // 5 个参数标签
+	CEdit m_aShapeEdit[4];           // 4 个编辑框
+	CComboBox m_cbShapeReduction;    // Reduction 下拉框
+	int m_iShapeLevelsUsed;      // 上次建模实际用到的层数（状态栏显示）
+	double m_dShapeLearnMs;      // 上次建模耗时 ms，-1 = 还没建过
+	void InitShapeParamControls ();
+	void SetShapeParamLabels ();
+	void UpdateAlgoEnabledState ();   // 按当前算法置灰另一侧的参数控件
+	BOOL TrainShapeModel ();
+	int ReadIntEdit (UINT nID, int nDefault);
+	double ReadDoubleEdit (UINT nID, double dDefault);
+
 	CButton m_ckBitwiseNot;
 	afx_msg void OnLvnKeydownListMsg (NMHDR *pNMHDR, LRESULT *pResult);
 	CButton m_bSubPixel;

@@ -31,6 +31,8 @@ int g_levels = 0;
 bool g_subPixel = true;
 double g_angleStartDeg = 0.0;   // 形状侧的训练起始角；界面用的是 -180
 double g_contrast = 0.0;        // 形状侧的 Contrast（0 = 自动）
+int g_reduceArea = 256;         // NCC 的 MinReduceArea，界面默认 256
+double g_minContrast = 0.0;     // 形状侧的 MinContrast（0 = 自动，映射到 weak_threshold）
 bool g_gray = false;            // 按灰度读图（界面就是这样读的）
 
 double nowMs(const std::chrono::steady_clock::time_point& t0)
@@ -59,7 +61,7 @@ void runNcc(const cv::Mat& templ, const cv::Mat& scene)
     {
         std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
         match::CreateNccModel(templ, g_levels, match::deg2rad(-180.0), match::deg2rad(360.0),
-                              0.0, "use_polarity", &id, 256);
+                              0.0, "use_polarity", &id, g_reduceArea);
         const double learn = nowMs(t0);
 
         int levels = 0;
@@ -90,7 +92,7 @@ void runShape(const cv::Mat& templ, const cv::Mat& scene)
     {
         std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
         match::CreateShapeModel(templ, g_levels, match::deg2rad(g_angleStartDeg), 2 * CV_PI, match::deg2rad(1.0), "auto",
-                                "use_polarity", g_contrast, 0.0, &id);
+                                "use_polarity", g_contrast, g_minContrast, &id);
         const double learn = nowMs(t0);
 
         int levels = 0, numFeatures = 0, tw = 0, th = 0;
@@ -154,6 +156,10 @@ int main(int argc, char** argv)
             g_gray = true;
         else if (a == "--contrast" && i + 1 < argc)
             g_contrast = std::atof(argv[++i]);
+        else if (a == "--reduce" && i + 1 < argc)
+            g_reduceArea = std::atoi(argv[++i]);
+        else if (a == "--mincontrast" && i + 1 < argc)
+            g_minContrast = std::atof(argv[++i]);
     }
 
     const int readFlag = g_gray ? cv::IMREAD_GRAYSCALE : cv::IMREAD_COLOR;

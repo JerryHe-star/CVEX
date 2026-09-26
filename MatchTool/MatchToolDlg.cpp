@@ -7,6 +7,8 @@
 #include "MatchTool.h"
 #include "MatchToolDlg.h"
 #include <chrono>
+#include <cstdlib>    // wcstol / wcstod
+#include <cwchar>
 #include "afxdialogex.h"
 
 #ifdef _DEBUG
@@ -33,6 +35,22 @@
 #ifndef IDC_COMBO_ALGO
 #define IDC_COMBO_ALGO 1040
 #endif
+// Shape 建模參數控制項：同樣動態建立（見 InitShapeParamControls）。
+// 沿用上面的做法，不註冊進 resource.h —— 那個檔的 _APS_NEXT_CONTROL_VALUE
+// 是 1036，直接寫 1050 起可以避開和其他 ID 撞號。
+#ifndef IDC_GROUP_SHAPE
+#define IDC_GROUP_SHAPE               1050
+#define IDC_STATIC_SHAPE_LEVELS       1051
+#define IDC_EDIT_SHAPE_LEVELS         1052
+#define IDC_STATIC_SHAPE_STEP         1053
+#define IDC_EDIT_SHAPE_STEP           1054
+#define IDC_STATIC_SHAPE_CONTRAST     1055
+#define IDC_EDIT_SHAPE_CONTRAST       1056
+#define IDC_STATIC_SHAPE_REDUCTION    1057
+#define IDC_COMBO_SHAPE_REDUCTION     1058
+#define IDC_STATIC_SHAPE_SEARCHLEVEL  1059
+#define IDC_EDIT_SHAPE_SEARCHLEVEL    1060
+#endif
 // CMatchToolDlg 對話方塊
 Mat Read_TCHAR (TCHAR* pTChar)
 {
@@ -57,6 +75,7 @@ Mat Read_TCHAR (TCHAR* pTChar)
 }
 
 void MouseCall (int event, int x, int y, int flag, void* pUserData);
+bool GetExeDir (_TCHAR* psz);    // 定義在檔案後段，前面就要用到
 const Scalar colorWaterBlue (230, 255, 102);
 const Scalar colorBlue (255, 0, 0);
 const Scalar colorYellow (0, 255, 255);
@@ -81,6 +100,13 @@ CMatchToolDlg::CMatchToolDlg(CWnd* pParent /*=nullptr*/)
 	, m_dTolerance2 (60)
 	, m_dTolerance3 (-110)
 	, m_dTolerance4 (-100)
+	, m_iShapeLevels (0)
+	, m_dShapeStepDeg (1.0)
+	, m_dShapeContrast (0.0)
+	, m_iShapeReduction (0)
+	, m_iShapeSearchLevels (0)
+	, m_iShapeLevelsUsed (0)
+	, m_dShapeLearnMs (-1.0)
 	, m_bStopLayer1(false)
 	, m_strTotalNum (_T (""))
 {
@@ -203,9 +229,9 @@ BOOL CMatchToolDlg::OnInitDialog()
 		TRACE0 ("Can't create status bar\n");
 		return false;
 	}
-	// 第一格显示耗时："Execution Time : 1093 ms" / "执行时间 : 1093 ms"，
-	// 150px 会截断，放到 240px
-	m_statusBar.SetPaneInfo (0, indicators[0], SBPS_NOBORDERS, 240);
+	// 第一格显示耗时。Shape 模式还会带上层数与建模耗时：
+	// "执行时间 : 1242 ms  |  Lv 2, learn 12 ms"，所以留到 340px
+	m_statusBar.SetPaneInfo (0, indicators[0], SBPS_NOBORDERS, 340);
 	m_statusBar.SetPaneInfo (1, indicators[1], SBPS_STRETCH, 200);
 	m_statusBar.SetPaneInfo (2, indicators[2], SBPS_STRETCH, 200);
 	m_statusBar.SetPaneInfo (3, indicators[3], SBPS_STRETCH, 200);
@@ -284,6 +310,17 @@ BOOL CMatchToolDlg::OnInitDialog()
 		m_cbAlgo.SetFont (&m_font);
 		m_iAlgo = 0;
 	}
+	// Shape 建模參數列。刻意建在 m_listRect 之後，理由和上面的 Algorithm 下拉框
+	// 一樣：OnSize 是按 m_listRect 裡記的原始座標等比縮放的，而它算出來的
+	// 比例是「視窗寬 / 客戶區寬」（實測 1.107）—— 會把所有參與縮放的控件
+	// 整體往外推 10.7%。既有控件都還在視窗內看不出來，但新增的這一列在最右邊，
+	// 一推就衝出邊界。不進 m_listRect 就維持在 .rc 模板的正確位置上。
+	// 代價是拖動視窗大小時這一列不跟著跑（Algorithm 下拉框也是這樣）。
+	InitShapeParamControls ();
+
+	// SetCurSel 不會觸發 CBN_SELCHANGE，這裡補一次，讓起始狀態（NCC）下
+	// Shape 的參數框就是灰的，而不是等到用戶切過一次算法才變灰
+	UpdateAlgoEnabledState ();
 	//GetDlgItem (IDC_STATIC_MAX_POS)->SetFont (&font);
 
 	return TRUE;  // 傳回 TRUE，除非您對控制項設定焦點
@@ -490,6 +527,269 @@ static match::NccMatch BuildShapeResult (double dRow, double dCol, double dAngle
 	return res;
 }
 
+// ================= Shape 建模参数控件 =================
+
+void CMatchToolDlg::InitShapeParamControls ()
+{
+	// 右側新增的一列：.rc 裡的對話框已從 687x360 加寬到 760x360。
+	//
+	// 為什麼只加寬到 760：這個對話框在 125% 縮放的 1920x1080 螢幕上，
+	// 1 對話框單位 = 2.5 個螢幕像素，能放下的最大寬度就是 1920/2.5 = 768 單位。
+	// 超過的話 Windows 會把視窗裁到螢幕寬度（實測填 852 時客戶區只有 769 單位寬，
+	// 右邊的控件直接跑到視窗外）。760 留了一點餘量。
+	//
+	// 控件一律用**成員變數**建立（CButton/CStatic/CEdit/CComboBox 的 Create），
+	// 座標一律用對話框單位寫死、再用 MapDialogRect 換算成畫素。
+	// 這兩條都是踩過坑才定下來的：
+	//   - 用「局部 CWnd + Create + Detach」建出來的控件整組不顯示，
+	//     畫面上只剩用成員變數建的 ComboBox（見 build/shot.png 那份截圖）；
+	//   - ::MapDialogRect 那個全域版本在這裡也不對，要用 CDialog 的成員版本。
+	CRect rc;
+
+	rc.SetRect (672, 0, 672 + 86, 100);
+	MapDialogRect (&rc);
+	VERIFY (m_grpShape.Create (L"Shape Model",
+		BS_GROUPBOX | WS_CHILD | WS_VISIBLE, rc, this, IDC_GROUP_SHAPE));
+
+	// 這一列只有 76 單位（190px）可用，是量著分佈的：面板字型是 11.5pt
+	// Times New Roman，比 9pt 寬不少（"Pyramid Level:" 這種 14 字元的
+	// 就要 90px 上下）。
+	//   - 標籤 46 單位（115px）：角度那行原來寫 "Angle Step (deg):"，
+	//     約 110px 頂到邊，會被裁成 "Angle Step:"，縮成 "Angle(deg):" 才安全；
+	//   - 輸入框 26 單位（65px）：下拉框的箭頭按鈕就吃掉 17px，
+	//     24 單位時 "auto" 會被截成 "aut"。
+	struct { UINT nID; LPCWSTR lpszText; int x, y, w; } aLabels[] = {
+		{ IDC_STATIC_SHAPE_LEVELS,      L"Pyramid Level:",    676, 15, 46 },
+		{ IDC_STATIC_SHAPE_STEP,        L"Angle(deg):",       676, 31, 46 },
+		{ IDC_STATIC_SHAPE_CONTRAST,    L"Contrast:",         676, 47, 46 },
+		{ IDC_STATIC_SHAPE_REDUCTION,   L"Reduction:",        676, 63, 46 },
+		{ IDC_STATIC_SHAPE_SEARCHLEVEL, L"Search Level:",     676, 79, 46 },
+	};
+	for (int i = 0; i < _countof (aLabels); ++i)
+	{
+		rc.SetRect (aLabels[i].x, aLabels[i].y, aLabels[i].x + aLabels[i].w, aLabels[i].y + 8);
+		MapDialogRect (&rc);
+		VERIFY (m_aShapeLabel[i].Create (aLabels[i].lpszText,
+			SS_LEFT | WS_CHILD | WS_VISIBLE, rc, this, aLabels[i].nID));
+	}
+
+	// 編輯框統一右對齊到 752（分組框右邊 758 再內縮 6）
+	struct { UINT nID; int y; } aEdits[] = {
+		{ IDC_EDIT_SHAPE_LEVELS,      12 },
+		{ IDC_EDIT_SHAPE_STEP,        28 },
+		{ IDC_EDIT_SHAPE_CONTRAST,    44 },
+		{ IDC_EDIT_SHAPE_SEARCHLEVEL, 76 },
+	};
+	for (int i = 0; i < _countof (aEdits); ++i)
+	{
+		rc.SetRect (726, aEdits[i].y, 726 + 26, aEdits[i].y + 12);
+		MapDialogRect (&rc);
+		VERIFY (m_aShapeEdit[i].Create (
+			ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP | WS_CHILD | WS_VISIBLE,
+			rc, this, aEdits[i].nID));
+	}
+
+	// Reduction 下拉框：用短名，對應 match 的 Optimization 檔位
+	rc.SetRect (726, 60, 726 + 26, 130);   // 高度含展開的列表
+	MapDialogRect (&rc);
+	VERIFY (m_cbShapeReduction.Create (
+		CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP | WS_CHILD | WS_VISIBLE, rc, this,
+		IDC_COMBO_SHAPE_REDUCTION));
+	m_cbShapeReduction.AddString (L"auto");
+	m_cbShapeReduction.AddString (L"none");
+	m_cbShapeReduction.AddString (L"low");
+	m_cbShapeReduction.AddString (L"medium");
+	m_cbShapeReduction.AddString (L"high");
+	m_cbShapeReduction.SetCurSel (0);
+
+	// 成員變數的初值填進控件（下標順序和上面的 aEdits 對應）
+	CString str;
+	str.Format (L"%d", m_iShapeLevels);
+	m_aShapeEdit[0].SetWindowText (str);
+	str.Format (L"%g", m_dShapeStepDeg);
+	m_aShapeEdit[1].SetWindowText (str);
+	str.Format (L"%g", m_dShapeContrast);
+	m_aShapeEdit[2].SetWindowText (str);
+	str.Format (L"%d", m_iShapeSearchLevels);
+	m_aShapeEdit[3].SetWindowText (str);
+
+	// 這一列不進 m_listRect，享受不到 OnInitDialog 裡那個"給所有子控件設字型"的
+	// 迴圈，所以自己設一遍
+	m_grpShape.SetFont (&m_font);
+	for (int i = 0; i < _countof (m_aShapeLabel); ++i)
+		m_aShapeLabel[i].SetFont (&m_font);
+	for (int i = 0; i < _countof (m_aShapeEdit); ++i)
+		m_aShapeEdit[i].SetFont (&m_font);
+	m_cbShapeReduction.SetFont (&m_font);
+}
+
+// 標籤文字從 exe 目錄下的 MatchTool.lang 讀，讀不到就用英文預設值。
+// 語言下拉框切換時 ChangeLanguage 會再呼叫一次（.lang 目前不存在，
+// 所以實際上永遠走預設值，這裡保留同樣的機制以免和其他標籤不一致）。
+void CMatchToolDlg::SetShapeParamLabels ()
+{
+	CString strLan;
+	if (m_cbLanSelect.GetCurSel () >= 0)
+		m_cbLanSelect.GetLBText (m_cbLanSelect.GetCurSel (), strLan);
+	if (strLan.CompareNoCase (L"Chinese (Tranditional)") == 0)
+		strLan = L"Chinese_Traditional";
+	else if (strLan.CompareNoCase (L"Chinese (Simplified)") == 0)
+		strLan = L"Chinese_Simplified";
+	else
+		strLan = L"English";
+
+	_TCHAR szExe[MAX_PATH] = _T ("");
+	GetExeDir (szExe);
+	CString strPath (szExe);
+	strPath += L"MatchTool.lang";
+
+	struct { UINT nID; LPCWSTR lpszKey, lpszDefault; } aItems[] = {
+		{ IDC_GROUP_SHAPE,              L"ShapeModel",   L"Shape Model" },
+		{ IDC_STATIC_SHAPE_LEVELS,      L"PyramidLevel", L"Pyramid Level:" },
+		{ IDC_STATIC_SHAPE_STEP,        L"AngleStep",    L"Angle Step (deg):" },
+		{ IDC_STATIC_SHAPE_CONTRAST,    L"Contrast",     L"Contrast:" },
+		{ IDC_STATIC_SHAPE_REDUCTION,   L"Reduction",    L"Reduction:" },
+		{ IDC_STATIC_SHAPE_SEARCHLEVEL, L"SearchLevel",  L"Search Level:" },
+	};
+	_TCHAR szBuf[MAX_PATH];
+	for (int i = 0; i < _countof (aItems); ++i)
+	{
+		GetPrivateProfileString (strLan, aItems[i].lpszKey, aItems[i].lpszDefault,
+			szBuf, _MAX_PATH, strPath);
+		if (CWnd* pWnd = GetDlgItem (aItems[i].nID))   // 控件建立前可能被呼叫
+			pWnd->SetWindowText (szBuf);
+	}
+}
+
+// 讀編輯框裡的整數；空字串或含非數字字元就回傳預設值。
+// 不彈模態提示：這幾個是拿來做實驗的參數，打錯字時靜默回退比彈框順手。
+int CMatchToolDlg::ReadIntEdit (UINT nID, int nDefault)
+{
+	CWnd* pWnd = GetDlgItem (nID);
+	if (pWnd == NULL)
+		return nDefault;
+	CString str;
+	pWnd->GetWindowText (str);
+	if (str.IsEmpty ())
+		return nDefault;
+	LPCWSTR psz = str;
+	WCHAR* pEnd = NULL;
+	const long lVal = wcstol (psz, &pEnd, 10);
+	if (pEnd == psz || *pEnd != L'\0')
+		return nDefault;
+	return (int)lVal;
+}
+
+double CMatchToolDlg::ReadDoubleEdit (UINT nID, double dDefault)
+{
+	CWnd* pWnd = GetDlgItem (nID);
+	if (pWnd == NULL)
+		return dDefault;
+	CString str;
+	pWnd->GetWindowText (str);
+	if (str.IsEmpty ())
+		return dDefault;
+	LPCWSTR psz = str;
+	WCHAR* pEnd = NULL;
+	const double dVal = wcstod (psz, &pEnd);
+	if (pEnd == psz || *pEnd != L'\0')
+		return dDefault;
+	return dVal;
+}
+
+// 按界面上的參數建立 Shape 模型；失敗彈提示並回傳 FALSE。
+// 每次 Execute 都呼叫一次：層數 / 角度步長 / 對比度 / 抽稀都是**烘進模型裡**的，
+// 界面上一改就必須重建，否則參數看著變了、結果卻沒變。建模只要十幾毫秒，
+// 每次都重建最省心，也省掉了"記一份參數快照來比對"的狀態。
+BOOL CMatchToolDlg::TrainShapeModel ()
+{
+	if (m_shapeModel != match::kInvalidModelID)
+	{
+		match::ClearShapeModel (m_shapeModel);
+		m_shapeModel = match::kInvalidModelID;
+	}
+
+	// 界面上的值（超範圍一律回退到預設，避免把明顯不合理的值送進核心）
+	m_iShapeLevels = ReadIntEdit (IDC_EDIT_SHAPE_LEVELS, 0);
+	if (m_iShapeLevels < 0 || m_iShapeLevels > 5)
+		m_iShapeLevels = 0;                       // 0 = 自動
+	m_dShapeStepDeg = ReadDoubleEdit (IDC_EDIT_SHAPE_STEP, 1.0);
+	if (!(m_dShapeStepDeg >= 0.0 && m_dShapeStepDeg <= 180.0))
+		m_dShapeStepDeg = 1.0;
+	m_dShapeContrast = ReadDoubleEdit (IDC_EDIT_SHAPE_CONTRAST, 0.0);
+	if (!(m_dShapeContrast >= 0.0))
+		m_dShapeContrast = 0.0;                   // 0 = 自動
+	m_iShapeSearchLevels = ReadIntEdit (IDC_EDIT_SHAPE_SEARCHLEVEL, 0);
+	if (m_iShapeSearchLevels < 0 || m_iShapeSearchLevels > 5)
+		m_iShapeSearchLevels = 0;                 // 0 = 用模型的全部層
+	m_iShapeReduction = m_cbShapeReduction.GetCurSel ();
+	if (m_iShapeReduction < 0 || m_iShapeReduction > 4)
+		m_iShapeReduction = 0;
+
+	// 下拉框的短名 -> match 的 Optimization 檔位
+	static const char* kReduce[] = {
+		"auto", "none", "point_reduction_low", "point_reduction_medium", "point_reduction_high"
+	};
+	const char* pszReduce = kReduce[m_iShapeReduction];
+
+	m_strAlgoHint = L"";
+	const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now ();
+	try
+	{
+		match::CreateShapeModel (m_matDst, m_iShapeLevels,
+			-match::ncc::kPi, 2.0 * match::ncc::kPi, match::deg2rad (m_dShapeStepDeg),
+			pszReduce, "use_polarity", m_dShapeContrast, /*MinContrast auto*/0.0,
+			&m_shapeModel);
+	}
+	catch (const std::exception&)
+	{
+		// 小塊或低對比度的模板在預設閾值下可能選不出特徵點（核心要求每層 >4 個）。
+		// 用戶沒指定 Contrast 就降到 20 再試一次；指定了就尊重用戶的值直接報錯，
+		// 否則"設了 Contrast 卻被無聲改掉"更難排查。
+		if (m_dShapeContrast > 0.0)
+		{
+			CString strMsg;
+			strMsg.Format (L"建模失败（Contrast=%g，%d 层）。\r\n"
+				L"可以试试降低 Contrast、减少金字塔层数，或换更大的模板。",
+				m_dShapeContrast, m_iShapeLevels);
+			AfxMessageBox (strMsg);
+			return FALSE;
+		}
+		try
+		{
+			match::CreateShapeModel (m_matDst, m_iShapeLevels,
+				-match::ncc::kPi, 2.0 * match::ncc::kPi, match::deg2rad (m_dShapeStepDeg),
+				pszReduce, "use_polarity", /*Contrast*/20.0, /*MinContrast auto*/0.0,
+				&m_shapeModel);
+			m_strAlgoHint = L"（已自动降低对比度阈值）";
+		}
+		catch (const std::exception& e)
+		{
+			// 最常見的原因是層數太高：最粗一層被縮到十幾像素就選不出特徵了
+			// （實測 54x54 只能到 2 層，第 3 層是 13px，必失敗）
+			CString strMsg;
+			strMsg.Format (L"建模失败：%S\r\n\r\n模板 %dx%d，金字塔 %d 层。\r\n"
+				L"层数太高时最粗一层会小到选不出特征点，把它改成 0（自动）试试。",
+				e.what (), m_matDst.cols, m_matDst.rows, m_iShapeLevels);
+			AfxMessageBox (strMsg);
+			return FALSE;
+		}
+	}
+	m_dShapeLearnMs = std::chrono::duration<double, std::milli> (
+		std::chrono::steady_clock::now () - t0).count ();
+
+	// 實際用了幾層：層數填 0（自動）時光看輸入框看不出來，這裡問回來給狀態欄顯示
+	int iLevels = 0;
+	match::GetShapeModelParams (m_shapeModel, &iLevels, NULL, NULL, NULL, NULL, NULL, NULL);
+	m_iShapeLevelsUsed = iLevels;
+
+	// 把層數正規化回控件：輸入 9 會被當成 0（自動）處理，寫回去免得看起來像生效了
+	CString str;
+	str.Format (L"%d", m_iShapeLevels);
+	GetDlgItem (IDC_EDIT_SHAPE_LEVELS)->SetWindowText (str);
+	return TRUE;
+}
+
 void CMatchToolDlg::LearnPattern ()
 {
 	UpdateData (1);
@@ -505,30 +805,9 @@ void CMatchToolDlg::LearnPattern ()
 		if (m_iAlgo == 1)
 		{
 			// ---- 形状匹配（Linemod）----
-			if (m_shapeModel != match::kInvalidModelID)
-			{
-				match::ClearShapeModel (m_shapeModel);
-				m_shapeModel = match::kInvalidModelID;
-			}
-			// 训练角度范围取满一圈；步长 1 度（界面没有这个控件，取兼顾速度与精度的常用值）
-			try
-			{
-				match::CreateShapeModel (m_matDst, /*NumLevels*/0,
-					-match::ncc::kPi, 2.0 * match::ncc::kPi, match::deg2rad (1.0),
-					"auto", "use_polarity", /*Contrast auto*/0.0, /*MinContrast auto*/0.0,
-					&m_shapeModel);
-			}
-			catch (const std::exception&)
-			{
-				// 小块或低对比度的模板在默认阈值下可能选不出特征点（核心要求每层 >4 个）。
-				// 这里降到 Contrast=20 再试一次；仍然失败就把错误抛给上层去提示，
-				// 错误信息里带模板尺寸与层数，便于判断是不是模板本身太小。
-				match::CreateShapeModel (m_matDst, /*NumLevels*/0,
-					-match::ncc::kPi, 2.0 * match::ncc::kPi, match::deg2rad (1.0),
-					"auto", "use_polarity", /*Contrast*/20.0, /*MinContrast auto*/0.0,
-					&m_shapeModel);
-				m_strAlgoHint = L"（已自动降低对比度阈值）";
-			}
+			// 建模参数（层数/角度步长/对比度/抽稀）在右侧的 Shape Model 一列里，
+			// 读值、建模型、报错都在 TrainShapeModel 里（它自己也吞异常）。
+			TrainShapeModel ();
 		}
 		else
 		{
@@ -759,7 +1038,9 @@ void CMatchToolDlg::ChangeLanguage (CString strLan)
 		 lvCol.pszText = (LPWSTR)(LPCWSTR)str;
 		m_listMsg.SetColumn (i, &lvCol);
 	}
-	
+
+	// Shape 參數列的標籤是動態建立、不在 .rc 裡的，要在這裡個別處理
+	SetShapeParamLabels ();
 }
 // 回车键的处理：本对话框没有 IDOK 按钮，CDialogEx 的默认实现会 EndDialog(IDOK)，
 // 于是"在数值框里敲回车"会让整个程序直接退出。这里改成回车等同于点 Execute。
@@ -793,8 +1074,10 @@ BOOL CMatchToolDlg::Match ()
 		AfxMessageBox (L"模板比搜索图还大");
 		return FALSE;
 	}
-	if (m_iAlgo == 1 ? (m_shapeModel == match::kInvalidModelID)
-		: (m_nccModel == match::kInvalidNccModelID))
+	// Shape 模式不查这一条：它的模型在每次 Execute 时都会重建（见下面的
+	// TrainShapeModel），就算之前建失败过也该在这里重试一次并报出真正的原因，
+	// 而不是笼统地说"还没有建立模型"。
+	if (m_iAlgo != 1 && m_nccModel == match::kInvalidNccModelID)
 	{
 		AfxMessageBox (L"当前算法还没有建立模型：请点 Execute 前先执行一次 Learn，"
 			L"或重新载入一次模板图");
@@ -834,6 +1117,10 @@ BOOL CMatchToolDlg::Match ()
 	std::vector<match::NccCandidate> vecTopCand;
 
 	m_vecSingleTargetData.clear ();
+	// Shape 的建模放在计时之外：状态栏那格要报的是"查找"耗时，建模耗时单独显示。
+	// 每次 Execute 都重建，所以改了层数/步长/对比度立刻生效。
+	if (m_iAlgo == 1 && !TrainShapeModel ())
+		return FALSE;
 	const auto tStart = std::chrono::steady_clock::now ();
 	try
 	{
@@ -848,7 +1135,7 @@ BOOL CMatchToolDlg::Match ()
 					vecRanges[r].first, vecRanges[r].second,
 					m_dScore, m_iMaxPos, m_dMaxOverlap,
 					bSubPixel ? "least_squares" : "none",
-					/*NumLevels*/0, /*Greediness*/0.0,
+					m_iShapeSearchLevels, /*Greediness*/0.0,
 					&vecRow, &vecCol, &vecAngle, &vecScore);
 				for (size_t i = 0; i < vecRow.size (); i++)
 					m_vecSingleTargetData.push_back (BuildShapeResult (
@@ -896,7 +1183,17 @@ BOOL CMatchToolDlg::Match ()
 		std::chrono::steady_clock::now () - tStart).count ();
 
 	// ---------------- 结果展示 ----------------
-	m_strExecureTime.Format (L"%s : %d ms", m_strLanExecutionTime, (int)dElapsedMs);
+	// Shape 顺便报出"实际用了几层"和建模耗时：层数填 0（自动）时输入框看不出
+	// 最后是几层（实测 54x54 -> 2 层、600x600 -> 3 层），调参数时这两个数最有用。
+	if (m_iAlgo == 1)
+	{
+		m_strExecureTime.Format (L"%s : %d ms  |  Lv %d, learn %d ms",
+			m_strLanExecutionTime, (int)dElapsedMs, m_iShapeLevelsUsed, (int)m_dShapeLearnMs);
+	}
+	else
+	{
+		m_strExecureTime.Format (L"%s : %d ms", m_strLanExecutionTime, (int)dElapsedMs);
+	}
 	m_statusBar.SetPaneText (0, m_strExecureTime);
 
 	// 反相调试窗口（原来的取反分支）
@@ -1538,6 +1835,33 @@ void CMatchToolDlg::OnBnClickedButtonChangeToleranceMode ()
 // 只切換執行時走哪條路徑；兩套模型各自保留自己的句柄，切回來不用重新建模。
 // 注意部分參數只對一套有效：Min Reduce Area / SIMD / Debug / 反轉 只影響 NCC，
 // 形狀匹配用不到（形狀側的層數由 NumLevels 自動決定）。
+// 两套算法的参数各管各的：Shape 的层数/步长/对比度/抽稀只对 Shape 生效，
+// NCC 的 Min Reduce Area、Debug、SIMD、取反只对 NCC 生效。互相置灰，
+// 免得看到一个能输入的框、却不知道改了到底生不生效。
+void CMatchToolDlg::UpdateAlgoEnabledState ()
+{
+	const BOOL bShape = (m_iAlgo == 1);
+
+	const UINT aShapeOnly[] = {
+		IDC_EDIT_SHAPE_LEVELS, IDC_EDIT_SHAPE_STEP, IDC_EDIT_SHAPE_CONTRAST,
+		IDC_COMBO_SHAPE_REDUCTION, IDC_EDIT_SHAPE_SEARCHLEVEL,
+	};
+	for (int i = 0; i < _countof (aShapeOnly); ++i)
+	{
+		if (CWnd* pWnd = GetDlgItem (aShapeOnly[i]))
+			pWnd->EnableWindow (bShape);
+	}
+
+	const UINT aNccOnly[] = {
+		IDC_EDIT_MIN_REDUCE_AREA, IDC_CHECK_DEBUG, IDC_CHECK_SIMD, IDC_CHECK_BITWISE_NOT,
+	};
+	for (int i = 0; i < _countof (aNccOnly); ++i)
+	{
+		if (CWnd* pWnd = GetDlgItem (aNccOnly[i]))
+			pWnd->EnableWindow (!bShape);
+	}
+}
+
 void CMatchToolDlg::OnCbnSelchangeComboAlgo ()
 {
 	m_iAlgo = m_cbAlgo.GetCurSel ();
@@ -1545,6 +1869,7 @@ void CMatchToolDlg::OnCbnSelchangeComboAlgo ()
 		m_iAlgo = 0;
 	m_statusBar.SetPaneText (0, m_iAlgo == 1 ? L"Algorithm: Shape (Linemod)" : L"Algorithm: NCC");
 	m_bShowResult = FALSE;
+	UpdateAlgoEnabledState ();
 
 	// 模型是在载入模板图时建的（LearnPattern），切换算法不会建。
 	// 这里就地补建一次，否则切过去以后 Execute 会因为"没有模型"直接返回，
