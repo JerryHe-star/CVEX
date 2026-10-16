@@ -436,7 +436,15 @@ bool ColorGradientPyramid::extractTemplate(Template &templ) const
     bool no_mask = local_mask.empty();
     float threshold_sq = strong_threshold * strong_threshold;
 
-    int nms_kernel_size = 5;
+    // 非极大值抑制的窗口。原来是 5，但 5x5 会把小模板压到建不出模型：
+    // 实测 14x14 的模板里过阈值的点有 183 个，NMS 之后只剩 2 个，而下面
+    // 要求每层 > 4 个特征点 ⇒ 直接失败；且把 Contrast 从 60 降到 1（过阈值
+    // 的点 183 -> 196）仍然只有 2 个，瓶颈是抑制半径而非阈值 —— 目标是
+    // 5 像素内的邻居只留一个极大值，14x14 的图里本来也塞不下几个。
+    // 改成 3x3 后同样的模板能留下 10 个左右的点。
+    // 对最终的相似度口径没有影响：候选点变多只是把下面
+    // selectScatteredFeatures 抽稀前的池子做大，特征数上限仍由 num_features 决定。
+    int nms_kernel_size = 3;
     cv::Mat magnitude_valid = cv::Mat(magnitude.size(), CV_8UC1, cv::Scalar(255));
 
     for (int r = 0+nms_kernel_size/2; r < magnitude.rows-nms_kernel_size/2; ++r)

@@ -51,6 +51,7 @@
 #define IDC_STATIC_SHAPE_SEARCHLEVEL  1059
 #define IDC_EDIT_SHAPE_SEARCHLEVEL    1060
 #endif
+
 // CMatchToolDlg 對話方塊
 Mat Read_TCHAR (TCHAR* pTChar)
 {
@@ -452,7 +453,9 @@ void CMatchToolDlg::RefreshDstView ()
 {
 	HWND hWnd = (HWND)cvGetWindowHandle ("DstView");
 	if (!hWnd || m_matDst.empty ())
+	{
 		return;
+	}
 	CWnd* pWnd = CWnd::FromHandle (hWnd);
 	CDC* dc = pWnd->GetDC ();
 	CRect rect;

@@ -959,13 +959,15 @@ void testSmallTemplate()
             ClearShapeModel(id);
     }
 
-    // 16x16 已经低于这套算法的实用下限：核心要求每层选得出 >4 个特征点，
-    // 而 16px 的图上 7x7 模糊 + 5x5 NMS + 方向直方图投票之后几乎什么都不剩
-    // （降 Contrast 也救不回来）。所以这里不要求它成功，只要求失败时
-    // 给出的信息足以定位问题——界面就是把这句原文弹给用户的。
+    // 尺寸下限：核心要求每层选得出 >4 个特征点，而小图上 7x7 模糊 + NMS +
+    // 方向直方图投票之后几乎什么都不剩（降 Contrast 也救不回来）。
+    // 这个下限跟着特征提取的 NMS 窗口走：5x5 时 20px 以下都建不出来，
+    // 改成 3x3 之后降到 12px 上下（实测 12/14/16 能建，10 及以下不行）。
+    // 所以这里用 10x10：不要求它成功，只要求失败时给出的信息足以定位问题
+    // —— 界面就是把这句原文弹给用户的。
     {
         cv::Mat tiny;
-        cv::resize(big, tiny, cv::Size(16, 16), 0, 0, cv::INTER_AREA);
+        cv::resize(big, tiny, cv::Size(10, 10), 0, 0, cv::INTER_AREA);
         ShapeModelID id = kInvalidModelID;
         bool threw = false;
         std::string err;
@@ -979,8 +981,8 @@ void testSmallTemplate()
             threw = true;
             err = e.what();
         }
-        check(threw && err.find("16x16") != std::string::npos && err.find("level") != std::string::npos,
-              "16x16 fails with a message naming the size and levels", err);
+        check(threw && err.find("10x10") != std::string::npos && err.find("level") != std::string::npos,
+              "10x10 fails with a message naming the size and levels", err);
         if (id > 0)
             ClearShapeModel(id);
     }
