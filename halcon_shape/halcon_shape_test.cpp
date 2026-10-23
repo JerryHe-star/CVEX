@@ -7,6 +7,8 @@
 //   --angle-start <deg>  --angle-extent <deg>  --min-score <f>  --num-matches <n>
 //   --num-levels <n|auto>  --subpixel <none|least_squares>  --optimization <mode>
 //   --contrast <auto|low,high>  --min-contrast <n>  --metric <mode>
+//   --scale-min/max/step <f|auto>                    （各向同性缩放）
+//   --aniso-row-min/max/step、--aniso-col-min/max/step （各向异性缩放）
 
 #include "halcon_shape.h"
 
@@ -65,6 +67,30 @@ cv::Mat makeTemplateShape(int size, const char* kind)
 void place(cv::Mat& canvas, const cv::Mat& templ, int row, int col)
 {
     templ.copyTo(canvas(cv::Rect(col, row, templ.cols, templ.rows)));
+}
+
+/// 与 HALCON 一致：先按 (scaleRow, scaleCol) 缩放，再绕中心旋转。
+cv::Mat scaleRotate(const cv::Mat& src, double angleDeg, double scaleRow, double scaleCol)
+{
+    const double cx = (src.cols - 1) * 0.5, cy = (src.rows - 1) * 0.5;
+    const double a = angleDeg * kPi / 180.0;
+    const double ca = std::cos(a), sa = std::sin(a);
+    // M = T(c) · R · S · T(-c)，矩阵作用在 (x=col, y=row) 上。
+    // 与 halcon_shape 的约定一致：row' = -sa·(sc·col) + ca·(sr·row)
+    //                              col' =  ca·(sc·col) + sa·(sr·row)
+    cv::Matx33d T(1, 0, cx, 0, 1, cy, 0, 0, 1);
+    cv::Matx33d Ti(1, 0, -cx, 0, 1, -cy, 0, 0, 1);
+    cv::Matx33d R(ca, sa, 0, -sa, ca, 0, 0, 0, 1);
+    cv::Matx33d S(scaleCol, 0, 0, 0, scaleRow, 0, 0, 0, 1);
+    cv::Matx33d M3 = T * R * S * Ti;
+    cv::Mat M(2, 3, CV_64F);
+    for (int r = 0; r < 2; ++r)
+        for (int c = 0; c < 3; ++c)
+            M.at<double>(r, c) = M3(r, c);
+    cv::Mat out;
+    cv::warpAffine(src, out, M, src.size(), cv::INTER_LINEAR, cv::BORDER_CONSTANT,
+                   cv::Scalar(0));
+    return out;
 }
 
 // ---------------------------------------------------------------- 合成自检
@@ -210,6 +236,112 @@ void selfTest()
             std::printf("      score=%.4f\n", r[0].score);
     }
 
+    // --- 各向同性缩放（scaled shape model）
+    {
+        std::printf("== 各向同性缩放 ==\n");
+        cv::Mat templ = makeTemplateShape(256, "cross");
+        const double trueScale = 0.85;
+        const double trueAngle = 17.0;
+        cv::Mat warped = scaleRotate(templ, trueAngle, trueScale, trueScale);
+        cv::Mat canvas = cv::Mat::zeros(512, 512, CV_8U);
+        place(canvas, warped, 140, 150);
+
+        match::halcon::CreateParams cp;
+        cp.angleStart = deg2rad(-180);
+        cp.angleExtent = deg2rad(360);
+        cp.scaleMin = 0.8;
+        cp.scaleMax = 1.2;
+        cp.scaleStep = 0.02;
+        cp.optimization = "none";
+        match::halcon::ShapeModel m = match::halcon::CreateScaledShapeModel(templ, cp);
+
+        std::vector<match::halcon::Match> r = match::halcon::FindScaledShapeModel(
+            canvas, m, deg2rad(7), deg2rad(20), 0.75, 1.25, 0.5, 1, 0.5, "least_squares", 0,
+            0.9);
+        if (r.empty())
+            check(false, "缩放模型找不到匹配");
+        else
+        {
+            const match::halcon::Match& q = r[0];
+            std::printf("      得到 (%.3f, %.3f) angle=%.3f° scale=%.4f score=%.4f\n", q.row,
+                        q.col, rad2deg(q.angle), q.scale, q.score);
+            check(std::fabs(q.row - 267.5) < 1.0, "缩放：行误差 < 1px");
+            check(std::fabs(q.col - 277.5) < 1.0, "缩放：列误差 < 1px");
+            check(std::fabs(rad2deg(q.angle) - trueAngle) < 0.5, "缩放：角度误差 < 0.5°");
+            check(std::fabs(q.scale - trueScale) < 0.02, "缩放：尺度误差 < 0.02");
+            check(q.score > 0.8, "缩放：分数 > 0.8");
+        }
+
+        // 同一个 scaled 模型用 FindShapeModel 查 [1,1]（等价于 find_shape_model）
+        {
+            cv::Mat canvas1 = cv::Mat::zeros(512, 512, CV_8U);
+            place(canvas1, templ, 180, 180);
+            std::vector<match::halcon::Match> r1 = match::halcon::FindShapeModel(
+                canvas1, m, 0.0, 0.0, 0.5, 1, 0.5, "least_squares", 0, 0.9);
+            if (r1.empty())
+                check(false, "scaled 模型用 FindShapeModel 能找到 scale=1");
+            else
+            {
+                std::printf("      [1,1] 查询 → (%.3f, %.3f) scale=%.4f score=%.4f\n", r1[0].row,
+                            r1[0].col, r1[0].scale, r1[0].score);
+                check(std::fabs(r1[0].row - 307.5) < 1.0 &&
+                          std::fabs(r1[0].col - 307.5) < 1.0 &&
+                          std::fabs(r1[0].scale - 1.0) < 0.01,
+                      "scaled 模型用 FindShapeModel 能找到 scale=1");
+            }
+        }
+
+        // 序列化要保留尺度范围与逐层网格
+        const std::string path = "halcon_shape_scale_roundtrip.tmp";
+        m.save(path);
+        match::halcon::ShapeModel m2 = match::halcon::ShapeModel::load(path);
+        std::remove(path.c_str());
+        check(std::fabs(m2.scaleMin - m.scaleMin) < 1e-9 &&
+                  std::fabs(m2.scaleStep - m.scaleStep) < 1e-9 &&
+                  m2.levels[0].numScale == m.levels[0].numScale,
+              "缩放模型序列化");
+    }
+
+    // --- 各向异性缩放（aniso shape model）
+    {
+        std::printf("== 各向异性缩放 ==\n");
+        cv::Mat templ = makeTemplateShape(256, "cross");
+        const double trueAngle = 25.0, trueR = 1.15, trueC = 0.85;
+        cv::Mat warped = scaleRotate(templ, trueAngle, trueR, trueC);
+        cv::Mat canvas = cv::Mat::zeros(512, 512, CV_8U);
+        place(canvas, warped, 150, 140);
+
+        match::halcon::CreateParams cp;
+        cp.angleStart = deg2rad(-180);
+        cp.angleExtent = deg2rad(360);
+        cp.scaleRowMin = 0.8;
+        cp.scaleRowMax = 1.2;
+        cp.scaleRowStep = 0.02;
+        cp.scaleColMin = 0.8;
+        cp.scaleColMax = 1.2;
+        cp.scaleColStep = 0.02;
+        cp.optimization = "none";
+        match::halcon::ShapeModel m = match::halcon::CreateAnisoShapeModel(templ, cp);
+
+        std::vector<match::halcon::Match> r = match::halcon::FindAnisoShapeModel(
+            canvas, m, deg2rad(15), deg2rad(20), 1.08, 1.22, 0.78, 0.92, 0.5, 1, 0.5,
+            "least_squares", 0, 0.9);
+        if (r.empty())
+            check(false, "aniso 模型找不到匹配");
+        else
+        {
+            const match::halcon::Match& q = r[0];
+            std::printf("      得到 (%.3f, %.3f) angle=%.3f° scale=(%.4f, %.4f) score=%.4f\n",
+                        q.row, q.col, rad2deg(q.angle), q.scaleRow, q.scaleCol, q.score);
+            check(std::fabs(q.row - 277.5) < 1.0, "aniso：行误差 < 1px");
+            check(std::fabs(q.col - 267.5) < 1.0, "aniso：列误差 < 1px");
+            check(std::fabs(rad2deg(q.angle) - trueAngle) < 0.5, "aniso：角度误差 < 0.5°");
+            check(std::fabs(q.scaleRow - trueR) < 0.03, "aniso：行尺度误差 < 0.03");
+            check(std::fabs(q.scaleCol - trueC) < 0.03, "aniso：列尺度误差 < 0.03");
+            check(q.score > 0.75, "aniso：分数 > 0.75");
+        }
+    }
+
     std::printf("== 自检结果：%s（%d 项失败）==\n", g_fail ? "FAIL" : "PASS", g_fail);
 }
 
@@ -222,6 +354,9 @@ void usage()
         "  --optimization <mode> --contrast <auto|l,h>  --min-contrast <n>\n"
         "  --metric <mode>       --dump-level0 <file>   --repeat <n>\n"
         "  --angle-step <deg|auto>  --max-overlap <f>\n"
+        "  --scale-min <f> --scale-max <f> --scale-step <f|auto>     (scaled)\n"
+        "  --aniso-row-min <f> --aniso-row-max <f> --aniso-row-step <f|auto>\n"
+        "  --aniso-col-min <f> --aniso-col-max <f> --aniso-col-step <f|auto>\n"
         "  --selftest\n");
 }
 
@@ -252,6 +387,10 @@ int main(int argc, char** argv)
     int repeat = 1;
     double angleStep = 0;   // 0 = auto（2/R_max）
     double maxOverlap = 0.5;
+    double scaleMin = 1.0, scaleMax = 1.0, scaleStep = 0.0;
+    double anisoRMin = 0.0, anisoRMax = 0.0, anisoRStep = 0.0;
+    double anisoCMin = 0.0, anisoCMax = 0.0, anisoCStep = 0.0;
+    bool anisoMode = false;
 
     for (int i = 3; i < argc; ++i)
     {
@@ -281,6 +420,29 @@ int main(int argc, char** argv)
             angleStep = (v == "auto") ? 0.0 : atof(v.c_str());
         }
         else if (k == "--max-overlap") maxOverlap = atof(next().c_str());
+        else if (k == "--scale-min") scaleMin = atof(next().c_str());
+        else if (k == "--scale-max") scaleMax = atof(next().c_str());
+        else if (k == "--scale-step")
+        {
+            std::string v = next();
+            scaleStep = (v == "auto") ? 0.0 : atof(v.c_str());
+        }
+        else if (k == "--aniso-row-min") { anisoRMin = atof(next().c_str()); anisoMode = true; }
+        else if (k == "--aniso-row-max") { anisoRMax = atof(next().c_str()); anisoMode = true; }
+        else if (k == "--aniso-row-step")
+        {
+            std::string v = next();
+            anisoRStep = (v == "auto") ? 0.0 : atof(v.c_str());
+            anisoMode = true;
+        }
+        else if (k == "--aniso-col-min") { anisoCMin = atof(next().c_str()); anisoMode = true; }
+        else if (k == "--aniso-col-max") { anisoCMax = atof(next().c_str()); anisoMode = true; }
+        else if (k == "--aniso-col-step")
+        {
+            std::string v = next();
+            anisoCStep = (v == "auto") ? 0.0 : atof(v.c_str());
+            anisoMode = true;
+        }
         else if (k == "--contrast")
         {
             std::string v = next();
@@ -321,9 +483,30 @@ int main(int argc, char** argv)
         cp.contrastLow = cLow;
         cp.contrastHigh = cHigh;
         cp.minContrast = minContrast;
+        cp.scaleMin = scaleMin;
+        cp.scaleMax = scaleMax;
+        cp.scaleStep = scaleStep;
+        if (anisoMode)
+        {
+            if (anisoRMax <= 0) anisoRMax = anisoRMin > 0 ? anisoRMin : 1.0;
+            if (anisoRMin <= 0) anisoRMin = anisoRMax;
+            if (anisoCMax <= 0) anisoCMax = anisoCMin > 0 ? anisoCMin : 1.0;
+            if (anisoCMin <= 0) anisoCMin = anisoCMax;
+            cp.scaleRowMin = anisoRMin;
+            cp.scaleRowMax = anisoRMax;
+            cp.scaleRowStep = anisoRStep;
+            cp.scaleColMin = anisoCMin;
+            cp.scaleColMax = anisoCMax;
+            cp.scaleColStep = anisoCStep;
+        }
+        const bool scaledMode = !anisoMode && (scaleMin != 1.0 || scaleMax != 1.0 ||
+                                               scaleStep > 0);
 
         double t0 = nowMs();
-        match::halcon::ShapeModel model = match::halcon::CreateShapeModel(templ, cp);
+        match::halcon::ShapeModel model =
+            anisoMode ? match::halcon::CreateAnisoShapeModel(templ, cp)
+                      : (scaledMode ? match::halcon::CreateScaledShapeModel(templ, cp)
+                                    : match::halcon::CreateShapeModel(templ, cp));
         double tLearn = nowMs() - t0;
 
         std::printf("MODEL levels=%d angle_start=%.9f angle_extent=%.9f angle_step=%.9f\n",
@@ -333,6 +516,12 @@ int main(int argc, char** argv)
                     model.originCol, argv[1]);
         std::printf("MODEL min_contrast=%.3f metric=%s\n", model.minContrastUsed,
                     model.metric.c_str());
+        std::printf("MODEL scale=%.6f,%.6f,%.6f aniso=%s", model.scaleMin, model.scaleMax,
+                    model.scaleStep, model.anisoEnabled ? "on" : "off");
+        if (model.anisoEnabled)
+            std::printf(" aniso_range=%.6f,%.6f,%.6f", model.anisoMin, model.anisoMax,
+                        model.anisoStep);
+        std::printf("\n");
         std::printf("MODEL points: ");
         for (size_t i = 0; i < model.levels.size(); ++i)
             std::printf("L%zu=%zu ", i, model.levels[i].points.size());
@@ -346,9 +535,19 @@ int main(int argc, char** argv)
         for (int rep = 0; rep < repeat; ++rep)
         {
             t0 = nowMs();
-            res = match::halcon::FindShapeModel(search, model, deg2rad(angleStart),
-                                                deg2rad(angleExtent), minScore, numMatches,
-                                                maxOverlap, subPixel, numLevels, 0.9);
+            if (anisoMode)
+                res = match::halcon::FindAnisoShapeModel(
+                    search, model, deg2rad(angleStart), deg2rad(angleExtent), anisoRMin,
+                    anisoRMax, anisoCMin, anisoCMax, minScore, numMatches, maxOverlap,
+                    subPixel, numLevels, 0.9);
+            else if (scaledMode)
+                res = match::halcon::FindScaledShapeModel(
+                    search, model, deg2rad(angleStart), deg2rad(angleExtent), scaleMin,
+                    scaleMax, minScore, numMatches, maxOverlap, subPixel, numLevels, 0.9);
+            else
+                res = match::halcon::FindShapeModel(search, model, deg2rad(angleStart),
+                                                    deg2rad(angleExtent), minScore, numMatches,
+                                                    maxOverlap, subPixel, numLevels, 0.9);
             tFind = nowMs() - t0;
             if (repeat > 1)
                 std::printf("TIME find[%d]=%.1fms\n", rep, tFind);
@@ -356,7 +555,15 @@ int main(int argc, char** argv)
 
         std::printf("RESULT count=%d\n", (int)res.size());
         for (const match::halcon::Match& m : res)
-            std::printf("MATCH %.9f %.9f %.9f %.9f\n", m.row, m.col, rad2deg(m.angle), m.score);
+        {
+            std::printf("MATCH %.9f %.9f %.9f %.9f", m.row, m.col, rad2deg(m.angle), m.score);
+            if (model.anisoEnabled)
+                std::printf(" %.9f %.9f\n", m.scaleRow, m.scaleCol);
+            else if (scaledMode)
+                std::printf(" %.9f\n", m.scale);
+            else
+                std::printf("\n");
+        }
         std::printf("TIME learn=%.1fms find=%.1fms\n", tLearn, tFind);
     }
     catch (const std::exception& e)

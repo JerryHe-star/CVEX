@@ -281,7 +281,7 @@ thr(k) = s·n − (n−k)·(2−g)
 
 ---
 
-## 5. scaled / aniso 的反编译结论（供后续实现）
+## 5. scaled / aniso 的反编译结论（已实现，见 §7）
 
 来源：`ScaledAnisoMatching.analysis.md`、`IPFinishShapeModelSub.analysis.md`、
 `SubPixelLeastSquares.analysis.md`（均为 ✅/⚠️ 标注过的结论）。
@@ -434,11 +434,89 @@ level.numScale = n; level.scaleStep = step;
    打分，受限于点数 × 候选数；HALCON 靠更小的模型点集（其 Optimization 抽样）
    把这里压低。
 3. **结果 NMS 我们比 HALCON 快**（1.4 vs 5.5ms），不需要动。
-4. scaled / aniso 仍未实现（§5 已梳理清楚）。
+4. scaled / aniso 已在 2026-10-23 落地（见 §7），不再是缺口。
 
 ---
 
-## 7. 证据索引
+## 7. scaled / aniso 已落地（2026-10-23）
+
+按 §5 的反编译结论实现，API 与 HALCON 三个算子一一对应：
+
+| HALCON | 本实现 |
+|---|---|
+| `create_scaled_shape_model` | `CreateScaledShapeModel`（`CreateParams.scaleMin/Max/Step`） |
+| `create_aniso_shape_model` | `CreateAnisoShapeModel`（`scaleRow*` / `scaleCol*`） |
+| `find_scaled_shape_model` | `FindScaledShapeModel`（输出 `Match.scale`） |
+| `find_aniso_shape_model` | `FindAnisoShapeModel`（输出 `scaleRow/scaleCol`） |
+
+实现要点：
+
+1. **变换约定**：HALCON 文档明确「scalings are applied first, followed by the
+   rotation」，即 `p' = R(θ)·S(sr,sc)·p`。法向按 `A^{-T} = R·S^{-1}` 变换后
+   归一化（`makeView` / `scoreContinuous` / `scoreRow8` 一致）。
+2. **自动步长**：`2/R`、`√2/R_row`、`√2/R_col`，每层按该层点集重算；
+   用户给定步长按 `2^l` 翻倍。每层用 `discretizeRange` 做
+   `n=max(2, round(range/step)+1)`、端点对齐。
+3. **范围对齐 1.0**：按 HALCON 文档，创建时若 1.0 不在尺度网格上，把下限
+   降到最近网格点、上限补足到范围增加一个 step（`alignScaleRangeToOne`）。
+4. **查找网格**：每层按「请求子区间 + 该层步长」重建，而不是在模型网格上
+   取最近索引 —— 这样 `FindShapeModel` 的 [1,1] 窄范围在粗层也精确落在 1.0。
+5. **顶层**：三层循环 `angle × scaleRow × scaleCol`，每个组合生成一个视图、
+   扫一遍分数图；局部极大进入跨角度/尺度 NMS。
+6. **细化**：位置 5×5，角度 ±1 档，行/列尺度各 ±1 档（最多 27 组），
+   与 §5.4 一致。
+7. **亚像素**：位置 3×3 + 角度/行尺度/列尺度各 ±1，共 27/81/243 个样本；
+   `fitQuadraticND` 用全因子网格的正交性直接解二次曲面（等价于 HALCON 的
+   LU 正则方程）；失败时逐轴抛物线兜底。ICP 也扩展为可解 1 或 2 个尺度。
+8. **结果 NMS**：旋转矩形按各自的 (scaleRow, scaleCol) 缩放后求交。
+
+验证（同机，与 HALCON 20.11 对照）：
+
+| 场景 | 位置/角度偏差 | 尺度偏差 |
+|---|---|---|
+| case2 均匀 0.90 | 0.06px / 0.002° | 0.0001 |
+| case2 aniso 1.10/0.90 | 0.05px / 0.014° | 0.0008 |
+| case2 aniso 0.90/1.10 + 10° | 0.22px / 0.006° | 0.0006 |
+| 瓶盖 uniform 0.90 | 0.11px / 0.005° | 0.0008 |
+| 瓶盖 aniso 1.10/0.90 | 0.42px / 0.004° | 0.0002 |
+| `test/test_scaled` 螺母 4 个尺度（1.0–1.84×） | 0.06–2.21px / 0.15–0.85° | 0.0006–0.0159 |
+| `test/test_scaled` 齿轮 3 个尺度（0.78–1.07×） | 0.01–1.4px / 0.07° | 0–0.011 |
+
+`test/test_scaled` 的最大螺母（1.84×）位置差 2.2px：模板孔中心相对外形
+中心偏约 0.9px，场景真实件的孔偏方向不同，方向分数面在 2px 内接近平坦；
+其余目标均在 1px / 0.016 尺度内。该数据集还暴露了 `alignScaleRangeToOne`
+在“范围整体大于 1”时错误把下限拉到 1.0 的 bug，已修复为只在修正后区间
+仍包含 1.0 时调整。
+
+性能（同机，`--repeat 5` 取中位数；本实现为 `SBM_DEBUG` 的算法内 `total`，
+不含 BGR→GRAY；HALCON 为纯 find）：
+
+| 用例 | 本实现 | HALCON | 对比 |
+|---|---|---|---|
+| test_scaled 螺母 uniform | 17.8ms | 9.5ms | 慢 1.9× |
+| test_scaled 齿轮 uniform | 11.3ms | 15.5ms | 快 1.3× |
+| test_scaled 螺母 aniso | 19.3ms | 28.7ms | 快 1.5× |
+| case2 uniform | 7.2ms | 2.6ms | 慢 3× |
+| case2 aniso | 9.8ms | 20.6ms | 快 2× |
+| 瓶盖 uniform（opt none） | 10.7ms | 6.4ms | 慢 1.7× |
+| 瓶盖 aniso（opt none） | 21.8ms | 19.5ms | 相当 |
+| Dst10 plain | 39.9ms | 26.6ms | 慢 1.5× |
+| Dst10 scaled（5 尺度） | 48.4ms | 46.5ms | 相当 |
+| test_angle plain（360°） | 10.3ms | 3.3ms | 慢 3× |
+
+建模：大模板我们快 5–7×（瓶盖 35 vs 215–310ms、test_angle 30 vs 205ms），
+因为 HALCON 建模时预生成全部视角、我们按需生成；代价是首查时把视角生成
+算进去。plain 路径的 1.5–3× 差距主要来自 float32 双平面梯度（Dst10 约
+20ms，占一半；小图约 7ms）。aniso 因视角数增长更快，HALCON 反而更慢。
+
+**细化早停**：把 `scoreRow8` 的 `target` 从“不剪枝”改成 `MinScore`、
+`greediness=0`。g=0 时阈值退化为严格下界（剩余每个点最多贡献 1），不会
+误剪；`g=0.9` 的 HALCON 启发式会剪掉粗层分数低、细层才反超的真候选
+（实测 0.85 缩放的十字在 L1 丢失）。该改动让 aniso 瓶盖的 refine 从
+44ms 降到 7ms，且自检/对照结果不变。`ignore_global_polarity` 因部分和
+可能变号，仍保持完整打分。
+
+## 8. 证据索引
 
 | 主题 | 文档（`rea/_work/halcon_decomp/final/source/hlib/matching/`） |
 |---|---|

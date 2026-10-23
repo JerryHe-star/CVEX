@@ -9,7 +9,7 @@ halcon_shape.h                    公开接口
 halcon_shape.cpp                  实现（~2100 行，AVX2 + OpenMP）
 halcon_shape_test.cpp             自检 + 与真实 HALCON 的对照工具
 HALCON_GAP_AND_SPEEDUP.md         与反编译的逐项对比、速度差距归因、提速清单、
-                                  scaled/aniso 的反编译结论（后续实现用）
+                                  scaled/aniso 的反编译结论与实现记录
 ```
 
 ## 1. 从反编译代码里能确定的（本实现照抄）
@@ -31,6 +31,13 @@ HALCON_GAP_AND_SPEEDUP.md         与反编译的逐项对比、速度差距归�
 | 子像素几何 | `:12997-13170` `IPAngle_ll` / `IPAbstand_pl` / `IPAbstand_pp` / `IPProjection_pl` | 3×3×3 分数曲面 LSQ（`fitQuadratic`）+ Top-K 局部点到线 ICP（`refinePose`） |
 | 结果重叠抑制 | `IPRemoveOverlappingMatches` | 旋转矩形交集 / min(面积)，与 MaxOverlap 比较 |
 | 结果结构 136 字节/条 | `:12539` `HQSort(..., 136LL, ...)` | `Match` |
+| `create_scaled_shape_model` | `CIPMatchShape.c:1593-2426` | `CreateScaledShapeModel` |
+| `create_aniso_shape_model` | `CIPMatchShape.c:3070-3977` | `CreateAnisoShapeModel` |
+| `find_scaled_shape_model` | `CIPMatchShape.c:5538-5546` | `FindScaledShapeModel` |
+| `find_aniso_shape_model` | `CIPMatchShape.c:6564-6590` | `FindAnisoShapeModel` |
+| 尺度自动步长 | `IPFinishShapeModelSub` §3.4 | `autoScaleStep` / `autoAnisoStep` |
+| 尺度逐层离散化 | `IPFinishShapeModelSub` §4.3 | `discretizeRange`（每层重算 numScale/numAniso） |
+| 连续范围 → 索引 | `IPComputeLevelRanges` 0x23B94A0 | 按请求子区间重建每层网格 |
 
 **auto 角度步长**：反编译里没直接读到，用真实 HALCON 实测反推得到
 `AngleStep · R_max = 2`（`R_max` = 特征点到参考点的最大距离）。
@@ -91,7 +98,11 @@ Score = (1/n) · Σ cos(φ_model_i − φ_image_i)
    点到线 ICP；后者是实拍件位置/角度精度（case2 主匹配 0.009px）的关键。
    大模板（ROI > 15 万像素）跳过 ICP：单候选要提 60 万像素的 ROI 边缘、实测
    4ms，而位姿只改善 0.05–0.2px。
-6. **不做** scaled / aniso shape model 和 deformation。
+6. **scaled / aniso**：已实现（2026-10-23）。变换顺序与 HALCON 文档一致——
+   先在模型坐标系按 `(ScaleRow, ScaleColumn)` 缩放，再旋转；法向按 `R·S⁻¹`
+   变换。自动步长用反编译公式 `2/R`、`√2/R_row`、`√2/R_col`，逐层翻倍；
+   查找时按「角度 × 行尺度 × 列尺度」三维网格逐层细化，亚像素 LSQ 扩到
+   4/5 元（81/243 样本），ICP 同时解尺度。**不做** deformation。
 7. **候选名额按位置轮转**：角度范围宽时（例如 0–360°），同一个目标会产生
    几十个角度副本，若直接按分数截断全局候选，少数目标会吃光名额、其余目标
    在细化前就被丢掉（实测 161 个环只剩 93–115 个）。`pickByPosition()` 先给
@@ -145,6 +156,26 @@ auto res = match::halcon::FindShapeModel(scene, model,
 for (const auto& m : res)
     printf("Row=%.3f Col=%.3f Angle=%.3f deg Score=%.4f\n",
            m.row, m.col, match::rad2deg(m.angle), m.score);
+
+// ---- 各向同性缩放 ----
+match::halcon::CreateParams cp;
+cp.angleStart = match::deg2rad(-180);
+cp.angleExtent = match::deg2rad(360);
+cp.scaleMin = 0.8;
+cp.scaleMax = 1.2;
+cp.scaleStep = 0.0;                     // auto = 2 / R_max
+auto sm = match::halcon::CreateScaledShapeModel(templ, cp);
+auto sr = match::halcon::FindScaledShapeModel(scene, sm, match::deg2rad(-30),
+                                              match::deg2rad(60), 0.8, 1.2, 0.5, 5);
+printf("scale=%.4f\n", sr[0].scale);
+
+// ---- 各向异性缩放（行/列独立）----
+cp.scaleRowMin = 0.9; cp.scaleRowMax = 1.2;
+cp.scaleColMin = 0.8; cp.scaleColMax = 1.0;
+auto am = match::halcon::CreateAnisoShapeModel(templ, cp);
+auto ar = match::halcon::FindAnisoShapeModel(scene, am, match::deg2rad(-30),
+                                             match::deg2rad(60), 0.9, 1.2, 0.8, 1.0, 0.5, 5);
+printf("scaleRow=%.4f scaleCol=%.4f\n", ar[0].scaleRow, ar[0].scaleCol);
 ```
 
 命令行（与 `match_cli` 同一套参数）：
@@ -243,7 +274,139 @@ halcon_shape_test test/test_angle/model1.png test/test_angle/cap_illumination_01
 7 个点）、视图按需生成（`makeView` 从 200ms 降到 <2ms）、自动对比度补强
 （剔除弱纹理点）、大模板按预算收紧候选与 ICP。
 
-### 5.5 回归
+### 5.5 scaled / aniso（`test/test_scale`）
+
+用 `test/case2/test.png` 生成已知缩放/旋转的场景，与真实 HALCON 20.11 对照。
+场景生成约定与实现一致：先缩放（行/列分别），再旋转。生成脚本：
+
+```bash
+python halcon_shape/make_scale_test_images.py   # 输出到 test/test_scale/
+```
+
+```bash
+# 各向同性：场景 0.90，模型范围 0.7–1.1
+halcon_shape_test test/case2/train.png test/test_scale/scene_s090.png \
+  --angle-start -30 --angle-extent 60 --scale-min 0.7 --scale-max 1.1 \
+  --scale-step 0.02 --min-score 0.4 --num-matches 3
+
+# 各向异性：场景 ScaleRow=1.10, ScaleColumn=0.90
+halcon_shape_test test/case2/train.png test/test_scale/scene_a110_090.png \
+  --angle-start -30 --angle-extent 60 \
+  --aniso-row-min 0.8 --aniso-row-max 1.2 --aniso-row-step 0.02 \
+  --aniso-col-min 0.8 --aniso-col-max 1.2 --aniso-col-step 0.02 \
+  --min-score 0.4 --num-matches 3
+```
+
+| 场景 | HALCON | 本实现 | 偏差 |
+|---|---|---|---|
+| case2 均匀 0.90 | 291.628, 273.806, -0.006°, scale 0.90107 | 291.571, 273.781, -0.008°, 0.90117 | 0.06px / 0.002° / 0.0001 |
+| case2 aniso 1.10/0.90 | 297.354, 273.810, -0.018°, 1.10025 / 0.90164 | 297.389, 273.773, -0.032°, 1.10024 / 0.90088 | 0.05px / 0.014° / 0.0008 |
+| case2 aniso 0.90/1.10 + 10° | 386.483, 186.891, 10.0005°, 0.90215 / 1.10138 | 386.321, 187.035, 10.0068°, 0.90204 / 1.10080 | 0.22px / 0.006° / 0.0006 |
+| 瓶盖 uniform 0.90 | 503.464, 617.041, 0.0005°, 0.89999* | 503.574, 617.035, -0.0049°, 0.89917 | 0.11px / 0.005° / 0.0008 |
+| 瓶盖 aniso 1.10/0.90 | 501.583, 617.034, 0.0038°, 1.09981 / 0.90000 | 502.000, 617.000, 0.0000°, 1.10000 / 0.90000 | 0.42px / 0.004° / 0.0002 |
+
+\* 瓶盖的 HALCON 结果需要 `--optimization none`：HALCON 的 auto 点抽稀在
+scaled 搜索下会把模型抽到找不到（同一张图 plain 也找不到）；本实现的 auto
+点预算仍能稳定找到，这不是算法差异。
+
+自检里另加了两组合成用例（十字缩放 0.85 / aniso 1.15×0.85），位置 < 1px、
+角度 < 0.5°、尺度误差 < 0.02，并覆盖「scaled 模型用 `FindShapeModel` 查
+[1,1]」与模型序列化往返。
+
+性能（同机，含 BGR→GRAY）：case2 均匀/scaled 约 9.5ms（HALCON 4.6ms）；
+case2 aniso 约 12.8ms（HALCON 19.7ms）；550px 瓶盖 aniso 约 19.8ms
+（HALCON 14.3ms）。细化阶段启用了 `g=0` 的保守早停（只剪掉确定到不了
+`MinScore` 的候选），把 aniso 瓶盖的细化从 44ms 降到 7ms；`g>0` 的
+HALCON 启发式会误剪粗层分数低、细层才反超的真候选。
+
+### 5.6 `test/test_scaled`（真实多尺度螺母 / 齿轮）
+
+`model1.png` 是六角螺母（外形 58×58，模板图 87×86），`model2.png` 是齿轮
+（外形 98×97，模板图 120×117）；`rings_and_nuts.png`（640×480）里有
+4 个螺母和 3 个齿轮，尺寸各不相同：
+
+| 目标 | 位置（行,列） | 外形尺寸 | 相对模板的尺度 |
+|---|---|---|---|
+| 螺母 1（最左） | ~323, 110 | 107×107 | 1.84 |
+| 螺母 2 | ~323, 279 | 88×77 | ~1.4 |
+| 螺母 3 | ~323, 411 | 76×72 | ~1.27 |
+| 螺母 4（最右） | ~323, 525 | 58×58 | 1.00 |
+| 齿轮 1（最左） | ~121, 130 | 105×105 | 1.07 |
+| 齿轮 2 | ~121, 299 | 98×97 | 1.00 |
+| 齿轮 3（最右） | ~121, 458 | 76×77 | 0.78 |
+
+```bash
+# 螺母：尺度向上到 1.84 倍
+halcon_shape_test test/test_scaled/model1.png test/test_scaled/rings_and_nuts.png \
+  --angle-start -180 --angle-extent 360 --scale-min 0.8 --scale-max 2.0 \
+  --scale-step 0.02 --min-score 0.5 --num-matches 10
+
+# 齿轮：尺度 0.78–1.07
+halcon_shape_test test/test_scaled/model2.png test/test_scaled/rings_and_nuts.png \
+  --angle-start -180 --angle-extent 360 --scale-min 0.6 --scale-max 1.2 \
+  --scale-step 0.02 --min-score 0.5 --num-matches 10
+```
+
+与真实 HALCON 20.11 对照（同一张图、同范围）：
+
+| 目标 | HALCON | 本实现 | 偏差 |
+|---|---|---|---|
+| 螺母 4（1.0×） | 323.494, 525.996, 0.004°, 1.00013 | 323.552, 526.022, -0.203°, 1.00075 | 0.06px / 0.21° / 0.0006 |
+| 螺母 3（1.29×） | 323.325, 411.323, -36.018°, 1.28523 | 323.794, 410.955, -36.130°, 1.28680 | 0.59px / 0.11° / 0.0016 |
+| 螺母 1（1.84×） | 324.588, 110.504, -121.769°, 1.87827 | 324.411, 108.323, -121.924°, 1.86236 | 2.21px / 0.15° / 0.0159 |
+| 螺母 2（~1.4×） | 323.649, 278.491, 74.529°, 1.47221 | 323.000, 279.000, 73.679°, 1.48000 | 0.81px / 0.85° / 0.0078 |
+| 齿轮 2（1.0×） | 121.994, 299.496, -0.005°, 1.00000 | 121.994, 299.508, 0.007°, 1.00000 | 0.01px / 0.012° / 0 |
+| 齿轮 1（1.07×） | 121.037, 130.947, -26.706°, 1.11815 | 121.310, 130.932, -26.780°, 1.12910 | 0.27px / 0.07° / 0.011 |
+| 齿轮 3（0.78×） | 121.833, 458.181, 16.378°, 0.80344 | 122.117, 456.808, -73.698°, 0.80528 | 1.4px / 90°* / 0.0018 |
+
+\* 齿轮 3 的角度差 90°；该齿轮 12 齿、30° 一个周期，90° 是等价姿态。
+
+螺母 1 的 2.2px 位置差不是尺度搜索误差：模板螺母的孔中心相对外形中心
+偏了约 (0.9, 0.9)px，而场景里最大螺母的孔偏方向不同（真实件不是模板的
+精确缩放），方向匹配的分数面在 2px 范围内几乎是平的；HALCON 的方向也不
+唯一。其余目标的尺度和位置都在 1px / 0.016 以内。
+
+> 这个数据集还暴露并修复了 `alignScaleRangeToOne` 的一个边界 bug：
+> 当请求范围整体大于 1（例如 1.75–1.95）时，旧代码会把下限错误地拉到
+> 1.0，导致模型范围变成 [1.0,1.205] 而完全搜不到目标。现在只有“修正后
+> 的区间仍包含 1.0 且下移不超过一个 step”时才调整范围。
+
+#### 耗时对比（同机，`--repeat 5` 取中位数）
+
+“本实现算法内”= `SBM_DEBUG` 的 `[time] total`，不含 BGR→GRAY；“CLI find”=
+`halcon_shape_test` 打印的 `TIME find`，含灰度转换；HALCON 的 `find` 同样是
+纯 find（不含图像读入/灰度）。两边模型点集/优化参数可能不同，结果数量也
+略有差异（见上表）。
+
+| 用例 | 本实现算法内 | 本实现 CLI find | HALCON find | 对比 |
+|---|---|---|---|---|
+| test_scaled 螺母 uniform | 17.8ms (16.1–19.3) | 21–25ms | 9.5ms (8.1–12.2) | 慢约 1.9× |
+| test_scaled 齿轮 uniform | 11.3ms (10.8–12.5) | 15–17ms | 15.5ms (14.8–18.3) | 算法内快约 1.3× |
+| test_scaled 螺母 aniso | 19.3ms (18.0–22.5) | 25–30ms | 28.7ms (23.3–29.7) | 算法内快约 1.5× |
+| case2 uniform | 7.2ms (6.3–9.4) | 7.8–11.3ms | 2.6ms (2.4–3.9) | 慢约 3× |
+| case2 aniso | 9.8ms (9.2–12.7) | 11.8–15.5ms | 20.6ms (18.5–24.4) | 快约 2× |
+| 瓶盖 uniform（opt none, step 0.01） | 10.7ms (10.1–13.6) | 12.8–18.7ms | 6.4ms (5.9–8.7) | 慢约 1.7× |
+| 瓶盖 aniso（opt none） | 21.8ms (17.3–29.8) | 28.9–33.7ms | 19.5ms (14.7–26.4) | 相当 |
+| Dst10 plain | 39.9ms (36.1–43.3) | 50.5–55.5ms | 26.6ms (25.3–33.0) | 慢约 1.5× |
+| Dst10 scaled（5 尺度） | 48.4ms (42.8–49.1) | 54.1–60.8ms | 46.5ms (42.0–48.6) | 相当 |
+| test_angle plain（360°） | 10.3ms (8.9–10.9) | 11.5–14.2ms | 3.3ms (2.9–6.3) | 慢约 3× |
+
+**建模耗时**：test_scaled 螺母 7–10ms vs HALCON 8–9ms；齿轮 8ms vs 13.7ms；
+瓶盖（opt none）35ms vs 215–310ms；test_angle 30ms vs 205ms；Dst10 7ms vs 8ms。
+HALCON 在建模时预生成全部视角，我们按需生成，所以大模板建模快 5–7 倍；
+代价是一次性查找时要把视角生成算进去。
+
+**差距来源**：
+1. **梯度**：我们仍是 float32 双平面 Sobel（Dst10 约 20ms，占一半；小图 7ms），
+   HALCON 用更紧凑的梯度表示，这是 plain 路径 1.5–3× 差距的主因。
+2. **细化候选数**：scaled/aniso 的 27 组逐层细化 + 候选 NMS，在小模板上
+   单次几十微秒；HALCON 的候选更少、NMS 更便宜。
+3. **aniso 反而占优**：视角数 = 角度 × 行尺度 × 列尺度，HALCON 的粗层组合数
+   增长更快；我们用 g=0 的保守早停把细化压下来后，case2/nut aniso 比
+   HALCON 快 1.5–2×。
+4. **大图 scaled 基本持平**：Dst10 5 个尺度时两边都在 42–49ms（算法内）。
+
+### 5.7 回归
 
 `halcon_shape` 只新增文件，不改动 `line2Dup.cpp` / `shape_model.cpp` 的行为；
 原有 `shape_model_demo`、`ncc_model_demo`、`shape_based_matching_test` 不受影响。

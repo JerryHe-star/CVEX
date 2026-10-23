@@ -20,7 +20,13 @@
 //   3. Greediness 用严格上界 (sum + 剩余)/n 再按 (1-g) 放宽；
 //   4. 金字塔层数、auto 角度步长按反编译公式实现（见 .cpp 顶部注释）；
 //   5. 亚像素 = 3×3×3 分数曲面 LSQ + Top-K 候选的局部点到线 ICP；
-//   6. 不做 scaled / aniso shape model，也不做 deformation。
+//   6. 支持 scaled（各向同性缩放）与 aniso（行/列独立缩放）模型：
+//      变换顺序与 HALCON 一致 —— 先按 (ScaleRow, ScaleColumn) 缩放，再旋转
+//      （见 HALCON create_aniso_shape_model 文档）。自动步长沿用反编译公式：
+//        scaleStep    = 2 / R
+//        anisoRowStep = √2 / R_row,  anisoColStep = √2 / R_col
+//      逐层步长随金字塔翻倍，每层离散化 numScale / numAniso。
+//   7. 不做 deformation。
 //
 // 角度单位：弧度。Angle 输出与 HALCON 同号（正 = 逆时针，见 .cpp 的旋转约定）。
 
@@ -49,6 +55,20 @@ struct CreateParams
     double contrastHigh = 0.0;      ///< Contrast 高阈值；0 = auto
     double minContrast = 0.0;       ///< MinContrast；0 = auto
     cv::Rect roi;                   ///< 模板 ROI；空 = 整幅图像
+
+    // ---- 缩放（CreateScaledShapeModel 使用，对应 create_scaled_shape_model）
+    double scaleMin = 1.0;          ///< 最小尺度；1 = 原始大小
+    double scaleMax = 1.0;          ///< 最大尺度
+    double scaleStep = 0.0;         ///< 尺度步长；0 = auto（= 2 / 模型最大半径）
+
+    // ---- 各向异性缩放（CreateAnisoShapeModel 使用，对应 create_aniso_shape_model）
+    // 行/列方向各自独立；变换顺序：先缩放，后旋转（与 HALCON 相同）。
+    double scaleRowMin = 1.0;
+    double scaleRowMax = 1.0;
+    double scaleRowStep = 0.0;      ///< 0 = auto（= √2 / 行向最大偏移）
+    double scaleColMin = 1.0;
+    double scaleColMax = 1.0;
+    double scaleColStep = 0.0;      ///< 0 = auto（= √2 / 列向最大偏移）
 };
 
 /// 一个模型特征点（模型坐标系：原点 = 参考点，单位像素）
@@ -66,6 +86,14 @@ struct ModelLevel
 {
     int level = 0;                      ///< 0 = 原始分辨率
     std::vector<ModelPoint> points;
+
+    // 该层的离散化网格（与 HALCON IPModelLevel +0x18..+0x38 对应）
+    int numScale = 1;                   ///< 行向尺度的离散个数
+    double scaleStep = 0.0;             ///< 该层实际行向尺度步长（模型范围内）
+    int numAniso = 1;                   ///< 列向尺度的离散个数（各向同性时为 1）
+    double anisoStep = 0.0;             ///< 该层实际列向尺度步长
+    int numAngle = 1;                   ///< 该层角度个数（仅记录，查找侧按请求范围重算）
+    double angleStep = 0.0;             ///< 该层角度步长
 };
 
 /// 完整的 shape model
@@ -82,6 +110,16 @@ struct ShapeModel
     double angleStart = 0.0;            ///< 建模时登记的角范围（弧度）
     double angleExtent = 0.0;
     double angleStep = 0.0;             ///< 实际使用的角度步长（弧度）
+
+    /// 尺度范围（行方向）。普通模型为 [1,1]。
+    double scaleMin = 1.0;
+    double scaleMax = 1.0;
+    double scaleStep = 0.0;             ///< 第 0 层尺度步长（用户值或 auto）
+    /// 列方向尺度范围；anisoEnabled=false 时两者为 0，列尺度 = 行尺度。
+    double anisoMin = 0.0;
+    double anisoMax = 0.0;
+    double anisoStep = 0.0;
+    bool anisoEnabled = false;
 
     std::string metric = "use_polarity";
     std::string optimization = "auto";
@@ -100,6 +138,14 @@ struct ShapeModel
 /// 对应 create_shape_model
 SBM_EXPORTS ShapeModel CreateShapeModel(const cv::Mat& templ, const CreateParams& params);
 
+/// 对应 create_scaled_shape_model（各向同性，使用 params.scaleMin/Max/Step）
+SBM_EXPORTS ShapeModel CreateScaledShapeModel(const cv::Mat& templ,
+                                              const CreateParams& params);
+
+/// 对应 create_aniso_shape_model（使用 params.scaleRow*/scaleCol*）
+SBM_EXPORTS ShapeModel CreateAnisoShapeModel(const cv::Mat& templ,
+                                             const CreateParams& params);
+
 /// 对应 find_shape_model 的结果
 struct Match
 {
@@ -107,6 +153,9 @@ struct Match
     double col = 0;
     double angle = 0;    ///< 弧度
     double score = 0;    ///< 0~1
+    double scale = 1.0;      ///< 各向同性尺度（scaled 模型）
+    double scaleRow = 1.0;   ///< 行向尺度（aniso 模型）
+    double scaleCol = 1.0;   ///< 列向尺度（aniso 模型）
 };
 
 /**
@@ -133,6 +182,45 @@ SBM_EXPORTS std::vector<Match> FindShapeModel(const cv::Mat& image,
                                               const std::string& subPixel = "least_squares",
                                               int numLevels = 0,
                                               double greediness = 0.9);
+
+/**
+ * 对应 find_scaled_shape_model（各向同性缩放）。
+ * scaleMin/scaleMax 必须与创建时的范围有交集，否则返回空。
+ * 对 CreateAnisoShapeModel 创建的模型会抛异常（请用 FindAnisoShapeModel）。
+ * 对普通 / CreateScaledShapeModel 的模型，查找范围为模型尺度的子集。
+ */
+SBM_EXPORTS std::vector<Match> FindScaledShapeModel(const cv::Mat& image,
+                                                    const ShapeModel& model,
+                                                    double angleStart,
+                                                    double angleExtent,
+                                                    double scaleMin,
+                                                    double scaleMax,
+                                                    double minScore,
+                                                    int numMatches = 1,
+                                                    double maxOverlap = 0.5,
+                                                    const std::string& subPixel = "least_squares",
+                                                    int numLevels = 0,
+                                                    double greediness = 0.9);
+
+/**
+ * 对应 find_aniso_shape_model（行/列独立缩放）。
+ * 模型由 CreateAnisoShapeModel 创建；若模型本身是各向同性的，
+ * 则列范围被强制为行尺度（HALCON 的 aniso 范围 0/0 语义）。
+ */
+SBM_EXPORTS std::vector<Match> FindAnisoShapeModel(const cv::Mat& image,
+                                                   const ShapeModel& model,
+                                                   double angleStart,
+                                                   double angleExtent,
+                                                   double scaleRowMin,
+                                                   double scaleRowMax,
+                                                   double scaleColMin,
+                                                   double scaleColMax,
+                                                   double minScore,
+                                                   int numMatches = 1,
+                                                   double maxOverlap = 0.5,
+                                                   const std::string& subPixel = "least_squares",
+                                                   int numLevels = 0,
+                                                   double greediness = 0.9);
 
 /// 调试用：把某一层的模型点写成 "row col dRow dCol" 文本
 SBM_EXPORTS void DumpModelPoints(const ShapeModel& model, int level, const std::string& path);

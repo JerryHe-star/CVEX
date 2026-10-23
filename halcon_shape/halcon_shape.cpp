@@ -36,7 +36,13 @@
 //     · 结果 NMS 用旋转矩形交集面积 / min(面积)（HALCON MaxOverlap 语义），
 //       不再用 AABB 近似。
 //
-// 未复现：scaled / aniso shape model、deformation、彩色路径。
+// scaled / aniso（各向同性 / 行、列独立缩放）：
+//   · 变换顺序与 HALCON 文档一致：先按 (ScaleRow, ScaleColumn) 缩放，再旋转；
+//   · 自动步长照反编译公式：2/R、√2/R_row、√2/R_col，逐层翻倍；
+//   · 查找时按 (角度, 行尺度, 列尺度) 三维网格逐层细化，顶层全枚举；
+//   · 亚像素 LSQ 扩到 4/5 元（81/243 样本），ICP 也同时解尺度。
+//
+// 未复现：deformation、彩色路径。
 //
 // 角度单位：弧度。Angle 输出与 HALCON 同号（正 = 逆时针）。
 
@@ -757,11 +763,104 @@ double autoAngleStep(double maxRadius)
     return s;
 }
 
+/// HALCON 自动尺度步长：最远点移动 2px 对应的缩放量。
+/// 反编译 IPFinishShapeModelSub.analysis.md §3.4：scaleStep = 2 / sqrt(R²)。
+double autoScaleStep(double radius)
+{
+    if (radius <= 1e-6)
+        return 0.02;
+    double s = 2.0 / radius;
+    return std::max(1e-4, std::min(s, 0.5));
+}
+
+/// aniso 的行/列自动步长：sqrt(2) / 该方向最大偏移。
+double autoAnisoStep(double radius)
+{
+    if (radius <= 1e-6)
+        return 0.02;
+    return std::max(1e-4, std::min(1.4142135623730951 / radius, 0.5));
+}
+
+/**
+ * HALCON 创建 scaled/aniso 模型时会把范围略微扩张，保证 1.0 落在尺度网格上
+ * （create_scaled_shape_model 文档）。若 1.0 已经是网格点（允许 n=0）则不动；
+ * 否则把下限降到最近的网格点，上限补足到范围总长增加一个 step。
+ */
+void alignScaleRangeToOne(double& lo, double& hi, double step)
+{
+    if (!(step > 1e-12) || hi <= lo + 1e-12)
+        return;
+    const double ratio = (1.0 - lo) / step;
+    const double n = std::round(ratio);
+    if (n >= 0.0 && std::fabs(lo + n * step - 1.0) <= 1e-9 * std::max(1.0, std::fabs(lo)))
+        return;
+
+    // 只允许把下限向下移动最多一个 step；并且修正后的区间必须仍然
+    // 包含 1.0。否则（例如请求 [1.75,1.95] 或 [0.9,0.95]）保持原范围，
+    // 不能把整个搜索范围拖到 1.0 附近。
+    const double nn = std::ceil(ratio);
+    const double newLo = 1.0 - nn * step;
+    const double d = lo - newLo;          // 正常应在 [0, step]
+    const double newHi = hi + (step - d);
+    if (d < -1e-12 || d > step + 1e-12)
+        return;
+    if (newLo > 1.0 + 1e-9 || newHi < 1.0 - 1e-9)
+        return;
+    lo = newLo;
+    hi = newHi;
+}
+
+/// 按 HALCON 的格子规则离散化一个参数范围：n = max(2, round(range/step)+1)。
+/// 返回离散个数 n 与端点对齐后的实际步长；range=0 时 n=1、step=0。
+void discretizeRange(double lo, double hi, double step, int& n, double& stepEff)
+{
+    const double range = hi - lo;
+    if (range <= 1e-12 || step <= 1e-12)
+    {
+        n = 1;
+        stepEff = 0.0;
+        return;
+    }
+    n = (int)std::lround(range / step) + 1;
+    if (n < 2)
+        n = 2;
+    stepEff = range / (n - 1);
+}
+
+/// 每层网格上第 i 个尺度的值。
+inline double gridValue(double start, double step, int n, int i)
+{
+    if (n <= 1)
+        return start;
+    if (i < 0)
+        i = 0;
+    if (i >= n)
+        i = n - 1;
+    return start + step * i;
+}
+
+/// 连续尺度 -> 该层网格索引（最近邻，clamp）。
+inline int gridIndex(double value, double start, double step, int n)
+{
+    if (n <= 1 || step <= 1e-12)
+        return 0;
+    int i = (int)std::lround((value - start) / step);
+    return std::max(0, std::min(n - 1, i));
+}
+
 } // namespace
 
 // ---------------------------------------------------------------- 建模
 
-ShapeModel CreateShapeModel(const cv::Mat& templ, const CreateParams& params)
+namespace {
+enum ScaleKind
+{
+    kScaleNone = 0,
+    kScaleUniform = 1,
+    kScaleAniso = 2
+};
+
+ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params, int scaleKind)
 {
     cv::Mat gray = toGray(templ);
 
@@ -779,6 +878,33 @@ ShapeModel CreateShapeModel(const cv::Mat& templ, const CreateParams& params)
     model.originRow = roi.y + (roi.height - 1) * 0.5;
     model.metric = params.metric;
     model.optimization = params.optimization;
+
+    // --- 尺度范围（HALCON 的三个创建算子只在范围过滤与自动步长上不同）
+    double scaleLo = 1.0, scaleHi = 1.0;
+    double anisoLo = 0.0, anisoHi = 0.0;
+    if (scaleKind == kScaleUniform)
+    {
+        scaleLo = params.scaleMin;
+        scaleHi = params.scaleMax;
+        if (scaleLo <= 0 || scaleHi <= 0)
+            throw std::invalid_argument("halcon_shape: scale range must be positive");
+        if (scaleHi < scaleLo)
+            std::swap(scaleLo, scaleHi);
+    }
+    else if (scaleKind == kScaleAniso)
+    {
+        scaleLo = params.scaleRowMin;
+        scaleHi = params.scaleRowMax;
+        anisoLo = params.scaleColMin;
+        anisoHi = params.scaleColMax;
+        if (scaleLo <= 0 || scaleHi <= 0 || anisoLo <= 0 || anisoHi <= 0)
+            throw std::invalid_argument("halcon_shape: aniso scale range must be positive");
+        if (scaleHi < scaleLo)
+            std::swap(scaleLo, scaleHi);
+        if (anisoHi < anisoLo)
+            std::swap(anisoLo, anisoHi);
+        model.anisoEnabled = true;
+    }
 
     // --- 金字塔层数（反编译公式）
     const int maxExtent = std::max(roi.width, roi.height);
@@ -924,8 +1050,51 @@ ShapeModel CreateShapeModel(const cv::Mat& templ, const CreateParams& params)
     if (model.levels[0].points.empty())
         throw std::runtime_error("halcon_shape: no model points extracted");
 
-    // --- 角度：HALCON 实测会把范围向外扩半个步长（get_shape_model_params）
-    const double step = params.angleStep > 0 ? params.angleStep : autoAngleStep(maxRadius);
+    // --- 每层的最大半径 / 行向、列向最大偏移（自动尺度步长用）
+    const int nLevels = (int)model.levels.size();
+    std::vector<double> lvlRadius(nLevels), lvlRowR(nLevels), lvlColR(nLevels);
+    for (int l = 0; l < nLevels; ++l)
+    {
+        double r2 = 0, rr = 0, cc = 0;
+        for (const ModelPoint& p : model.levels[l].points)
+        {
+            r2 = std::max(r2, (double)p.row * p.row + (double)p.col * p.col);
+            rr = std::max(rr, (double)p.row * p.row);
+            cc = std::max(cc, (double)p.col * p.col);
+        }
+        lvlRadius[l] = std::sqrt(r2);
+        lvlRowR[l] = std::sqrt(rr);
+        lvlColR[l] = std::sqrt(cc);
+    }
+
+    // --- 尺度：自动步长 + HALCON 的"1.0 必须落在网格上"范围修正
+    double scaleStep0 = 0.0, anisoStep0 = 0.0;
+    if (scaleKind == kScaleUniform)
+    {
+        scaleStep0 = params.scaleStep > 0 ? params.scaleStep : autoScaleStep(lvlRadius[0]);
+        alignScaleRangeToOne(scaleLo, scaleHi, scaleStep0);
+    }
+    else if (scaleKind == kScaleAniso)
+    {
+        scaleStep0 =
+            params.scaleRowStep > 0 ? params.scaleRowStep : autoAnisoStep(lvlRowR[0]);
+        anisoStep0 =
+            params.scaleColStep > 0 ? params.scaleColStep : autoAnisoStep(lvlColR[0]);
+        alignScaleRangeToOne(scaleLo, scaleHi, scaleStep0);
+        alignScaleRangeToOne(anisoLo, anisoHi, anisoStep0);
+    }
+    model.scaleMin = scaleLo;
+    model.scaleMax = scaleHi;
+    model.scaleStep = scaleStep0;
+    model.anisoMin = anisoLo;
+    model.anisoMax = anisoHi;
+    model.anisoStep = anisoStep0;
+
+    // --- 角度：HALCON 实测会把范围向外扩半个步长（get_shape_model_params）。
+    // 自动角度步长按"缩放后"的最大半径取：放大 2 倍时弦长也应保持 2px。
+    const double angleRadius =
+        maxRadius * std::max(1.0, std::max(scaleHi, model.anisoEnabled ? anisoHi : 0.0));
+    const double step = params.angleStep > 0 ? params.angleStep : autoAngleStep(angleRadius);
     model.angleStep = step;
     if (params.angleExtent > 1e-12)
     {
@@ -938,7 +1107,57 @@ ShapeModel CreateShapeModel(const cv::Mat& templ, const CreateParams& params)
         model.angleExtent = 0.0;
     }
 
+    // --- 逐层离散化：尺度步长随金字塔翻倍；每层各自把范围端点对齐。
+    for (int l = 0; l < nLevels; ++l)
+    {
+        ModelLevel& lv = model.levels[l];
+        const double lvlFactor = (double)(1 << l);
+
+        double sBase = 0.0, asBase = 0.0;
+        if (scaleKind == kScaleUniform)
+            sBase = params.scaleStep > 0 ? params.scaleStep * lvlFactor
+                                         : autoScaleStep(lvlRadius[l]);
+        else if (scaleKind == kScaleAniso)
+        {
+            sBase = params.scaleRowStep > 0 ? params.scaleRowStep * lvlFactor
+                                             : autoAnisoStep(lvlRowR[l]);
+            asBase = params.scaleColStep > 0 ? params.scaleColStep * lvlFactor
+                                              : autoAnisoStep(lvlColR[l]);
+        }
+        discretizeRange(scaleLo, scaleHi, sBase, lv.numScale, lv.scaleStep);
+        if (scaleKind == kScaleAniso)
+            discretizeRange(anisoLo, anisoHi, asBase, lv.numAniso, lv.anisoStep);
+        else
+        {
+            lv.numAniso = 1;
+            lv.anisoStep = 0.0;
+        }
+
+        // 角度网格：只记录（查找侧按请求范围重算），与 HALCON 的逐层翻倍一致。
+        int nA = 1;
+        double angEff = 0.0;
+        discretizeRange(0.0, model.angleExtent, step * lvlFactor, nA, angEff);
+        lv.numAngle = (model.angleExtent > 1e-12) ? nA : 1;
+        lv.angleStep = (model.angleExtent > 1e-12) ? angEff : 0.0;
+    }
+
     return model;
+}
+} // namespace
+
+ShapeModel CreateShapeModel(const cv::Mat& templ, const CreateParams& params)
+{
+    return createShapeModelImpl(templ, params, kScaleNone);
+}
+
+ShapeModel CreateScaledShapeModel(const cv::Mat& templ, const CreateParams& params)
+{
+    return createShapeModelImpl(templ, params, kScaleUniform);
+}
+
+ShapeModel CreateAnisoShapeModel(const cv::Mat& templ, const CreateParams& params)
+{
+    return createShapeModelImpl(templ, params, kScaleAniso);
 }
 
 // ---------------------------------------------------------------- 查找
@@ -951,7 +1170,11 @@ struct Pose
     double col = 0;
     double angle = 0;  ///< 弧度
     double score = 0;
-    int j = 0;         ///< 角度网格索引
+    int j = 0;         ///< 角度网格索引（第 0 层网格）
+    double scaleR = 1.0;  ///< 行向尺度
+    double scaleC = 1.0;  ///< 列向尺度
+    int js = 0;           ///< 当前层行尺度网格索引
+    int jc = 0;           ///< 当前层列尺度网格索引
     // 分数降序；同分时按位置/角度索引打破平局，保证多线程合并后结果可重复
     bool operator<(const Pose& o) const
     {
@@ -961,7 +1184,11 @@ struct Pose
             return row < o.row;
         if (col != o.col)
             return col < o.col;
-        return j < o.j;
+        if (j != o.j)
+            return j < o.j;
+        if (scaleR != o.scaleR)
+            return scaleR < o.scaleR;
+        return scaleC < o.scaleC;
     }
 };
 
@@ -1049,18 +1276,38 @@ struct View
     int n = 0;                ///< 真实点数（算分时除以它）
 };
 
-View makeView(const std::vector<ModelPoint>& mp, double ang)
+View makeView(const std::vector<ModelPoint>& mp, double ang, double scaleR = 1.0,
+              double scaleC = 1.0)
 {
     View v;
     v.n = (int)mp.size();
     v.pts.reserve((size_t)v.n + 7);
     const double ca = std::cos(ang), sa = std::sin(ang);
+    const bool aniso = std::fabs(scaleR - scaleC) > 1e-9;
+    const double invR = (scaleR > 1e-12) ? 1.0 / scaleR : 1.0;
+    const double invC = (scaleC > 1e-12) ? 1.0 / scaleC : 1.0;
     for (const ModelPoint& p : mp)
     {
-        const float offR = (float)(-sa * p.col + ca * p.row);
-        const float offC = (float)(ca * p.col + sa * p.row);
-        const float dR = (float)(-sa * p.dCol + ca * p.dRow);
-        const float dC = (float)(ca * p.dCol + sa * p.dRow);
+        // HALCON 的变换顺序：先在模型坐标系按 (ScaleRow, ScaleColumn) 缩放，
+        // 再旋转。法向按 A^{-T} 变换（A = R·S），即先逐轴除以尺度再旋转。
+        const double sr0 = scaleR * p.row, sc0 = scaleC * p.col;
+        const float offR = (float)(-sa * sc0 + ca * sr0);
+        const float offC = (float)(ca * sc0 + sa * sr0);
+        float dR, dC;
+        if (aniso)
+        {
+            const double nr = -sa * (p.dCol * invC) + ca * (p.dRow * invR);
+            const double nc = ca * (p.dCol * invC) + sa * (p.dRow * invR);
+            const double nn = std::sqrt(nr * nr + nc * nc);
+            const double k = (nn > 1e-12) ? 1.0 / nn : 0.0;
+            dR = (float)(nr * k);
+            dC = (float)(nc * k);
+        }
+        else
+        {
+            dR = (float)(-sa * p.dCol + ca * p.dRow);
+            dC = (float)(ca * p.dCol + sa * p.dRow);
+        }
 
         const int iR = (int)std::floor(offR);
         const int iC = (int)std::floor(offC);
@@ -1158,77 +1405,151 @@ private:
     std::vector<int> items_;  // 每个桶里的点下标
 };
 
+/// 小规模稠密线性方程组（n ≤ 5）：Gauss 消元 + 部分主元。
+inline bool solveSmall(int n, double A[5][5], const double b[5], double x[5])
+{
+    double M[5][6];
+    for (int i = 0; i < n; ++i)
+    {
+        for (int j = 0; j < n; ++j)
+            M[i][j] = A[i][j];
+        M[i][n] = b[i];
+    }
+    for (int col = 0; col < n; ++col)
+    {
+        int piv = col;
+        for (int r = col + 1; r < n; ++r)
+            if (std::fabs(M[r][col]) > std::fabs(M[piv][col]))
+                piv = r;
+        if (std::fabs(M[piv][col]) < 1e-12)
+            return false;
+        if (piv != col)
+            for (int j = 0; j <= n; ++j)
+                std::swap(M[piv][j], M[col][j]);
+        const double d = M[col][col];
+        for (int j = col; j <= n; ++j)
+            M[col][j] /= d;
+        for (int r = 0; r < n; ++r)
+        {
+            if (r == col)
+                continue;
+            const double f = M[r][col];
+            if (f == 0)
+                continue;
+            for (int j = col; j <= n; ++j)
+                M[r][j] -= f * M[col][j];
+        }
+    }
+    for (int i = 0; i < n; ++i)
+        x[i] = M[i][n];
+    return true;
+}
+
 /**
  * 点到线 ICP：对每个模型点找最近的亚像素边缘点，用
- * 「模型点到该边缘切线的距离」做残差，解 (dRow, dCol, dAngle) 的
- * 加权最小二乘并迭代。HALCON 的 IPAbstand_pl + 直线拟合等价做法。
+ * 「模型点到该边缘切线的距离」做残差，解 (dRow, dCol, dAngle[, dScale[, dScaleC]])
+ * 的加权最小二乘并迭代。HALCON 的 IPAbstand_pl + 直线拟合等价做法。
+ *
+ * scaleParams: 0 = 固定尺度，1 = 各向同性（行/列同增量），2 = 行/列独立。
  */
 inline Pose refinePose(const std::vector<ModelPoint>& pts, const EdgeGrid& grid, Pose p,
-                       double maxCorrespond)
+                       double maxCorrespond, int scaleParams = 0, double sMinR = 1.0,
+                       double sMaxR = 1.0, double sMinC = 1.0, double sMaxC = 1.0)
 {
     const int n = (int)pts.size();
     if (n < 6)
         return p;
+    if (scaleParams == 1)
+        p.scaleC = p.scaleR;
+
+    const int np = 3 + scaleParams;
 
     for (int iter = 0; iter < 15; ++iter)
     {
         const double ca = std::cos(p.angle), sa = std::sin(p.angle);
-        double A00 = 0, A01 = 0, A02 = 0, A11 = 0, A12 = 0, A22 = 0;
-        double b0 = 0, b1 = 0, b2 = 0;
+        double A[5][5] = {{0}};
+        double b[5] = {0};
         int used = 0;
 
         for (int i = 0; i < n; ++i)
         {
             const ModelPoint& mp = pts[i];
-            const double pr = p.row + (-sa * mp.col + ca * mp.row);
-            const double pc = p.col + (ca * mp.col + sa * mp.row);
+            const double sr0 = p.scaleR * mp.row, sc0 = p.scaleC * mp.col;
+            const double pr = p.row + (-sa * sc0 + ca * sr0);
+            const double pc = p.col + (ca * sc0 + sa * sr0);
             const int ei = grid.nearest(pr, pc, maxCorrespond);
             if (ei < 0)
                 continue;
             const ImageEdge& e = grid.edge(ei);
 
             const double res = e.nRow * (e.row - pr) + e.nCol * (e.col - pc);
-            const double jt = -e.nRow * (-ca * mp.col - sa * mp.row) -
-                              e.nCol * (-sa * mp.col + ca * mp.row);
-            const double j0 = -e.nRow;
-            const double j1 = -e.nCol;
+            double J[5];
+            J[0] = -e.nRow;  // dRow
+            J[1] = -e.nCol;  // dCol
+            // dAngle：先缩放后旋转，对 θ 求导
+            J[2] = -e.nRow * (-ca * sc0 - sa * sr0) - e.nCol * (-sa * sc0 + ca * sr0);
+            if (scaleParams == 1)
+            {
+                const double dpr = -sa * mp.col + ca * mp.row;
+                const double dpc = ca * mp.col + sa * mp.row;
+                J[3] = -e.nRow * dpr - e.nCol * dpc;
+            }
+            else if (scaleParams == 2)
+            {
+                // 行尺度：d(R·(row,0))/dsR = (-sa·row, ca·row)
+                // 列尺度：d(R·(0,col))/dsC = (-sa·col, ca·col)
+                J[3] = -e.nRow * (ca * mp.row) - e.nCol * (sa * mp.row);
+                J[4] = -e.nRow * (-sa * mp.col) - e.nCol * (ca * mp.col);
+            }
 
-            A00 += j0 * j0;
-            A01 += j0 * j1;
-            A02 += j0 * jt;
-            A11 += j1 * j1;
-            A12 += j1 * jt;
-            A22 += jt * jt;
-            b0 -= j0 * res;
-            b1 -= j1 * res;
-            b2 -= jt * res;
+            for (int r = 0; r < np; ++r)
+            {
+                b[r] -= J[r] * res;
+                for (int c = r; c < np; ++c)
+                    A[r][c] += J[r] * J[c];
+            }
             ++used;
         }
         if (used < 6)
             break;
+        for (int r = 0; r < np; ++r)
+            for (int c = 0; c < r; ++c)
+                A[r][c] = A[c][r];
 
-        A00 += 1e-3 * used;
-        A11 += 1e-3 * used;
-        A22 += 1e-4 * used;
+        // 位置/角度/尺度的正则：尺度约束更强，避免弱纹理下解出离谱的缩放。
+        A[0][0] += 1e-3 * used;
+        A[1][1] += 1e-3 * used;
+        A[2][2] += 1e-4 * used;
+        for (int r = 3; r < np; ++r)
+            A[r][r] += 1e-2 * used;
 
-        const double det = A00 * (A11 * A22 - A12 * A12) - A01 * (A01 * A22 - A12 * A02) +
-                           A02 * (A01 * A12 - A11 * A02);
-        if (std::fabs(det) < 1e-12)
+        double x[5] = {0};
+        if (!solveSmall(np, A, b, x))
             break;
-        const double x0 = (b0 * (A11 * A22 - A12 * A12) - A01 * (b1 * A22 - A12 * b2) +
-                           A02 * (b1 * A12 - A11 * b2)) / det;
-        const double x1 = (A00 * (b1 * A22 - A12 * b2) - b0 * (A01 * A22 - A12 * A02) +
-                           A02 * (A01 * b2 - b1 * A02)) / det;
-        const double x2 = (A00 * (A11 * b2 - b1 * A12) - A01 * (A01 * b2 - b1 * A02) +
-                           b0 * (A01 * A12 - A11 * A02)) / det;
 
-        const double step = std::sqrt(x0 * x0 + x1 * x1);
-        const double k = (step > 2.0) ? 2.0 / step : 1.0;
-        p.row += k * x0;
-        p.col += k * x1;
-        p.angle += std::max(-0.05, std::min(0.05, k * x2));
+        const double posStep = std::sqrt(x[0] * x[0] + x[1] * x[1]);
+        const double k = (posStep > 2.0) ? 2.0 / posStep : 1.0;
+        p.row += k * x[0];
+        p.col += k * x[1];
+        p.angle += std::max(-0.05, std::min(0.05, k * x[2]));
+        double dScale = 0.0;
+        if (scaleParams == 1)
+        {
+            const double ds = std::max(-0.03, std::min(0.03, x[3]));
+            p.scaleR = std::max(sMinR, std::min(sMaxR, p.scaleR + ds));
+            p.scaleC = p.scaleR;
+            dScale = ds;
+        }
+        else if (scaleParams == 2)
+        {
+            const double dsr = std::max(-0.03, std::min(0.03, x[3]));
+            const double dsc = std::max(-0.03, std::min(0.03, x[4]));
+            p.scaleR = std::max(sMinR, std::min(sMaxR, p.scaleR + dsr));
+            p.scaleC = std::max(sMinC, std::min(sMaxC, p.scaleC + dsc));
+            dScale = std::max(std::fabs(dsr), std::fabs(dsc));
+        }
 
-        if (step < 1e-4 && std::fabs(x2) < 1e-6)
+        if (posStep < 1e-4 && std::fabs(x[2]) < 1e-6 && dScale < 1e-6)
             break;
     }
     return p;
@@ -1281,23 +1602,27 @@ inline float scoreViewScalar(const View& v, const float* gx, const float* gy, in
     return sum;
 }
 
-/// 连续位姿打分（子像素输出用）：按解析旋转 + 双线性采样，不依赖预生成视图。
+/// 连续位姿打分（子像素输出用）：按解析缩放/旋转 + 双线性采样，不依赖预生成视图。
 inline float scoreContinuous(const std::vector<ModelPoint>& pts, const cv::Mat& gxP,
                              const cv::Mat& gyP, int stride, double row, double col, double ang,
-                             int pad, float minContrast2, int mode)
+                             double scaleR, double scaleC, int pad, float minContrast2, int mode)
 {
     const int n = (int)pts.size();
     if (n <= 0)
         return 0.f;
     const double ca = std::cos(ang), sa = std::sin(ang);
+    const bool aniso = std::fabs(scaleR - scaleC) > 1e-9;
+    const double invR = (scaleR > 1e-12) ? 1.0 / scaleR : 1.0;
+    const double invC = (scaleC > 1e-12) ? 1.0 / scaleC : 1.0;
     const float* gp = gxP.ptr<float>(0);
     const float* hp = gyP.ptr<float>(0);
     float sum = 0.f;
     for (int i = 0; i < n; ++i)
     {
         const ModelPoint& p = pts[i];
-        const double pr = row + (-sa * p.col + ca * p.row);
-        const double pc = col + (ca * p.col + sa * p.row);
+        const double sr0 = scaleR * p.row, sc0 = scaleC * p.col;
+        const double pr = row + (-sa * sc0 + ca * sr0);
+        const double pc = col + (ca * sc0 + sa * sr0);
         const double rr = pr + pad, cc = pc + pad;
         const int r0 = (int)std::floor(rr), c0 = (int)std::floor(cc);
         const float fr = (float)(rr - r0), fc = (float)(cc - c0);
@@ -1309,8 +1634,24 @@ inline float scoreContinuous(const std::vector<ModelPoint>& pts, const cv::Mat& 
         const float m2 = vx * vx + vy * vy;
         if (m2 > minContrast2)
         {
-            const double mdr = -sa * p.dCol + ca * p.dRow;
-            const double mdc = ca * p.dCol + sa * p.dRow;
+            double mdr, mdc;
+            if (aniso)
+            {
+                // n' ∝ R·S^{-1}·n，再归一化
+                mdr = -sa * (p.dCol * invC) + ca * (p.dRow * invR);
+                mdc = ca * (p.dCol * invC) + sa * (p.dRow * invR);
+                const double nn = std::sqrt(mdr * mdr + mdc * mdc);
+                if (nn > 1e-12)
+                {
+                    mdr /= nn;
+                    mdc /= nn;
+                }
+            }
+            else
+            {
+                mdr = -sa * p.dCol + ca * p.dRow;
+                mdc = ca * p.dCol + sa * p.dRow;
+            }
             float dot = (float)(mdr * vy + mdc * vx);
             if (mode == kLocal)
                 dot = std::fabs(dot);
@@ -1665,6 +2006,104 @@ void fitQuadratic(const double s[27], bool hasAngle, double& dx, double& dy, dou
     }
 }
 
+/**
+ * n 维（n = 3/4/5）二次曲面拟合，样本位于 {-1,0,1}^n 全因子网格上。
+ * 维度含义固定为 [dCol, dRow, dAngle, dScaleRow, dScaleCol]（dim 0 最快变化）。
+ *
+ * 全因子网格上基函数 {1, x_i, x_i²-2/3, x_i·x_j} 两两正交，因此正则方程
+ * 可以逐系数直接求和（不需要构造伪逆）：
+ *   b_i = Σ x_i f / (2·3^(n-1))
+ *   c_i = Σ (x_i²-2/3) f / ((2/3)·3^(n-1))
+ *   d_ij = Σ x_i x_j f / (4·3^(n-2))
+ * 峰值由 H·Δ = -b 解出，H_ii = 2c_i、H_ij = d_ij。
+ * 与 HALCON 的 LU 回代（SubPixelLeastSquares.analysis.md §3.2）等价。
+ */
+bool fitQuadraticND(const double* s, int dims, double* delta)
+{
+    const int total = (int)std::pow(3, dims);
+    const double n1 = std::pow(3.0, dims - 1);
+    const double n2 = (dims >= 2) ? std::pow(3.0, dims - 2) : 1.0;
+
+    double b[5] = {0}, c[5] = {0};
+    double dd[5][5] = {{0}};
+    int stride[5];
+    stride[0] = 1;
+    for (int i = 1; i < dims; ++i)
+        stride[i] = stride[i - 1] * 3;
+
+    int x[5];
+    for (int idx = 0; idx < total; ++idx)
+    {
+        int t = idx;
+        for (int d = 0; d < dims; ++d)
+        {
+            x[d] = t % 3 - 1;
+            t /= 3;
+        }
+        const double f = s[idx];
+        for (int i = 0; i < dims; ++i)
+        {
+            b[i] += x[i] * f;
+            c[i] += (x[i] * x[i] - 2.0 / 3.0) * f;
+            for (int j = i + 1; j < dims; ++j)
+                dd[i][j] += x[i] * x[j] * f;
+        }
+    }
+    for (int i = 0; i < dims; ++i)
+    {
+        b[i] /= 2.0 * n1;
+        c[i] /= (2.0 / 3.0) * n1;
+        for (int j = i + 1; j < dims; ++j)
+            dd[i][j] /= 4.0 * n2;
+    }
+
+    // A = -H（H 负定时 A 正定），解 A·Δ = b
+    double A[5][5] = {{0}};
+    for (int i = 0; i < dims; ++i)
+    {
+        A[i][i] = -2.0 * c[i];
+        for (int j = i + 1; j < dims; ++j)
+        {
+            A[i][j] = -dd[i][j];
+            A[j][i] = -dd[i][j];
+        }
+    }
+
+    // LDL^T 检查正定性
+    double L[5][5] = {{0}}, D[5] = {0};
+    for (int i = 0; i < dims; ++i)
+    {
+        double d = A[i][i];
+        for (int k = 0; k < i; ++k)
+            d -= L[i][k] * L[i][k] * D[k];
+        if (d <= 1e-12)
+            return false;
+        D[i] = d;
+        L[i][i] = 1.0;
+        for (int j = i + 1; j < dims; ++j)
+        {
+            double v = A[j][i];
+            for (int k = 0; k < i; ++k)
+                v -= L[j][k] * L[i][k] * D[k];
+            L[j][i] = v / d;
+        }
+    }
+
+    double rhs[5];
+    for (int i = 0; i < dims; ++i)
+        rhs[i] = b[i];
+    double xout[5] = {0};
+    if (!solveSmall(dims, A, rhs, xout))
+        return false;
+    for (int i = 0; i < dims; ++i)
+    {
+        if (!std::isfinite(xout[i]) || std::fabs(xout[i]) > 0.501)
+            return false;
+        delta[i] = xout[i];
+    }
+    return true;
+}
+
 // ---------------------------------------------------------------- 结果重叠抑制
 
 struct PtD
@@ -1748,23 +2187,26 @@ ModelRect modelRect(const ShapeModel& m)
     return r;
 }
 
-void rectCorners(const ModelRect& m, double row, double col, double ang, PtD out[4])
+void rectCorners(const ModelRect& m, double row, double col, double ang, double scaleR,
+                 double scaleC, PtD out[4])
 {
     const double ca = std::cos(ang), sa = std::sin(ang);
     const double rc[4] = {m.rMin, m.rMin, m.rMax, m.rMax};
     const double cc[4] = {m.cMin, m.cMax, m.cMax, m.cMin};
     for (int i = 0; i < 4; ++i)
     {
-        out[i].y = row + (-sa * cc[i] + ca * rc[i]);
-        out[i].x = col + (ca * cc[i] + sa * rc[i]);
+        const double sr0 = scaleR * rc[i], sc0 = scaleC * cc[i];
+        out[i].y = row + (-sa * sc0 + ca * sr0);
+        out[i].x = col + (ca * sc0 + sa * sr0);
     }
 }
 
-double rectOverlapRatio(const ModelRect& m, const Pose& a, const Pose& b, double minArea)
+/// 交集面积 / 两个旋转矩形中较小的面积（HALCON MaxOverlap 语义）。
+double rectOverlapRatio(const ModelRect& m, const Pose& a, const Pose& b)
 {
     PtD ca[4], cb[4];
-    rectCorners(m, a.row, a.col, a.angle, ca);
-    rectCorners(m, b.row, b.col, b.angle, cb);
+    rectCorners(m, a.row, a.col, a.angle, a.scaleR, a.scaleC, ca);
+    rectCorners(m, b.row, b.col, b.angle, b.scaleR, b.scaleC, cb);
 
     double ay0 = ca[0].y, ay1 = ca[0].y, ax0 = ca[0].x, ax1 = ca[0].x;
     double by0 = cb[0].y, by1 = cb[0].y, bx0 = cb[0].x, bx1 = cb[0].x;
@@ -1785,23 +2227,69 @@ double rectOverlapRatio(const ModelRect& m, const Pose& a, const Pose& b, double
     std::vector<PtD> sa(ca, ca + 4), sb(cb, cb + 4), inter;
     clipConvex(sa, sb, inter);
     const double area = polyArea(inter);
-    return minArea > 0 ? area / minArea : 0;
+    const double minArea = std::min(polyArea(sa), polyArea(sb));
+    return minArea > 1e-12 ? area / minArea : 0;
 }
 
 } // namespace
 
-std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
-                                  double angleStart, double angleExtent, double minScore,
-                                  int numMatches, double maxOverlap, const std::string& subPixel,
-                                  int numLevels, double greediness)
+namespace {
+
+struct ViewKey
+{
+    int j;
+    int js;
+    int jc;
+};
+
+struct AxisGrid
+{
+    int n = 1;
+    double start = 1.0;
+    double step = 0.0;
+    int lo = 0;
+    int hi = 0;
+    double value(int i) const { return gridValue(start, step, n, i); }
+    int indexOf(double v) const { return gridIndex(v, start, step, n); }
+};
+
+std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& model,
+                                      double angleStart, double angleExtent, double reqScaleMin,
+                                      double reqScaleMax, double reqAnisoMin, double reqAnisoMax,
+                                      double minScore, int numMatches, double maxOverlap,
+                                      const std::string& subPixel, int numLevels,
+                                      double greediness, bool anisoRequest)
 {
     if (model.levels.empty())
         throw std::invalid_argument("halcon_shape: empty model");
     if (image.empty())
         throw std::invalid_argument("halcon_shape: empty search image");
 
-    cv::Mat gray = toGray(image);
+    const bool useAniso = anisoRequest && model.anisoEnabled;
+    if (model.anisoEnabled && !anisoRequest)
+        throw std::invalid_argument(
+            "halcon_shape: aniso model must be searched with FindAnisoShapeModel");
 
+    // ---------------- 请求范围与模型范围求交（HALCON CIPMatchShape.c:5538 / 6564）
+    if (reqScaleMax < reqScaleMin)
+        std::swap(reqScaleMin, reqScaleMax);
+    const double effScaleLo = std::max(reqScaleMin, model.scaleMin);
+    const double effScaleHi = std::min(reqScaleMax, model.scaleMax);
+    if (effScaleLo > effScaleHi + 1e-12 || effScaleLo <= 0)
+        return {};
+
+    double effAnisoLo = 1.0, effAnisoHi = 1.0;
+    if (useAniso)
+    {
+        if (reqAnisoMax < reqAnisoMin)
+            std::swap(reqAnisoMin, reqAnisoMax);
+        effAnisoLo = std::max(reqAnisoMin, model.anisoMin);
+        effAnisoHi = std::min(reqAnisoMax, model.anisoMax);
+        if (effAnisoLo > effAnisoHi + 1e-12 || effAnisoLo <= 0)
+            return {};
+    }
+
+    cv::Mat gray = toGray(image);
     const double tStart = nowMs();
 
     int useLevels = (numLevels > 0) ? numLevels : (int)model.levels.size();
@@ -1817,12 +2305,56 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
         nAngles = std::max(1, (int)std::lround(angleExtent / step0) + 1);
     const double angleStepEff = (nAngles > 1) ? angleExtent / (nAngles - 1) : 0.0;
 
-    if (sbmDebug())
-        std::fprintf(stderr, "[dbg] useLevels=%d img=%dx%d nAngles=%d stepEff=%.6f levels=%d\n",
-                     useLevels, gray.cols, gray.rows, nAngles, angleStepEff,
-                     (int)model.levels.size());
+    // ---------------- 逐层尺度网格
+    // 与角度一样，按"请求子区间 + 该层步长"重新离散化，而不是在模型网格上
+    // 取最近索引。这样窄范围（尤其是 FindShapeModel 的 [1,1]）在粗层也能
+    // 精确落在请求值上，不会因为粗层网格端点恰好不包含 1.0 而选错尺度。
+    std::vector<AxisGrid> sg(useLevels), cg(useLevels);
+    std::vector<double> lvlMaxRad(useLevels, 0.0);
+    for (int l = 0; l < useLevels; ++l)
+    {
+        const ModelLevel& lv = model.levels[l];
+        for (const ModelPoint& p : lv.points)
+            lvlMaxRad[l] = std::max(lvlMaxRad[l],
+                                    std::sqrt((double)p.row * p.row + (double)p.col * p.col));
 
-    // ---------------- 搜索图金字塔 + 每层梯度（带小 padding，省掉内核边界判断）
+        AxisGrid& S = sg[l];
+        discretizeRange(effScaleLo, effScaleHi, lv.scaleStep, S.n, S.step);
+        S.start = effScaleLo;
+        S.lo = 0;
+        S.hi = S.n - 1;
+
+        AxisGrid& C = cg[l];
+        if (useAniso)
+        {
+            discretizeRange(effAnisoLo, effAnisoHi, lv.anisoStep, C.n, C.step);
+            C.start = effAnisoLo;
+        }
+        else
+        {
+            C.n = 1;
+            C.start = 0.0;
+            C.step = 0.0;
+        }
+        C.lo = 0;
+        C.hi = C.n - 1;
+    }
+
+    double maxAbsScale =
+        std::max(1.0, std::max(std::fabs(effScaleLo), std::fabs(effScaleHi)));
+    if (useAniso)
+        maxAbsScale =
+            std::max(maxAbsScale, std::max(std::fabs(effAnisoLo), std::fabs(effAnisoHi)));
+
+    if (sbmDebug())
+        std::fprintf(stderr,
+                     "[dbg] useLevels=%d img=%dx%d nAngles=%d stepEff=%.6f levels=%d "
+                     "scale=[%.4f,%.4f] aniso=[%.4f,%.4f]%s\n",
+                     useLevels, gray.cols, gray.rows, nAngles, angleStepEff,
+                     (int)model.levels.size(), effScaleLo, effScaleHi, effAnisoLo, effAnisoHi,
+                     useAniso ? " aniso" : "");
+
+    // ---------------- 搜索图金字塔 + 每层梯度（padding 按最大放大尺度扩边）
     std::vector<cv::Mat> pyr = buildPyramid(gray, useLevels);
     const double tPyr = nowMs();
 
@@ -1832,12 +2364,7 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
 
     for (int l = 0; l < useLevels; ++l)
     {
-        double maxRad = 0;
-        for (const ModelPoint& p : model.levels[l].points)
-            maxRad = std::max(maxRad, std::sqrt((double)p.row * p.row + (double)p.col * p.col));
-        // 按该层模型最大半径扩边：候选位置可以覆盖整幅图，模板贴满整图时
-        // 也能匹配（case1 的整图自匹配）。多扩 16 给双线性/8 lane 留余量。
-        const int pad = (int)std::ceil(maxRad) + 16;
+        const int pad = (int)std::ceil(lvlMaxRad[l] * maxAbsScale) + 16;
         padP[l] = pad;
         cv::Mat padded;
         const double tb0 = nowMs();
@@ -1855,37 +2382,60 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
         cLo[l] = 1;
         cHi[l] = colsP[l] - 2;
         if (sbmDebug())
-            std::fprintf(stderr, "[dbg] L%d rad=%.2f pad=%d size=%dx%d pts=%zu\n", l, maxRad,
+            std::fprintf(stderr, "[dbg] L%d rad=%.2f pad=%d size=%dx%d pts=%zu\n", l, lvlMaxRad[l],
                          pad, colsP[l], rowsP[l], model.levels[l].points.size());
     }
     const double tGrad = nowMs();
 
-    // ---------------- 预旋转视图：按需生成
-    // 宽角度范围 + 大模板时（0–360°、550px），全量预生成 = 几百个角度 × 上万点，
-    // 光 makeView 就要 200ms 以上。这里只生成真正会被用到的角度：
-    //   顶层 = 粗角度网格；第 l 层 = 当前候选的 j ± idxStep；第 0 层 = c.j 与 c.j±1。
+    // ---------------- 视角缓存：按需生成 (angle, scaleRow, scaleCol)
+    std::vector<int> nScaleL(useLevels), nColL(useLevels);
     std::vector<std::vector<View>> views(useLevels);
     std::vector<std::vector<char>> viewBuilt(useLevels);
     for (int l = 0; l < useLevels; ++l)
     {
-        views[l].resize(nAngles);
-        viewBuilt[l].assign(nAngles, 0);
+        nScaleL[l] = std::max(1, sg[l].n);
+        nColL[l] = useAniso ? std::max(1, cg[l].n) : 1;
+        const size_t count = (size_t)nAngles * nScaleL[l] * nColL[l];
+        views[l].resize(count);
+        viewBuilt[l].assign(count, 0);
     }
-    auto ensureViews = [&](int l, const std::vector<int>& js) {
-        std::vector<int> need;
-        need.reserve(js.size());
-        for (int j : js)
-            if (j >= 0 && j < nAngles && !viewBuilt[l][j])
-            {
-                viewBuilt[l][j] = 1;
-                need.push_back(j);
-            }
+
+    auto viewIndex = [&](int l, int j, int js, int jc) -> size_t {
+        return ((size_t)j * nScaleL[l] + js) * nColL[l] + jc;
+    };
+    auto scaleAt = [&](int l, int js) { return sg[l].value(js); };
+    auto colAt = [&](int l, int js, int jc) {
+        return useAniso ? cg[l].value(jc) : scaleAt(l, js);
+    };
+
+    auto ensureViews = [&](int l, const std::vector<ViewKey>& keys) {
+        std::vector<size_t> need;
+        need.reserve(keys.size());
+        for (const ViewKey& k : keys)
+        {
+            if (k.j < 0 || k.j >= nAngles || k.js < 0 || k.js >= nScaleL[l] || k.jc < 0 ||
+                k.jc >= nColL[l])
+                continue;
+            const size_t idx = viewIndex(l, k.j, k.js, k.jc);
+            if (viewBuilt[l][idx])
+                continue;
+            viewBuilt[l][idx] = 1;
+            need.push_back(idx);
+        }
         if (need.empty())
             return;
 #pragma omp parallel for schedule(static)
         for (int k = 0; k < (int)need.size(); ++k)
-            views[l][need[k]] =
-                makeView(model.levels[l].points, angleStart + need[k] * angleStepEff);
+        {
+            const size_t idx = need[k];
+            const int jc = (int)(idx % nColL[l]);
+            const size_t t = idx / nColL[l];
+            const int js = (int)(t % nScaleL[l]);
+            const int j = (int)(t / nScaleL[l]);
+            views[l][idx] =
+                makeView(model.levels[l].points, angleStart + j * angleStepEff, scaleAt(l, js),
+                         colAt(l, js, jc));
+        }
     };
 
     const int mode = (model.metric == "ignore_local_polarity")
@@ -1896,7 +2446,7 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
     if (minContrast2 <= 0)
         minContrast2 = 1e-6f;
 
-    // ---------------- 顶层：全区域扫描（AVX2 8 列）+ 分数图局部极大
+    // ---------------- 顶层：角度 × 行尺度 × 列尺度 全区域扫描
     const int top = useLevels - 1;
     const int strideAng = 1 << top;
     const int nCoarse = (nAngles + strideAng - 1) / strideAng;
@@ -1907,88 +2457,103 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
         const int rows = rowsP[top], cols = colsP[top];
         cv::Mat1f scoreMap(rows, cols, -1.f);
 
+        // 一次性生成顶层所有 (angle, scale, aniso) 组合的视图
+        std::vector<ViewKey> keys;
+        keys.reserve((size_t)nCoarse * (sg[top].hi - sg[top].lo + 1) *
+                     (cg[top].hi - cg[top].lo + 1));
+        for (int ai = 0; ai < nCoarse; ++ai)
         {
-            std::vector<int> js;
-            js.reserve(nCoarse);
-            for (int ai = 0; ai < nCoarse; ++ai)
-            {
-                const int j = ai * strideAng;
-                if (j < nAngles)
-                    js.push_back(j);
-            }
-            ensureViews(top, js);
+            const int j = ai * strideAng;
+            if (j >= nAngles)
+                break;
+            for (int js = sg[top].lo; js <= sg[top].hi; ++js)
+                for (int jc = cg[top].lo; jc <= cg[top].hi; ++jc)
+                    keys.push_back(ViewKey{j, js, jc});
         }
+        ensureViews(top, keys);
 
         for (int ai = 0; ai < nCoarse; ++ai)
         {
             const int j = ai * strideAng;
             if (j >= nAngles)
                 break;
-            const View& view = views[top][j];
-            if (view.n == 0)
-                continue;
-
-#pragma omp parallel for schedule(static)
-            for (int r = rLo[top]; r <= rHi[top]; ++r)
+            for (int js = sg[top].lo; js <= sg[top].hi; ++js)
             {
-                float* rowp = scoreMap.ptr<float>(r);
-                const int rowP = r + padP[top];
-                int c0 = cLo[top];
-                for (; c0 + 7 <= cHi[top]; c0 += 8)
+                for (int jc = cg[top].lo; jc <= cg[top].hi; ++jc)
                 {
-                    float s8[8];
-                    scoreRow8(view, gxP[top].ptr<float>(0), gyP[top].ptr<float>(0), strideP[top],
-                              rowP, c0 + padP[top], minContrast2, mode, (float)coarseThresh,
-                              (float)greediness, s8);
-                    for (int q = 0; q < 8; ++q)
-                        rowp[c0 + q] = s8[q];
-                }
-                for (; c0 <= cHi[top]; ++c0)
-                {
-                    const float ss = scoreViewScalar(view, gxP[top].ptr<float>(0),
-                                                     gyP[top].ptr<float>(0), strideP[top], rowP,
-                                                     c0 + padP[top], minContrast2, mode);
-                    rowp[c0] = finalizeScore(ss, view.n, mode);
-                }
-            }
-
-            // 3×3 局部极大
-            std::vector<std::vector<Pose>> tls;
-#ifdef _OPENMP
-            tls.resize(omp_get_max_threads());
-#else
-            tls.resize(1);
-#endif
-#pragma omp parallel for schedule(static)
-            for (int r = rLo[top]; r <= rHi[top]; ++r)
-            {
-#ifdef _OPENMP
-                std::vector<Pose>& out = tls[omp_get_thread_num()];
-#else
-                std::vector<Pose>& out = tls[0];
-#endif
-                const float* pm = scoreMap.ptr<float>(r);
-                const float* pu = scoreMap.ptr<float>(r - 1);
-                const float* pd = scoreMap.ptr<float>(r + 1);
-                for (int c = cLo[top]; c <= cHi[top]; ++c)
-                {
-                    const float s = pm[c];
-                    if (s < (float)coarseThresh)
+                    const View& view = views[top][viewIndex(top, j, js, jc)];
+                    if (view.n == 0)
                         continue;
-                    if (s >= pm[c - 1] && s >= pm[c + 1] && s >= pu[c - 1] && s >= pu[c] &&
-                        s >= pu[c + 1] && s >= pd[c - 1] && s >= pd[c] && s >= pd[c + 1])
-                        out.push_back(Pose{(double)r, (double)c, angleStart + j * angleStepEff,
-                                           (double)s, j});
-                }
-            }
-            for (size_t t = 0; t < tls.size(); ++t)
-                coarse.insert(coarse.end(), tls[t].begin(), tls[t].end());
 
-            if (sbmDebug())
-            {
-                double mn = 0, mx = 0;
-                cv::minMaxLoc(scoreMap, &mn, &mx);
-                std::fprintf(stderr, "[dbg] angle j=%d mapmax=%.4f\n", j, mx);
+#pragma omp parallel for schedule(static)
+                    for (int r = rLo[top]; r <= rHi[top]; ++r)
+                    {
+                        float* rowp = scoreMap.ptr<float>(r);
+                        const int rowP = r + padP[top];
+                        int c0 = cLo[top];
+                        for (; c0 + 7 <= cHi[top]; c0 += 8)
+                        {
+                            float s8[8];
+                            scoreRow8(view, gxP[top].ptr<float>(0), gyP[top].ptr<float>(0),
+                                      strideP[top], rowP, c0 + padP[top], minContrast2, mode,
+                                      (float)coarseThresh, (float)greediness, s8);
+                            for (int q = 0; q < 8; ++q)
+                                rowp[c0 + q] = s8[q];
+                        }
+                        for (; c0 <= cHi[top]; ++c0)
+                        {
+                            const float ss =
+                                scoreViewScalar(view, gxP[top].ptr<float>(0),
+                                                gyP[top].ptr<float>(0), strideP[top], rowP,
+                                                c0 + padP[top], minContrast2, mode);
+                            rowp[c0] = finalizeScore(ss, view.n, mode);
+                        }
+                    }
+
+                    // 3×3 局部极大
+                    std::vector<std::vector<Pose>> tls;
+#ifdef _OPENMP
+                    tls.resize(omp_get_max_threads());
+#else
+                    tls.resize(1);
+#endif
+#pragma omp parallel for schedule(static)
+                    for (int r = rLo[top]; r <= rHi[top]; ++r)
+                    {
+#ifdef _OPENMP
+                        std::vector<Pose>& out = tls[omp_get_thread_num()];
+#else
+                        std::vector<Pose>& out = tls[0];
+#endif
+                        const float* pm = scoreMap.ptr<float>(r);
+                        const float* pu = scoreMap.ptr<float>(r - 1);
+                        const float* pd = scoreMap.ptr<float>(r + 1);
+                        for (int c = cLo[top]; c <= cHi[top]; ++c)
+                        {
+                            const float s = pm[c];
+                            if (s < (float)coarseThresh)
+                                continue;
+                            if (s >= pm[c - 1] && s >= pm[c + 1] && s >= pu[c - 1] &&
+                                s >= pu[c] && s >= pu[c + 1] && s >= pd[c - 1] && s >= pd[c] &&
+                                s >= pd[c + 1])
+                            {
+                                Pose pose;
+                                pose.row = (double)r;
+                                pose.col = (double)c;
+                                pose.angle = angleStart + j * angleStepEff;
+                                pose.score = (double)s;
+                                pose.j = j;
+                                pose.scaleR = scaleAt(top, js);
+                                pose.scaleC = colAt(top, js, jc);
+                                pose.js = js;
+                                pose.jc = jc;
+                                out.push_back(pose);
+                            }
+                        }
+                    }
+                    for (size_t t = 0; t < tls.size(); ++t)
+                        coarse.insert(coarse.end(), tls[t].begin(), tls[t].end());
+                }
             }
         }
     }
@@ -2000,26 +2565,28 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
         std::sort(coarse.begin(), coarse.end());
         std::fprintf(stderr, "[dbg] coarse raw=%zu top:\n", coarse.size());
         for (size_t i = 0; i < std::min<size_t>(coarse.size(), 5); ++i)
-            std::fprintf(stderr, "  s=%.4f r=%.2f c=%.2f j=%d\n", coarse[i].score,
-                         coarse[i].row, coarse[i].col, coarse[i].j);
+            std::fprintf(stderr, "  s=%.4f r=%.2f c=%.2f j=%d sr=%.4f sc=%.4f\n",
+                         coarse[i].score, coarse[i].row, coarse[i].col, coarse[i].j,
+                         coarse[i].scaleR, coarse[i].scaleC);
     }
 
     if (coarse.empty())
         return {};
 
-    // 候选/细化名额的下限按模型大小分档：
-    //   小模型（≤600 点）细化一个候选只要几千次点乘，可以养 800/600 个候选
-    //   把对称件的真角度一路带到 L0；大模型（几千点）每个候选就是几十万次
-    //   运算，名额必须收紧（550px 瓶盖：16 个候选就能稳定找到）。
     const int ptsL0 = (int)model.levels[0].points.size();
+    const int scaleCombosTop =
+        (sg[top].hi - sg[top].lo + 1) * (useAniso ? (cg[top].hi - cg[top].lo + 1) : 1);
 
-    // ---------------- 跨角度候选 NMS（位置 1.5px + 角度 1.5 个粗步长）
-    // 不能只按位置抑制：非对称件在同一个粗位置可能有多个角度假设，
-    // 正确角度的分数不一定最高，必须把邻近角度都留给细化去判。
+    // ---------------- 跨角度/尺度候选 NMS
     std::sort(coarse.begin(), coarse.end());
     {
+        const int candBoost = std::max(1, std::min(4, scaleCombosTop));
         const int floorCand = (ptsL0 <= 600) ? 800 : 128;
-        const int candCap = (numMatches > 0) ? std::max(floorCand, numMatches * 8) : 4000;
+        const int candCap =
+            ((numMatches > 0) ? std::max(floorCand, numMatches * 8) : 4000) * candBoost;
+        const double sTol = (sg[top].n > 1) ? 1.5 * sg[top].step : 0.0;
+        const double cTol = (useAniso && cg[top].n > 1) ? 1.5 * cg[top].step : 0.0;
+
         std::unordered_map<uint64_t, std::vector<int>> grid;
         std::vector<Pose> keep;
         keep.reserve(coarse.size());
@@ -2041,7 +2608,9 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
                         const Pose& q = keep[idx];
                         if (std::fabs(p.row - q.row) <= 1.5 &&
                             std::fabs(p.col - q.col) <= 1.5 &&
-                            std::abs(p.j - q.j) <= (int)(1.5 * strideAng + 0.5))
+                            std::abs(p.j - q.j) <= (int)(1.5 * strideAng + 0.5) &&
+                            std::fabs(p.scaleR - q.scaleR) <= sTol + 1e-9 &&
+                            std::fabs(p.scaleC - q.scaleC) <= cTol + 1e-9)
                         {
                             ok = false;
                             break;
@@ -2051,15 +2620,13 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
             if (ok)
             {
                 keep.push_back(p);
-                grid[((uint64_t)(uint32_t)gr << 32) | (uint32_t)gc].push_back((int)keep.size() - 1);
+                grid[((uint64_t)(uint32_t)gr << 32) | (uint32_t)gc].push_back(
+                    (int)keep.size() - 1);
             }
         }
-        // 超限时按位置轮转截断，保证每个目标都留住自己的最优角度假设。
-        // 每个位置至少给 ~12 个角度名额：对称件（0/90/180/270 多个等价角度）
-        // 在粗层的分数几乎一样，按全局分数截断会把真角度挤掉（实测 case2
-        // 宽角度搜索会退化成 90°）。
         const int posN = countCells(keep, 5.0);
-        const int effCap = std::min(candCap, std::max(64, posN * 12));
+        const int effCap = std::min(
+            candCap, std::max(64, posN * 12) * std::max(1, std::min(3, scaleCombosTop)));
         coarse = pickByPosition(keep, effCap, 4.0);
     }
 
@@ -2067,12 +2634,13 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
     {
         std::fprintf(stderr, "[dbg] coarse after NMS=%zu top:\n", coarse.size());
         for (size_t i = 0; i < std::min<size_t>(coarse.size(), 5); ++i)
-            std::fprintf(stderr, "  s=%.4f r=%.2f c=%.2f j=%d\n", coarse[i].score,
-                         coarse[i].row, coarse[i].col, coarse[i].j);
+            std::fprintf(stderr, "  s=%.4f r=%.2f c=%.2f j=%d sr=%.4f sc=%.4f\n",
+                         coarse[i].score, coarse[i].row, coarse[i].col, coarse[i].j,
+                         coarse[i].scaleR, coarse[i].scaleC);
     }
     const double tNms = nowMs();
 
-    // ---------------- 逐层细化：5×5 位置 + ±1 个该层角度步长
+    // ---------------- 逐层细化：5×5 位置 + 角度 ±1 档 + 行/列尺度 ±1 档
     for (int l = top - 1; l >= 0; --l)
     {
         const int idxStep = 1 << l;
@@ -2080,15 +2648,34 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
         std::vector<Pose> next(coarse.size());
 
         {
-            std::vector<int> needJ;
-            needJ.reserve(coarse.size() * 3);
+            std::vector<ViewKey> need;
+            need.reserve(coarse.size() * 27);
             for (const Pose& c : coarse)
             {
-                needJ.push_back(c.j - idxStep);
-                needJ.push_back(c.j);
-                needJ.push_back(c.j + idxStep);
+                const int js0 = sg[l].indexOf(c.scaleR);
+                const int jc0 = useAniso ? cg[l].indexOf(c.scaleC) : 0;
+                for (int da = -1; da <= 1; ++da)
+                {
+                    const int j = c.j + da * idxStep;
+                    if (j < 0 || j >= nAngles)
+                        continue;
+                    for (int ds = (sg[l].n > 1 ? -1 : 0); ds <= (sg[l].n > 1 ? 1 : 0); ++ds)
+                    {
+                        const int js = js0 + ds;
+                        if (js < sg[l].lo || js > sg[l].hi)
+                            continue;
+                        for (int dc = (useAniso && cg[l].n > 1 ? -1 : 0);
+                             dc <= (useAniso && cg[l].n > 1 ? 1 : 0); ++dc)
+                        {
+                            const int jc = useAniso ? jc0 + dc : 0;
+                            if (useAniso && (jc < cg[l].lo || jc > cg[l].hi))
+                                continue;
+                            need.push_back(ViewKey{j, js, jc});
+                        }
+                    }
+                }
             }
-            ensureViews(l, needJ);
+            ensureViews(l, need);
         }
 
 #pragma omp parallel for schedule(dynamic, 4)
@@ -2099,38 +2686,63 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
             best.score = -1;
             const int rr0 = (int)std::lround(c.row * 2.0);
             const int cc0 = (int)std::lround(c.col * 2.0);
-            // 同一行的 5 个候选列（cc0-2..cc0+2）用一次 8 lane 打分算完：
-            // 75 次标量打分（5×5×3）压成 15 次向量调用。lane 5..7 落在 padding
-            // 里但用不到（target<0 关掉早停，不影响结果）。
+            const int js0 = sg[l].indexOf(c.scaleR);
+            const int jc0 = useAniso ? cg[l].indexOf(c.scaleC) : 0;
             for (int da = -1; da <= 1; ++da)
             {
                 const int j = c.j + da * idxStep;
                 if (j < 0 || j >= nAngles)
                     continue;
-                const View& v = views[l][j];
-                if (v.n == 0)
-                    continue;
-                for (int dr = -2; dr <= 2; ++dr)
+                for (int ds = (sg[l].n > 1 ? -1 : 0); ds <= (sg[l].n > 1 ? 1 : 0); ++ds)
                 {
-                    const int rr = rr0 + dr;
-                    if (rr < rLo[l] || rr > rHi[l])
+                    const int js = js0 + ds;
+                    if (js < sg[l].lo || js > sg[l].hi)
                         continue;
-                    float s8[8];
-                    scoreRow8(v, gxP[l].ptr<float>(0), gyP[l].ptr<float>(0), strideP[l],
-                              rr + padP[l], cc0 - 2 + padP[l], minContrast2, mode, -1.f, 1.f, s8);
-                    for (int dc = -2; dc <= 2; ++dc)
+                    for (int dc = (useAniso && cg[l].n > 1 ? -1 : 0);
+                         dc <= (useAniso && cg[l].n > 1 ? 1 : 0); ++dc)
                     {
-                        const int cc = cc0 + dc;
-                        if (cc < cLo[l] || cc > cHi[l])
+                        const int jc = useAniso ? jc0 + dc : 0;
+                        if (useAniso && (jc < cg[l].lo || jc > cg[l].hi))
                             continue;
-                        const float s = s8[dc + 2];
-                        if (s > best.score)
+                        const View& v = views[l][viewIndex(l, j, js, jc)];
+                        if (v.n == 0)
+                            continue;
+                        for (int dr = -2; dr <= 2; ++dr)
                         {
-                            best.row = rr;
-                            best.col = cc;
-                            best.angle = angleStart + j * angleStepEff;
-                            best.score = s;
-                            best.j = j;
+                            const int rr = rr0 + dr;
+                            if (rr < rLo[l] || rr > rHi[l])
+                                continue;
+                            float s8[8];
+                            // 细化阶段也启用早停，但 greediness 固定为 0：
+                            // g>0 的 HALCON 启发式阈值会剪掉"粗层分数低、细层才
+                            // 反超"的真候选（实测 0.85 缩放的十字在 L1 就丢了）。
+                            // g=0 时阈值退化为保守下界，只剪掉确定到不了 minScore 的。
+                            // 全局极性模式下部分和可能变号，fabs 后的前缀
+                            // 不再是严格下界，保持完整打分。
+                            const float refTarget =
+                                (mode == kGlobal) ? -1.f : (float)minScore;
+                            scoreRow8(v, gxP[l].ptr<float>(0), gyP[l].ptr<float>(0), strideP[l],
+                                      rr + padP[l], cc0 - 2 + padP[l], minContrast2, mode,
+                                      refTarget, 0.f, s8);
+                            for (int dcpos = -2; dcpos <= 2; ++dcpos)
+                            {
+                                const int cc = cc0 + dcpos;
+                                if (cc < cLo[l] || cc > cHi[l])
+                                    continue;
+                                const float s = s8[dcpos + 2];
+                                if (s > best.score)
+                                {
+                                    best.row = rr;
+                                    best.col = cc;
+                                    best.angle = angleStart + j * angleStepEff;
+                                    best.score = s;
+                                    best.j = j;
+                                    best.js = js;
+                                    best.jc = jc;
+                                    best.scaleR = scaleAt(l, js);
+                                    best.scaleC = colAt(l, js, jc);
+                                }
+                            }
                         }
                     }
                 }
@@ -2139,13 +2751,17 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
         }
 
         std::sort(next.begin(), next.end());
-        // 细化名额：小模型保底 600（与候选下限同样的理由，360° 搜索时真角度
-        // 在粗层可能排在几百名之后），大模型保底 16。
         const int floorRefine = (ptsL0 <= 600) ? 600 : 16;
-        const int refineCap = (numMatches > 0) ? std::max(floorRefine, numMatches * 4) : 3000;
+        const int scaleCombosL =
+            (sg[l].hi - sg[l].lo + 1) * (useAniso ? (cg[l].hi - cg[l].lo + 1) : 1);
+        const int refineCap =
+            ((numMatches > 0) ? std::max(floorRefine, numMatches * 4) : 3000) *
+            std::max(1, std::min(4, scaleCombosL));
+        const double angTol = (int)(1.5 * idxStep + 0.5) * angleStepEff + 1e-12;
+        const double sTol = (sg[l].n > 1) ? 1.5 * sg[l].step : 0.0;
+        const double cTol = (useAniso && cg[l].n > 1) ? 1.5 * cg[l].step : 0.0;
         std::vector<Pose> keep;
         keep.reserve(next.size());
-        const double angTol = (int)(1.5 * idxStep + 0.5) * angleStepEff + 1e-12;
         for (const Pose& p : next)
         {
             if (p.score < 0)
@@ -2154,7 +2770,9 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
             for (const Pose& q : keep)
             {
                 if (std::fabs(p.row - q.row) <= 2 && std::fabs(p.col - q.col) <= 2 &&
-                    std::fabs(p.angle - q.angle) <= angTol)
+                    std::fabs(p.angle - q.angle) <= angTol &&
+                    std::fabs(p.scaleR - q.scaleR) <= sTol + 1e-9 &&
+                    std::fabs(p.scaleC - q.scaleC) <= cTol + 1e-9)
                 {
                     ok = false;
                     break;
@@ -2163,11 +2781,9 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
             if (ok)
                 keep.push_back(p);
         }
-        // 与顶层同样按位置轮转，并给每个位置留 ~6 个角度假设。全局截断会把
-        // 粗层分数不高的"真角度"砍掉（它在 L0 才反超对称角度），这里按位置
-        // 保底；同时大模板的细化候选数也被压到"位置数 × 6"。
         const int posN = countCells(keep, 4.0);
-        const int effCap = std::min(refineCap, std::max(16, posN * 6));
+        const int effCap = std::min(
+            refineCap, std::max(16, posN * 6) * std::max(1, std::min(3, scaleCombosL)));
         coarse = pickByPosition(keep, effCap, 4.0);
         if (sbmDebug())
             std::fprintf(stderr, "[dbg] refine L%d -> %zu top s=%.4f r=%.2f c=%.2f j=%d\n", l,
@@ -2190,18 +2806,20 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
     const bool doSubpixel = (subPixel != "none");
 
     {
-        // 第 0 层只生成候选用得到的角度：c.j 与两侧 c.j±1（3×3 子像素用）
-        std::vector<int> needJ;
-        needJ.reserve(coarse.size() * 3);
+        // 第 0 层：每个候选的 (角度, 行尺度, 列尺度) 及其 ±1 邻居
+        std::vector<ViewKey> need;
+        need.reserve(coarse.size() * 27);
         for (const Pose& c : coarse)
         {
-            needJ.push_back(c.j);
-            if (c.j > 0)
-                needJ.push_back(c.j - 1);
-            if (c.j + 1 < nAngles)
-                needJ.push_back(c.j + 1);
+            const bool hasA = (angleStepEff > 0 && c.j > 0 && c.j < nAngles - 1);
+            const bool hasS = (sg[0].n > 1 && c.js > sg[0].lo && c.js < sg[0].hi);
+            const bool hasC = (useAniso && cg[0].n > 1 && c.jc > cg[0].lo && c.jc < cg[0].hi);
+            for (int da = hasA ? -1 : 0; da <= (hasA ? 1 : 0); ++da)
+                for (int ds = hasS ? -1 : 0; ds <= (hasS ? 1 : 0); ++ds)
+                    for (int dc = hasC ? -1 : 0; dc <= (hasC ? 1 : 0); ++dc)
+                        need.push_back(ViewKey{c.j + da, c.js + ds, useAniso ? c.jc + dc : 0});
         }
-        ensureViews(0, needJ);
+        ensureViews(0, need);
     }
 
 #pragma omp parallel for schedule(dynamic, 4)
@@ -2210,83 +2828,136 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
         Pose c = coarse[ci];
         const int rr = (int)std::lround(c.row);
         const int cc = (int)std::lround(c.col);
-        const View& v0 = views[0][c.j];
+        const View& v0 = views[0].at(viewIndex(0, c.j, c.js, useAniso ? c.jc : 0));
         const float sum = scoreViewScalar(v0, gxP[0].ptr<float>(0), gyP[0].ptr<float>(0),
-                                          strideP[0], rr + padP[0], cc + padP[0], minContrast2, mode);
+                                          strideP[0], rr + padP[0], cc + padP[0], minContrast2,
+                                          mode);
         c.score = finalizeScore(sum, v0.n, mode);
         if (c.score < minScore)
             continue;
 
         Pose out = c;
-        if (doSubpixel && n0 >= 6)
-        {
-            const bool hasAngle = (angleStepEff > 0 && c.j > 0 && c.j < nAngles - 1);
-            double s27[27];
-            for (int i = 0; i < 27; ++i)
-                s27[i] = c.score;
+        const bool hasA = (angleStepEff > 0 && c.j > 0 && c.j < nAngles - 1);
+        const bool hasS = (sg[0].n > 1 && c.js > sg[0].lo && c.js < sg[0].hi);
+        const bool hasC = (useAniso && cg[0].n > 1 && c.jc > cg[0].lo && c.jc < cg[0].hi);
 
-            // 3×3 位置 × 3 角度：每行 3 个相邻列用一次 8 lane 打分（9 次调用
-            // 代替 27 次标量），与细化阶段同一内核，分数口径一致。
-            auto scoreRow3 = [&](const View& vv, int r2, float* s8) {
-                scoreRow8(vv, gxP[0].ptr<float>(0), gyP[0].ptr<float>(0), strideP[0],
-                          r2 + padP[0], cc - 1 + padP[0], minContrast2, mode, -1.f, 1.f, s8);
-            };
-            // 中心角度
-            for (int dy = -1; dy <= 1; ++dy)
-            {
-                const int r2 = rr + dy;
-                if (r2 < rLo[0] || r2 > rHi[0])
-                    continue;
-                float s8[8];
-                scoreRow3(v0, r2, s8);
-                for (int dx = -1; dx <= 1; ++dx)
-                {
-                    const int c2 = cc + dx;
-                    if (c2 < cLo[0] || c2 > cHi[0])
-                        continue;
-                    s27[9 + (dy + 1) * 3 + (dx + 1)] = s8[dx + 1];
-                }
-            }
-            // 两侧角度：各自的 3×3 位置
-            if (hasAngle)
-            {
-                for (int dt = -1; dt <= 1; dt += 2)
-                {
-                    const View& vv = views[0][c.j + dt];
-                    for (int dy = -1; dy <= 1; ++dy)
+        if (doSubpixel && n0 >= 6 && (hasA || hasS || hasC))
+        {
+            const int nA = hasA ? 3 : 1;
+            const int nS = hasS ? 3 : 1;
+            const int nC = hasC ? 3 : 1;
+            const int dims = 2 + (hasA ? 1 : 0) + (hasS ? 1 : 0) + (hasC ? 1 : 0);
+            const int total = 9 * nA * nS * nC;
+            std::vector<double> samples((size_t)total, (double)c.score);
+
+            // 3×3 位置 × 3 个角度 × 3 个行尺度 × 3 个列尺度
+            // 样本索引：dim0=dx 最快，其后 dy / angle / scaleRow / scaleCol
+            for (int ia = 0; ia < nA; ++ia)
+                for (int isr = 0; isr < nS; ++isr)
+                    for (int isc = 0; isc < nC; ++isc)
                     {
-                        const int r2 = rr + dy;
-                        if (r2 < rLo[0] || r2 > rHi[0])
+                        const int j = c.j + (hasA ? ia - 1 : 0);
+                        const int js = c.js + (hasS ? isr - 1 : 0);
+                        const int jc = useAniso ? c.jc + (hasC ? isc - 1 : 0) : 0;
+                        const View& vv = views[0].at(viewIndex(0, j, js, jc));
+                        if (vv.n == 0)
                             continue;
-                        float s8[8];
-                        scoreRow3(vv, r2, s8);
-                        for (int dx = -1; dx <= 1; ++dx)
+                        for (int iy = 0; iy < 3; ++iy)
                         {
-                            const int c2 = cc + dx;
-                            if (c2 < cLo[0] || c2 > cHi[0])
+                            const int r2 = rr + iy - 1;
+                            if (r2 < rLo[0] || r2 > rHi[0])
                                 continue;
-                            s27[(dt + 1) * 9 + (dy + 1) * 3 + (dx + 1)] = s8[dx + 1];
+                            float s8[8];
+                            scoreRow8(vv, gxP[0].ptr<float>(0), gyP[0].ptr<float>(0),
+                                      strideP[0], r2 + padP[0], cc - 1 + padP[0],
+                                      minContrast2, mode, -1.f, 1.f, s8);
+                            for (int ix = 0; ix < 3; ++ix)
+                            {
+                                const int c2 = cc + ix - 1;
+                                if (c2 < cLo[0] || c2 > cHi[0])
+                                    continue;
+                                // 压缩维度：只有启用的轴才占一个 3 进制位。
+                                // （dims=3 且只有行尺度时，尺度步长是 9 而不是 27）
+                                int idx = ix + 3 * iy;
+                                int stride = 9;
+                                if (hasA)
+                                {
+                                    idx += stride * ia;
+                                    stride *= 3;
+                                }
+                                if (hasS)
+                                {
+                                    idx += stride * isr;
+                                    stride *= 3;
+                                }
+                                if (hasC)
+                                    idx += stride * isc;
+                                samples[(size_t)idx] = (double)s8[ix];
+                            }
                         }
                     }
+
+            double delta[5] = {0};
+            bool ok = fitQuadraticND(samples.data(), dims, delta);
+            if (!ok)
+            {
+                // 逐轴抛物线兜底（与 HALCON 的 |Δ|>0.501 / 奇异矩阵路径一致）
+                const int center = (total - 1) / 2;
+                int stride = 9;
+                delta[0] = parabPeak(samples[center - 1], samples[center], samples[center + 1]);
+                delta[1] =
+                    parabPeak(samples[center - 3], samples[center], samples[center + 3]);
+                if (hasA)
+                {
+                    delta[2] = parabPeak(samples[center - stride], samples[center],
+                                         samples[center + stride]);
+                    stride *= 3;
+                }
+                if (hasS)
+                {
+                    delta[2 + (hasA ? 1 : 0)] = parabPeak(samples[center - stride],
+                                                         samples[center],
+                                                         samples[center + stride]);
+                    stride *= 3;
+                }
+                if (hasC)
+                {
+                    delta[2 + (hasA ? 1 : 0) + (hasS ? 1 : 0)] =
+                        parabPeak(samples[center - stride], samples[center],
+                                  samples[center + stride]);
                 }
             }
 
-            double dx = 0, dy = 0, dt = 0;
-            fitQuadratic(s27, hasAngle, dx, dy, dt);
+            int di = 0;
+            const double dx = delta[di++];
+            const double dy = delta[di++];
+            const double da = hasA ? delta[di++] : 0.0;
+            const double dsr = hasS ? delta[di++] : 0.0;
+            const double dsc = hasC ? delta[di++] : 0.0;
 
             const double nr = c.row + dy;
             const double nc = c.col + dx;
-            const double na = c.angle + (hasAngle ? dt * angleStepEff : 0.0);
+            const double na = c.angle + da * angleStepEff;
+            double nsr = c.scaleR + dsr * (sg[0].n > 1 ? sg[0].step : 0.0);
+            double nsc = useAniso ? c.scaleC + dsc * (cg[0].n > 1 ? cg[0].step : 0.0) : nsr;
+            nsr = std::max(effScaleLo, std::min(effScaleHi, nsr));
+            if (useAniso)
+                nsc = std::max(effAnisoLo, std::min(effAnisoHi, nsc));
+            else
+                nsc = nsr;
+
             if (nr >= rLo[0] && nr <= rHi[0] && nc >= cLo[0] && nc <= cHi[0])
             {
                 const float sCont = scoreContinuous(model.levels[0].points, gxP[0], gyP[0],
-                                                    strideP[0], nr, nc, na, padP[0], minContrast2,
-                                                    mode);
+                                                    strideP[0], nr, nc, na, nsr, nsc, padP[0],
+                                                    minContrast2, mode);
                 if (sCont >= c.score)
                 {
                     out.row = nr;
                     out.col = nc;
                     out.angle = na;
+                    out.scaleR = nsr;
+                    out.scaleC = nsc;
                     out.score = sCont;
                 }
             }
@@ -2303,20 +2974,15 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
         std::sort(finalPoses.begin(), finalPoses.end());
         std::fprintf(stderr, "[dbg] final=%zu top:\n", finalPoses.size());
         for (size_t i = 0; i < std::min<size_t>(finalPoses.size(), 5); ++i)
-            std::fprintf(stderr, "  s=%.4f r=%.2f c=%.2f a=%.3f\n", finalPoses[i].score,
-                         finalPoses[i].row, finalPoses[i].col, finalPoses[i].angle);
+            std::fprintf(stderr, "  s=%.4f r=%.2f c=%.2f a=%.3f sr=%.4f sc=%.4f\n",
+                         finalPoses[i].score, finalPoses[i].row, finalPoses[i].col,
+                         finalPoses[i].angle, finalPoses[i].scaleR, finalPoses[i].scaleC);
     }
     if (finalPoses.empty())
         return {};
 
-    // ---------------- 亚像素第二级：Top-K 候选的局部点到线 ICP
-    // 分数曲面 LSQ 给出连续位姿；对真实图像，点到线残差更接近 HALCON 的
-    // IPAbstand_pl，能把 case2 这类实拍件的位置误差从 ~0.3px 压到 ~0.03px。
-    // 只在候选附近的小 ROI 提边缘，避免整幅 3648² 图的 NMS/滞后。
-    // 大模板（ROI > 15 万像素）跳过 ICP：550px 模板单候选要提 60 万像素的 ROI
-    // 边缘、跑 15 轮迭代，实测 4ms/候选，而位姿只改善 0.05–0.2px（LSQ 已经足够）。
-    // 小/中模板（圆环 5k、case2 42k）保留 ICP —— case2 的 0.03px 精度靠它。
-    const int halfIcp = (int)std::ceil(model.maxRadius) + 12;
+    // ---------------- 亚像素第二级：Top-K 的局部点到线 ICP（可同时解尺度）
+    const int halfIcp = (int)std::ceil(model.maxRadius * maxAbsScale) + 12;
     const double roiAreaIcp = (2.0 * halfIcp + 1.0) * (2.0 * halfIcp + 1.0);
     if (doSubpixel && subPixel != "interpolation" && roiAreaIcp <= 150000.0)
     {
@@ -2325,18 +2991,14 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
         const double eHigh = model.contrastHighUsed * 0.5;
         const double eMin = std::max(eLow, model.minContrastUsed * 0.5);
         const int half = halfIcp;
+        const int scaleParams =
+            (useAniso && cg[0].n > 1) ? 2 : ((sg[0].n > 1) ? 1 : 0);
 
-        // Top-K 才做 ICP，并且给 ICP 的总像素工作量设预算：
-        // 每个候选要提一遍 (2·maxRadius)² 的 ROI 边缘，550px 模板一个候选就是
-        // 60 万像素（~2ms）。小模板（圆环 ROI 5k 像素）不设限，大模板自动少做。
         const double roiArea = (2.0 * half + 1.0) * (2.0 * half + 1.0);
         const int kCapByN = std::max(8, numMatches * 2);
         const int kCapByArea = std::max(2, (int)(3.0e6 / std::max(1.0, roiArea)));
         const int K = std::min(std::min((int)finalPoses.size(), kCapByN), kCapByArea);
 
-        // 同一 4px 位置通常有 2 个角度假设（对称件更多），它们会落到同一个
-        // ROI、找到同一批边缘点。只对分数最高的那个跑 ICP，其余保留 LSQ 位姿，
-        // 交结果 NMS 处理 —— 实测把 314 次 ICP 降到 ~160 次。
         std::vector<char> firstAtPos(K, 0);
         {
             std::unordered_map<uint64_t, char> seen;
@@ -2370,7 +3032,6 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
             Pose& p = finalPoses[k];
             cv::Rect roi((int)std::lround(p.col) - half, (int)std::lround(p.row) - half,
                          2 * half + 1, 2 * half + 1);
-            // 复用线程本地缓冲：每候选 8KB，避免反复分配
             static thread_local std::vector<ImageEdge> tEdges;
             std::vector<ImageEdge>& edges = tEdges;
             cv::Rect roiUsed;
@@ -2379,16 +3040,17 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
                 continue;
 
             EdgeGrid grid(edges, roiUsed);
-            Pose q = refinePose(model.levels[0].points, grid, p, 3.0);
+            Pose q = refinePose(model.levels[0].points, grid, p, 3.0, scaleParams, effScaleLo,
+                                effScaleHi, useAniso ? effAnisoLo : effScaleLo,
+                                useAniso ? effAnisoHi : effScaleHi);
             if (angleStepEff <= 1e-12)
                 q.angle = angleStart;
             else
                 q.angle = std::max(angleStart, std::min(angleStart + angleExtent, q.angle));
 
-            const float s = scoreContinuous(model.levels[0].points, gxP[0], gyP[0], strideP[0],
-                                            q.row, q.col, q.angle, padP[0], minContrast2, mode);
-            // 允许分数略降 0.3%：弱匹配/对称件的分数面很平，ICP 的位姿比
-            // 分数曲面 LSQ 更可信；0.3% 以内的下降视为数值噪声。
+            const float s =
+                scoreContinuous(model.levels[0].points, gxP[0], gyP[0], strideP[0], q.row, q.col,
+                                q.angle, q.scaleR, q.scaleC, padP[0], minContrast2, mode);
             if (s >= p.score - 0.003f)
             {
                 q.score = s;
@@ -2402,17 +3064,15 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
     std::sort(finalPoses.begin(), finalPoses.end());
     if (const char* dumpPath = std::getenv("SBM_DUMP"))
     {
-        // 诊断用：把结果 NMS 之前的全部最终位姿写出来（row col angleDeg score）
         if (FILE* f = std::fopen(dumpPath, "w"))
         {
             for (const Pose& p : finalPoses)
-                std::fprintf(f, "%.4f %.4f %.4f %.6f\n", p.row, p.col,
-                             p.angle * (180.0 / kPi), p.score);
+                std::fprintf(f, "%.4f %.4f %.4f %.6f %.6f %.6f\n", p.row, p.col,
+                             p.angle * (180.0 / kPi), p.score, p.scaleR, p.scaleC);
             std::fclose(f);
         }
     }
     const ModelRect mrect = modelRect(model);
-    const double rectArea = std::max(1e-9, (mrect.rMax - mrect.rMin) * (mrect.cMax - mrect.cMin));
 
     std::vector<Pose> outPoses;
     for (const Pose& p : finalPoses)
@@ -2424,7 +3084,7 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
         {
             for (const Pose& q : outPoses)
             {
-                if (rectOverlapRatio(mrect, p, q, rectArea) > maxOverlap)
+                if (rectOverlapRatio(mrect, p, q) > maxOverlap)
                 {
                     skip = true;
                     break;
@@ -2444,6 +3104,9 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
         m.col = p.col;
         m.angle = p.angle;
         m.score = p.score;
+        m.scaleRow = p.scaleR;
+        m.scaleCol = p.scaleC;
+        m.scale = p.scaleR;
         res.push_back(m);
     }
     if (sbmDebug())
@@ -2456,6 +3119,41 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
                      tSub - tRef, tEnd - tSub, tEnd - tStart);
     }
     return res;
+}
+
+} // namespace
+
+std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
+                                  double angleStart, double angleExtent, double minScore,
+                                  int numMatches, double maxOverlap, const std::string& subPixel,
+                                  int numLevels, double greediness)
+{
+    return findShapeModelImpl(image, model, angleStart, angleExtent, 1.0, 1.0, 0.0, 0.0,
+                              minScore, numMatches, maxOverlap, subPixel, numLevels, greediness,
+                              /*anisoRequest=*/false);
+}
+
+std::vector<Match> FindScaledShapeModel(const cv::Mat& image, const ShapeModel& model,
+                                        double angleStart, double angleExtent, double scaleMin,
+                                        double scaleMax, double minScore, int numMatches,
+                                        double maxOverlap, const std::string& subPixel,
+                                        int numLevels, double greediness)
+{
+    return findShapeModelImpl(image, model, angleStart, angleExtent, scaleMin, scaleMax, 0.0,
+                              0.0, minScore, numMatches, maxOverlap, subPixel, numLevels,
+                              greediness, /*anisoRequest=*/false);
+}
+
+std::vector<Match> FindAnisoShapeModel(const cv::Mat& image, const ShapeModel& model,
+                                       double angleStart, double angleExtent, double scaleRowMin,
+                                       double scaleRowMax, double scaleColMin, double scaleColMax,
+                                       double minScore, int numMatches, double maxOverlap,
+                                       const std::string& subPixel, int numLevels,
+                                       double greediness)
+{
+    return findShapeModelImpl(image, model, angleStart, angleExtent, scaleRowMin, scaleRowMax,
+                              scaleColMin, scaleColMax, minScore, numMatches, maxOverlap,
+                              subPixel, numLevels, greediness, /*anisoRequest=*/true);
 }
 
 // ---------------------------------------------------------------- 调试 / 序列化
@@ -2472,7 +3170,8 @@ void DumpModelPoints(const ShapeModel& model, int level, const std::string& path
 }
 
 namespace {
-const char kMagic[8] = {'H', 'S', 'M', 'O', 'D', 'E', 'L', '1'};
+const char kMagicV1[8] = {'H', 'S', 'M', 'O', 'D', 'E', 'L', '1'};
+const char kMagicV2[8] = {'H', 'S', 'M', 'O', 'D', 'E', 'L', '2'};
 template <typename T>
 void wr(std::ofstream& f, const T& v) { f.write((const char*)&v, sizeof(T)); }
 template <typename T>
@@ -2484,12 +3183,15 @@ void ShapeModel::save(const std::string& path) const
     std::ofstream f(path.c_str(), std::ios::binary);
     if (!f)
         throw std::runtime_error("halcon_shape: cannot write " + path);
-    f.write(kMagic, 8);
+    f.write(kMagicV2, 8);
     auto wd = [&](double v) { wr(f, v); };
     wd(originRow); wd(originCol);
     wd(angleStart); wd(angleExtent); wd(angleStep);
     wd(contrastLowUsed); wd(contrastHighUsed); wd(minContrastUsed);
     wd(minRadius); wd(maxRadius);
+    wd(scaleMin); wd(scaleMax); wd(scaleStep);
+    wd(anisoMin); wd(anisoMax); wd(anisoStep);
+    wr(f, (int)(anisoEnabled ? 1 : 0));
     wr(f, (int)templateWidth); wr(f, (int)templateHeight);
     wr(f, (int)levels.size());
     int ml = (int)metric.size(); wr(f, ml); f.write(metric.data(), ml);
@@ -2498,6 +3200,9 @@ void ShapeModel::save(const std::string& path) const
     {
         wr(f, (int)lv.level);
         wr(f, (int)lv.points.size());
+        wr(f, lv.numScale); wr(f, lv.scaleStep);
+        wr(f, lv.numAniso); wr(f, lv.anisoStep);
+        wr(f, lv.numAngle); wr(f, lv.angleStep);
         for (const ModelPoint& p : lv.points)
         {
             wr(f, p.row); wr(f, p.col); wr(f, p.dRow); wr(f, p.dCol); wr(f, p.mag);
@@ -2512,7 +3217,8 @@ ShapeModel ShapeModel::load(const std::string& path)
         throw std::runtime_error("halcon_shape: cannot read " + path);
     char magic[8];
     f.read(magic, 8);
-    if (std::memcmp(magic, kMagic, 8) != 0)
+    const bool v2 = std::memcmp(magic, kMagicV2, 8) == 0;
+    if (!v2 && std::memcmp(magic, kMagicV1, 8) != 0)
         throw std::runtime_error("halcon_shape: bad model file " + path);
     ShapeModel m;
     auto rdv = [&](double& v) { rd(f, v); };
@@ -2520,6 +3226,14 @@ ShapeModel ShapeModel::load(const std::string& path)
     rdv(m.angleStart); rdv(m.angleExtent); rdv(m.angleStep);
     rdv(m.contrastLowUsed); rdv(m.contrastHighUsed); rdv(m.minContrastUsed);
     rdv(m.minRadius); rdv(m.maxRadius);
+    if (v2)
+    {
+        rdv(m.scaleMin); rdv(m.scaleMax); rdv(m.scaleStep);
+        rdv(m.anisoMin); rdv(m.anisoMax); rdv(m.anisoStep);
+        int ae = 0;
+        rd(f, ae);
+        m.anisoEnabled = ae != 0;
+    }
     int w = 0, h = 0, nl = 0;
     rd(f, w); rd(f, h); rd(f, nl);
     m.templateWidth = w; m.templateHeight = h;
@@ -2531,6 +3245,18 @@ ShapeModel ShapeModel::load(const std::string& path)
         int lv = 0, n = 0;
         rd(f, lv); rd(f, n);
         m.levels[i].level = lv;
+        if (v2)
+        {
+            rd(f, m.levels[i].numScale); rd(f, m.levels[i].scaleStep);
+            rd(f, m.levels[i].numAniso); rd(f, m.levels[i].anisoStep);
+            rd(f, m.levels[i].numAngle); rd(f, m.levels[i].angleStep);
+        }
+        else
+        {
+            m.levels[i].numScale = 1;
+            m.levels[i].numAniso = 1;
+            m.levels[i].numAngle = 1;
+        }
         m.levels[i].points.resize(n);
         for (int j = 0; j < n; ++j)
         {
