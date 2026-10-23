@@ -1,7 +1,7 @@
 // 命令行匹配工具：拿一对图片跑 match 命名空间下的两套算法，打印耗时与结果。
 //
 //   match_cli <模板图> <搜索图> [选项]
-//     --algo ncc|shape|both   默认 both
+//     --algo ncc|shape|halcon|all   默认 both（ncc+shape；all 再加 halcon 复现版）
 //     --tol <度>              ± 角度容差，默认 30
 //     --score <0~1>           MinScore，默认 0.5
 //     --maxpos <n>            最多输出几个，默认 5
@@ -11,6 +11,7 @@
 // 用来快速验证一对新图能不能匹配、耗时多少，不依赖界面。
 
 #include "shape_model.h"
+#include "halcon_shape/halcon_shape.h"
 #include "ncc/ncc_model.h"
 
 #include <opencv2/imgcodecs.hpp>
@@ -121,13 +122,58 @@ void runShape(const cv::Mat& templ, const cv::Mat& scene)
     }
 }
 
+void runHalconShape(const cv::Mat& templ, const cv::Mat& scene)
+{
+    std::printf("[Shape / HALCON 复现]\n");
+    try
+    {
+        match::halcon::CreateParams cp;
+        cp.numLevels = g_levels;
+        cp.angleStart = match::deg2rad(g_angleStartDeg);
+        cp.angleExtent = 2 * CV_PI;
+        cp.optimization = "auto";
+        cp.metric = "use_polarity";
+        cp.contrastLow = 0.0;
+        cp.contrastHigh = g_contrast;
+        cp.minContrast = g_minContrast;
+
+        std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        const match::halcon::ShapeModel model = match::halcon::CreateShapeModel(templ, cp);
+        const double learn = nowMs(t0);
+
+        std::printf("  %d 层金字塔, 角度步长 %.3f 度, 特征点 ",
+                    (int)model.levels.size(), match::rad2deg(model.angleStep));
+        for (size_t i = 0; i < model.levels.size(); ++i)
+            std::printf("L%zu=%zu ", i, model.levels[i].points.size());
+        std::printf("\n");
+
+        t0 = std::chrono::steady_clock::now();
+        const std::vector<match::halcon::Match> res = match::halcon::FindShapeModel(
+            scene, model, match::deg2rad(-g_tolDeg), match::deg2rad(2 * g_tolDeg), g_minScore,
+            g_maxPos, 0.5, g_subPixel ? "least_squares" : "none", 0, 0.9);
+        std::printf("  建模 %.0fms  查找 %.0fms（%zu 个结果）\n", learn, nowMs(t0), res.size());
+        if (res.empty())
+        {
+            std::printf("   没有结果（MinScore=%.2f ±%.0f 度）\n", g_minScore, g_tolDeg);
+            return;
+        }
+        for (size_t i = 0; i < res.size(); ++i)
+            std::printf("    #%zu  Row=%9.2f  Column=%9.2f  Angle=%8.3f deg  Score=%.4f\n", i + 1,
+                        res[i].row, res[i].col, match::rad2deg(res[i].angle), res[i].score);
+    }
+    catch (const std::exception& e)
+    {
+        std::printf("  失败：%s\n", e.what());
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv)
 {
     if (argc < 3)
     {
-        std::printf("用法：match_cli <模板图> <搜索图> [--algo ncc|shape|both] [--tol 度] "
+        std::printf("用法：match_cli <模板图> <搜索图> [--algo ncc|shape|halcon|both|all] [--tol 度] "
                     "[--score 0~1] [--maxpos n] [--levels n] [--nosubpixel]\n");
         return 1;
     }
@@ -177,9 +223,11 @@ int main(int argc, char** argv)
                 scene.cols, scene.rows, scene.channels(), g_tolDeg, g_minScore, g_maxPos, g_levels,
                 g_subPixel ? "on" : "off", g_angleStartDeg);
 
-    if (algo == "ncc" || algo == "both")
+    if (algo == "ncc" || algo == "both" || algo == "all")
         runNcc(templ, scene);
-    if (algo == "shape" || algo == "both")
+    if (algo == "shape" || algo == "both" || algo == "all")
         runShape(templ, scene);
+    if (algo == "halcon" || algo == "all")
+        runHalconShape(templ, scene);
     return 0;
 }

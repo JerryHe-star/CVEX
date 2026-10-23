@@ -21,14 +21,15 @@ halcon match solution guide for how to select matching methods([halcon documenta
 
 3. cmake make & run. To learn usage, see different tests in test.cpp. Particularly, scale_test are fully commented.
 
-## 两套匹配算法，一个 `match` 命名空间
+## 三套匹配算法，一个 `match` 命名空间
 
-本仓库现在收了两套模板匹配算法，都挂在 `namespace match` 下，互不依赖、各自独立：
+本仓库现在收了三套模板匹配算法，都挂在 `namespace match` 下，互不依赖、各自独立：
 
 | 算法 | 头文件 | 内核 | 原理 |
 |---|---|---|---|
 | **形状匹配**（Linemod） | `shape_model.h` | `line2Dup.*` → `match::shape` | 梯度方向量化 + 线性内存，对光照变化不敏感 |
 | **NCC** | `ncc/ncc_model.h` | `ncc/*` → `match::ncc` | 金字塔归一化互相关 + SSE2，灰度相关，精度高 |
+| **HALCON 形状匹配** | `halcon_shape/halcon_shape.h` | `halcon_shape/*` → `match::halcon` | 边缘方向点集 + 金字塔 + 预旋转视图 + AVX2（Sobel / NMS / 8 lane 打分）+ 分数曲面/ICP 两级亚像素 |
 
 NCC 内核来自 [Fastest_Image_Pattern_Matching](https://github.com/DennisLiu1993/Fastest_Image_Pattern_Matching)
 （Briechle & Hanebeck 的快速 NCC）。搬过来时只保留了算法本体 `ncc/`，
@@ -36,7 +37,11 @@ NCC 内核来自 [Fastest_Image_Pattern_Matching](https://github.com/DennisLiu19
 正是本仓库刻意避开的东西。对外接口按与形状侧相同的风格重写：`cv::Mat` /
 `std::string` / `double` / `int`，角度用弧度，错误用异常。
 
-两套算法的算子名与参数顺序都照 Halcon，但**不用 Halcon SDK**：
+HALCON 形状匹配是按 `halcon.dll` 20.11 的 `create_shape_model` /
+`find_shape_model` 反编译结果复现的（详见 `halcon_shape/README.md`），
+同样不依赖 Halcon SDK。
+
+三套算法的算子名与参数顺序都照 Halcon，但**不用 Halcon SDK**：
 
 ```cpp
 using namespace match;
@@ -73,9 +78,13 @@ ClearNccModel(nccId);
 ### 测试界面（`MatchTool/`，MFC）
 
 `MatchTool/` 是带界面的测试工具（从 Fastest_Image_Pattern_Matching 搬来），
-**同一界面里用下拉框切换 NCC / 形状匹配**：载入模板与原图 → Learn → Execute，
-结果同时画在原图和表格里。切换算法只改执行路径，两套模型各自保留自己的句柄，
-不用重新建模。注意 `Min Reduce Area` / `SIMD` / `Debug` / 反转 只对 NCC 有效。
+**同一界面里用下拉框切换 NCC / 形状匹配 / HALCON 形状匹配**：载入模板与原图 →
+Learn → Execute，结果同时画在原图和表格里。切换算法只改执行路径，三套模型各自
+保留自己的句柄，不用重新建模。右侧 `Shape Model` 一列（层数/步长/对比度/抽稀/
+查找层数）对两种形状匹配都生效；`Min Reduce Area` / `SIMD` / `Debug` / 反转
+只对 NCC 有效。检测 160+ 个小圆时把 `NumMatches` 填 200 即可一次列出全部目标。
+双角度区间模式会查两次再合并，合并结果按 `MaxOverlap` 再做一次跨区间去重
+（旋转对称件在两段角度里会各报一次，不去重就会出现成对的重复框）。
 
 构建需要 MFC：CMake 会自动探测，当前工具集没有 MFC 就跳过这个目标并给出提示。
 本机实测 **VS2022 Community 没装 MFC（只有 ATL），VS18 Professional 有**：

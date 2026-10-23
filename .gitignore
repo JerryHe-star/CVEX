@@ -8,3 +8,7 @@ build-asan/
 *.pdb
 case1_ncc.ncm
 build-mfc/
+reference/
+tools/halcon_ref/halcon_ref.exe
+test/
+tools/

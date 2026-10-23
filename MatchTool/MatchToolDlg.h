@@ -11,14 +11,16 @@ using namespace cv;
 using namespace std;
 #pragma once
 
-// 两套算法都在 match 命名空间下：
+// 三套算法都在 match 命名空间下：
 //   ncc/ncc_model.h    NCC（归一化互相关，来自 Fastest_Image_Pattern_Matching）
 //   shape_model.h      形状匹配（Linemod）
-// 界面用下拉框在两者之间切换，结果统一成 match::NccMatch 后走同一套显示逻辑。
+//   halcon_shape/halcon_shape.h  HALCON 20.11 create/find_shape_model 复现
+// 界面用下拉框在三者之间切换，结果统一成 match::NccMatch 后走同一套显示逻辑。
 #include "../ncc/ncc_types.h"
 #include "../ncc/ncc_geometry.h"
 #include "../ncc/ncc_model.h"
 #include "../shape_model.h"
+#include "../halcon_shape/halcon_shape.h"
 
 // CMatchToolDlg 對話方塊
 class CMatchToolDlg : public CDialogEx
@@ -113,12 +115,19 @@ public:
 	//輸出ROI
 	void OutputRoi (const match::NccMatch& res);
 
-	// 算法切换：0 = NCC，1 = 形状匹配（Linemod）
+	// 算法切换：0 = NCC，1 = 形状匹配（Linemod），2 = HALCON 形状匹配
 	int m_iAlgo = 0;
 	CComboBox m_cbAlgo;
 	CStatic m_stAlgo;        // "Algorithm:" 标签（与下拉框一起动态建立）
 	afx_msg void OnCbnSelchangeComboAlgo ();
 	CString m_strAlgoHint;   // 状态栏里显示当前算法
+	CString AlgoName () const;
+
+	// HALCON 形状匹配模型（值对象，每次 Execute 按界面参数重建）
+	match::halcon::ShapeModel m_halconModel;
+	int m_iHalconLevelsUsed = 0;
+	double m_dHalconLearnMs = -1.0;
+	BOOL TrainHalconModel ();
 
 	// ---- Shape 建模参数（右侧新增一列，控件全部动态建立）----
 	// 这几个参数是**烘进模型里**的，改了必须重建模型才生效，

@@ -91,8 +91,8 @@ const Scalar colorGoldenrod (15, 185, 255);
 
 CMatchToolDlg::CMatchToolDlg(CWnd* pParent /*=nullptr*/)
 	: CDialogEx(IDD_MATCHTOOL_DIALOG, pParent)
-	, m_iMaxPos (70)
-	, m_dMaxOverlap (0)
+	, m_iMaxPos (200)
+	, m_dMaxOverlap (0.5)
 	, m_dScore (0.5)
 	, m_dToleranceAngle (0)
 	, m_iMinReduceArea (256)
@@ -125,9 +125,9 @@ void CMatchToolDlg::DoDataExchange(CDataExchange* pDX)
 {
 	CDialogEx::DoDataExchange (pDX);
 	DDX_Text (pDX, IDC_EDIT_MAX_POS, m_iMaxPos);
-	DDV_MinMaxInt (pDX, m_iMaxPos, 1, 200);
+	DDV_MinMaxInt (pDX, m_iMaxPos, 1, 1000);
 	DDX_Text (pDX, IDC_EDIT_MAX_OVERLAP, m_dMaxOverlap);
-	DDV_MinMaxDouble (pDX, m_dMaxOverlap, 0, 0.8);
+	DDV_MinMaxDouble (pDX, m_dMaxOverlap, 0, 1.0);
 	DDX_Text (pDX, IDC_EDIT_SCORE, m_dScore);
 	DDV_MinMaxDouble (pDX, m_dScore, 0, 1);
 	DDX_Text (pDX, IDC_EDIT_TOLERANCE_ANGLE, m_dToleranceAngle);
@@ -307,6 +307,7 @@ BOOL CMatchToolDlg::OnInitDialog()
 			this, IDC_COMBO_ALGO);
 		m_cbAlgo.AddString (L"NCC");
 		m_cbAlgo.AddString (L"Shape (Linemod)");
+		m_cbAlgo.AddString (L"HALCON Shape");
 		m_cbAlgo.SetCurSel (0);
 		m_cbAlgo.SetFont (&m_font);
 		m_iAlgo = 0;
@@ -528,6 +529,75 @@ static match::NccMatch BuildShapeResult (double dRow, double dCol, double dAngle
 	res.corners[3] = cv::Point2d (res.corners[0].x + iTemplH * sin (dRAngle),
 		res.corners[0].y + iTemplH * cos (dRAngle));
 	return res;
+}
+
+// 跨角度区间合并后的重叠抑制。
+// 单次 FindShapeModel / FindShapeModels 内部已经按 MaxOverlap 抑制过重叠，
+// 但界面在双区间模式下会查两次再拼在一起 —— 同一个目标在两段角度里都命中
+// 时（旋转对称件尤其常见）就会报两条。这里按"旋转矩形交集 / 较小面积 >
+// MaxOverlap"只留分数高的那条。先用外接圆快速排除，再做凸多边形求交。
+static void SuppressOverlap (std::vector<match::NccMatch>& vec, double dMaxOverlap)
+{
+	if ((int)vec.size () < 2 || dMaxOverlap >= 1.0)
+		return;
+
+	struct Item
+	{
+		cv::Point2f center;
+		double radius = 0;
+		double area = 0;
+		std::vector<cv::Point2f> poly;
+	};
+	std::vector<Item> vecItem (vec.size ());
+	for (size_t i = 0; i < vec.size (); ++i)
+	{
+		Item& it = vecItem[i];
+		it.poly.resize (4);
+		for (int k = 0; k < 4; ++k)
+			it.poly[k] = cv::Point2f ((float)vec[i].corners[k].x, (float)vec[i].corners[k].y);
+		it.center = cv::Point2f ((it.poly[0].x + it.poly[1].x + it.poly[2].x + it.poly[3].x) * 0.25f,
+			(it.poly[0].y + it.poly[1].y + it.poly[2].y + it.poly[3].y) * 0.25f);
+		it.radius = cv::norm (it.poly[0] - it.center);
+		it.area = std::max (1e-9, (double)cv::contourArea (it.poly));
+	}
+
+	std::vector<size_t> vecKeep;
+	std::vector<cv::Point2f> vecInter;
+	for (size_t i = 0; i < vec.size (); ++i)
+	{
+		bool bSkip = false;
+		for (size_t j : vecKeep)
+		{
+			if (cv::norm (vecItem[i].center - vecItem[j].center) >
+				vecItem[i].radius + vecItem[j].radius)
+				continue;
+			const double dInter =
+				cv::intersectConvexConvex (vecItem[i].poly, vecItem[j].poly, vecInter, true);
+			const double dMinArea = std::min (vecItem[i].area, vecItem[j].area);
+			if (dInter > dMaxOverlap * dMinArea)
+			{
+				bSkip = true;
+				break;
+			}
+		}
+		if (!bSkip)
+			vecKeep.push_back (i);
+	}
+
+	std::vector<match::NccMatch> vecOut;
+	vecOut.reserve (vecKeep.size ());
+	for (size_t i : vecKeep)
+		vecOut.push_back (vec[i]);
+	vec.swap (vecOut);
+}
+
+CString CMatchToolDlg::AlgoName () const
+{
+	if (m_iAlgo == 1)
+		return L"Shape (Linemod)";
+	if (m_iAlgo == 2)
+		return L"HALCON Shape";
+	return L"NCC";
 }
 
 // ================= Shape 建模参数控件 =================
@@ -793,6 +863,96 @@ BOOL CMatchToolDlg::TrainShapeModel ()
 	return TRUE;
 }
 
+// 按界面参数建立 HALCON 形状模型。与 TrainShapeModel 一样每次 Execute 重建：
+// 层数/步长/对比度/抽稀都是烘进模型的，改了必须重建。
+BOOL CMatchToolDlg::TrainHalconModel ()
+{
+	// 与 Linemod 共用右侧 Shape Model 一列的控件，参数语义一一对应：
+	//   NumLevels -> CreateParams::numLevels（0 = auto）
+	//   Step(deg) -> angleStep（0 = auto，2/R_max）
+	//   Contrast  -> contrastHigh，low = high/2（0 = auto）
+	//   Reduction -> optimization（auto/none/low/medium/high）
+	m_iShapeLevels = ReadIntEdit (IDC_EDIT_SHAPE_LEVELS, 0);
+	if (m_iShapeLevels < 0 || m_iShapeLevels > 5)
+		m_iShapeLevels = 0;
+	m_dShapeStepDeg = ReadDoubleEdit (IDC_EDIT_SHAPE_STEP, 1.0);
+	if (!(m_dShapeStepDeg >= 0.0 && m_dShapeStepDeg <= 180.0))
+		m_dShapeStepDeg = 1.0;
+	m_dShapeContrast = ReadDoubleEdit (IDC_EDIT_SHAPE_CONTRAST, 0.0);
+	if (!(m_dShapeContrast >= 0.0))
+		m_dShapeContrast = 0.0;
+	m_iShapeSearchLevels = ReadIntEdit (IDC_EDIT_SHAPE_SEARCHLEVEL, 0);
+	if (m_iShapeSearchLevels < 0 || m_iShapeSearchLevels > 5)
+		m_iShapeSearchLevels = 0;
+	m_iShapeReduction = m_cbShapeReduction.GetCurSel ();
+	if (m_iShapeReduction < 0 || m_iShapeReduction > 4)
+		m_iShapeReduction = 0;
+
+	static const char* kReduce[] = {
+		"auto", "none", "point_reduction_low", "point_reduction_medium", "point_reduction_high"
+	};
+
+	match::halcon::CreateParams cp;
+	cp.numLevels = m_iShapeLevels;
+	cp.angleStart = -match::ncc::kPi;
+	cp.angleExtent = 2.0 * match::ncc::kPi;
+	cp.angleStep = match::deg2rad (m_dShapeStepDeg);
+	cp.optimization = kReduce[m_iShapeReduction];
+	cp.metric = "use_polarity";
+	cp.contrastLow = 0.0;
+	cp.contrastHigh = 0.0;
+	cp.minContrast = 0.0;
+	if (m_dShapeContrast > 0.0)
+	{
+		cp.contrastHigh = m_dShapeContrast;
+		cp.contrastLow = 0.5 * m_dShapeContrast;
+	}
+
+	m_strAlgoHint = L"";
+	const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now ();
+	try
+	{
+		m_halconModel = match::halcon::CreateShapeModel (m_matDst, cp);
+	}
+	catch (const std::exception&)
+	{
+		// 用户没指定 Contrast 时降到 20 再试一次；指定了就尊重用户的值直接报错
+		if (m_dShapeContrast > 0.0)
+		{
+			CString strMsg;
+			strMsg.Format (L"建模失败（Contrast=%g，%d 层）。\r\n"
+				L"可以试试降低 Contrast、减少金字塔层数，或换更大的模板。",
+				m_dShapeContrast, m_iShapeLevels);
+			AfxMessageBox (strMsg);
+			return FALSE;
+		}
+		try
+		{
+			cp.contrastHigh = 20.0;
+			cp.contrastLow = 10.0;
+			m_halconModel = match::halcon::CreateShapeModel (m_matDst, cp);
+			m_strAlgoHint = L"（已自动降低对比度阈值）";
+		}
+		catch (const std::exception& e)
+		{
+			CString strMsg;
+			strMsg.Format (L"建模失败：%S\r\n\r\n模板 %dx%d，金字塔 %d 层。\r\n"
+				L"层数太高时最粗一层会小到选不出特征点，把它改成 0（自动）试试。",
+				e.what (), m_matDst.cols, m_matDst.rows, m_iShapeLevels);
+			AfxMessageBox (strMsg);
+			return FALSE;
+		}
+	}
+	m_dHalconLearnMs = std::chrono::duration<double, std::milli> (
+		std::chrono::steady_clock::now () - t0).count ();
+	m_iHalconLevelsUsed = (int)m_halconModel.levels.size ();
+
+	CString str;
+	str.Format (L"%d", m_iShapeLevels);
+	GetDlgItem (IDC_EDIT_SHAPE_LEVELS)->SetWindowText (str);
+	return TRUE;
+}
+
 void CMatchToolDlg::LearnPattern ()
 {
 	UpdateData (1);
@@ -811,6 +971,13 @@ void CMatchToolDlg::LearnPattern ()
 			// 建模参数（层数/角度步长/对比度/抽稀）在右侧的 Shape Model 一列里，
 			// 读值、建模型、报错都在 TrainShapeModel 里（它自己也吞异常）。
 			TrainShapeModel ();
+		}
+		else if (m_iAlgo == 2)
+		{
+			// ---- HALCON 形状匹配 ----
+			// 与 Linemod 共用右侧参数；HALCON 的核心是 halcon_shape.cpp，
+			// 每次 Execute 重建，改了参数立刻生效。
+			TrainHalconModel ();
 		}
 		else
 		{
@@ -834,8 +1001,7 @@ void CMatchToolDlg::LearnPattern ()
 
 	// 建模结果反映到状态栏（含"降对比度重试"的提示，不做静默兜底）
 	CString strPane;
-	strPane.Format (L"Algorithm: %s %s", m_iAlgo == 1 ? L"Shape (Linemod)" : L"NCC",
-		(LPCTSTR)m_strAlgoHint);
+	strPane.Format (L"Algorithm: %s %s", (LPCTSTR)AlgoName (), (LPCTSTR)m_strAlgoHint);
 	m_statusBar.SetPaneText (0, strPane);
 }
 
@@ -1080,7 +1246,7 @@ BOOL CMatchToolDlg::Match ()
 	// Shape 模式不查这一条：它的模型在每次 Execute 时都会重建（见下面的
 	// TrainShapeModel），就算之前建失败过也该在这里重试一次并报出真正的原因，
 	// 而不是笼统地说"还没有建立模型"。
-	if (m_iAlgo != 1 && m_nccModel == match::kInvalidNccModelID)
+	if (m_iAlgo == 0 && m_nccModel == match::kInvalidNccModelID)
 	{
 		AfxMessageBox (L"当前算法还没有建立模型：请点 Execute 前先执行一次 Learn，"
 			L"或重新载入一次模板图");
@@ -1124,6 +1290,8 @@ BOOL CMatchToolDlg::Match ()
 	// 每次 Execute 都重建，所以改了层数/步长/对比度立刻生效。
 	if (m_iAlgo == 1 && !TrainShapeModel ())
 		return FALSE;
+	if (m_iAlgo == 2 && !TrainHalconModel ())
+		return FALSE;
 	const auto tStart = std::chrono::steady_clock::now ();
 	try
 	{
@@ -1145,10 +1313,36 @@ BOOL CMatchToolDlg::Match ()
 						vecRow[i], vecCol[i], match::rad2deg (vecAngle[i]), vecScore[i],
 						iTemplW, iTemplH));
 			}
-			// 两段区间按分数合并后截断（各段内部的重叠抑制由单次调用负责，
-			// 这里不再做跨区间的抑制）
+			// 两段区间按分数合并后截断。各段内部的重叠抑制由单次调用负责，
+			// 跨区间的重复（同一目标在两段角度都命中）在这里补一次。
 			std::stable_sort (m_vecSingleTargetData.begin (), m_vecSingleTargetData.end (),
 				[] (const match::NccMatch& a, const match::NccMatch& b) { return a.score > b.score; });
+			if (vecRanges.size () > 1)
+				SuppressOverlap (m_vecSingleTargetData, m_dMaxOverlap);
+			if (m_iMaxPos > 0 && (int)m_vecSingleTargetData.size () > m_iMaxPos)
+				m_vecSingleTargetData.resize (m_iMaxPos);
+		}
+		else if (m_iAlgo == 2)
+		{
+			// ---------------- 形状匹配（HALCON 20.11 复现） ----------------
+			// 与 Linemod 分支一样，双区间就查两次再按分数合并。
+			for (size_t r = 0; r < vecRanges.size (); r++)
+			{
+				std::vector<match::halcon::Match> vecRes = match::halcon::FindShapeModel (
+					m_matSrc, m_halconModel,
+					vecRanges[r].first, vecRanges[r].second,
+					m_dScore, m_iMaxPos, m_dMaxOverlap,
+					bSubPixel ? "least_squares" : "none",
+					m_iShapeSearchLevels, /*Greediness*/0.9);
+				for (size_t i = 0; i < vecRes.size (); ++i)
+					m_vecSingleTargetData.push_back (BuildShapeResult (
+						vecRes[i].row, vecRes[i].col, match::rad2deg (vecRes[i].angle),
+						vecRes[i].score, iTemplW, iTemplH));
+			}
+			std::stable_sort (m_vecSingleTargetData.begin (), m_vecSingleTargetData.end (),
+				[] (const match::NccMatch& a, const match::NccMatch& b) { return a.score > b.score; });
+			if (vecRanges.size () > 1)
+				SuppressOverlap (m_vecSingleTargetData, m_dMaxOverlap);
 			if (m_iMaxPos > 0 && (int)m_vecSingleTargetData.size () > m_iMaxPos)
 				m_vecSingleTargetData.resize (m_iMaxPos);
 		}
@@ -1192,6 +1386,11 @@ BOOL CMatchToolDlg::Match ()
 	{
 		m_strExecureTime.Format (L"%s : %d ms  |  Lv %d, learn %d ms",
 			m_strLanExecutionTime, (int)dElapsedMs, m_iShapeLevelsUsed, (int)m_dShapeLearnMs);
+	}
+	else if (m_iAlgo == 2)
+	{
+		m_strExecureTime.Format (L"%s : %d ms  |  Lv %d, learn %d ms",
+			m_strLanExecutionTime, (int)dElapsedMs, m_iHalconLevelsUsed, (int)m_dHalconLearnMs);
 	}
 	else
 	{
@@ -1843,7 +2042,7 @@ void CMatchToolDlg::OnBnClickedButtonChangeToleranceMode ()
 // 免得看到一个能输入的框、却不知道改了到底生不生效。
 void CMatchToolDlg::UpdateAlgoEnabledState ()
 {
-	const BOOL bShape = (m_iAlgo == 1);
+	const BOOL bShape = (m_iAlgo == 1 || m_iAlgo == 2);
 
 	const UINT aShapeOnly[] = {
 		IDC_EDIT_SHAPE_LEVELS, IDC_EDIT_SHAPE_STEP, IDC_EDIT_SHAPE_CONTRAST,
@@ -1870,7 +2069,7 @@ void CMatchToolDlg::OnCbnSelchangeComboAlgo ()
 	m_iAlgo = m_cbAlgo.GetCurSel ();
 	if (m_iAlgo < 0)
 		m_iAlgo = 0;
-	m_statusBar.SetPaneText (0, m_iAlgo == 1 ? L"Algorithm: Shape (Linemod)" : L"Algorithm: NCC");
+	m_statusBar.SetPaneText (0, CString (L"Algorithm: ") + AlgoName ());
 	m_bShowResult = FALSE;
 	UpdateAlgoEnabledState ();
 
@@ -1879,8 +2078,13 @@ void CMatchToolDlg::OnCbnSelchangeComboAlgo ()
 	// 界面上既没有结果也没有耗时，看起来像坏了。
 	if (!m_matDst.empty ())
 	{
-		const bool bNeedLearn = (m_iAlgo == 1) ? (m_shapeModel == match::kInvalidModelID)
-											   : (m_nccModel == match::kInvalidNccModelID);
+		bool bNeedLearn = false;
+		if (m_iAlgo == 0)
+			bNeedLearn = (m_nccModel == match::kInvalidNccModelID);
+		else if (m_iAlgo == 1)
+			bNeedLearn = (m_shapeModel == match::kInvalidModelID);
+		else
+			bNeedLearn = m_halconModel.levels.empty ();
 		if (bNeedLearn)
 			LearnPattern ();
 	}

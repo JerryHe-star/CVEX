@@ -37,6 +37,7 @@ set(SBM_SOURCES
     shape_model.cpp
     shape_model_io.cpp
     shape_model_icp.cpp
+    halcon_shape/halcon_shape.cpp
     ncc/ncc_geometry.cpp
     ncc/ncc_template.cpp
     ncc/ncc_matcher.cpp
@@ -72,7 +73,7 @@ if(MSVC)
     # MSVC 的 /openmp 只到 OpenMP 2.0，不支持 declare reduction；
     # cuda_icp/icp.cpp 用了该语法，因此只给 line2Dup.cpp 单独开 /openmp
     # （icp.cpp 的 OpenMP 段被 #if defined(_OPENMP) 关掉，退化为串行）
-    set_source_files_properties(line2Dup.cpp PROPERTIES COMPILE_OPTIONS "/openmp")
+    set_source_files_properties(line2Dup.cpp halcon_shape/halcon_shape.cpp PROPERTIES COMPILE_OPTIONS "/openmp")
 else()
     if(${CMAKE_SYSTEM_PROCESSOR} MATCHES "arm")
         target_compile_options(shape_based_matching PRIVATE -mfpu=neon)
@@ -108,6 +109,10 @@ target_compile_definitions(ncc_model_demo PRIVATE
 # 命令行匹配工具：拿一对图片跑两套算法，打印耗时与结果
 add_executable(match_cli match_cli.cpp)
 target_link_libraries(match_cli PRIVATE shape_based_matching)
+
+# HALCON 复现算法的自检 + 与 halcon_ref 的对照工具
+add_executable(halcon_shape_test halcon_shape/halcon_shape_test.cpp)
+target_link_libraries(halcon_shape_test PRIVATE shape_based_matching)
 
 
 # ------------------------------------------------------------------ 测试界面

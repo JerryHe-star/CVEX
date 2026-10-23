@@ -283,6 +283,74 @@ void hysteresisGradient(Mat &magnitude, Mat &quantized_angle,
     }
 }
 
+/// 彩色图的 Sobel + 逐通道取最大，融合成一趟。
+///
+/// 上游把这两步分成两趟：先 cv::Sobel 出两张 CV_16S 三通道的 sobel_3dx/3dy
+/// （3648x3648 上是 80MB x 2），再单独一趟把它们读回来、逐通道算 dx^2+dy^2
+/// 取幅值最大的通道，写出 sobel_dx/sobel_dy/magnitude（CV_32F，各 53MB）。
+/// 这两个中间图只被读一次就再也不用了 —— 纯粹是白写的 320MB 往返。
+///
+/// 融合后不再产生 sobel_3dx/3dy。实测（3648x3648 + 1824 + 912 三层，取中位）：
+///   原版两趟 154.1ms  ->  融合版 37.0ms
+/// 三层分别是 113.1->29.0 / 32.5->6.3 / 8.6->1.7。
+/// 光融合不并行反而更慢（151.6ms）—— 因为原来是 OpenCV 的 SIMD+多线程 Sobel
+/// 对着一趟单线程的手写循环，融合把两者拉平之后才轮到并行发力。
+///
+/// 逐位等价：3x3 Sobel 在 8U 输入上是纯整数运算（每个通道的极值 4*255=1020，
+/// 平方和不超过 2*1020^2，int 不会溢出），手算结果与 cv::Sobel 完全相同；
+/// 边界照搬 BORDER_REPLICATE。已有独立基准逐位比对 dx/dy/mag 全部 maxdiff=0。
+///
+/// 每行只读 smoothed 的三行、只写自己那三行输出，行之间没有依赖，所以可按行并行。
+static void sobelMax3ch(const Mat &smoothed, Mat &sobel_dx, Mat &sobel_dy, Mat &magnitude)
+{
+    const int rows = smoothed.rows, cols = smoothed.cols;
+    sobel_dx.create(smoothed.size(), CV_32F);
+    sobel_dy.create(smoothed.size(), CV_32F);
+    magnitude.create(smoothed.size(), CV_32F);
+
+#pragma omp parallel for schedule(static)
+    for (int r = 0; r < rows; ++r)
+    {
+        // 行方向的 BORDER_REPLICATE：首行复制自己当上一行，末行同理
+        const int r0 = (r > 0) ? r - 1 : 0;
+        const int r2 = (r < rows - 1) ? r + 1 : rows - 1;
+        const uchar *p0 = smoothed.ptr<uchar>(r0);
+        const uchar *p1 = smoothed.ptr<uchar>(r);
+        const uchar *p2 = smoothed.ptr<uchar>(r2);
+        float *ox = sobel_dx.ptr<float>(r);
+        float *oy = sobel_dy.ptr<float>(r);
+        float *om = magnitude.ptr<float>(r);
+
+        // 一列：cm/cc/cp 是左、中、右三列的字节偏移（通道内偏移再加 ch）
+        auto doColumn = [&](int c, int cm, int cp)
+        {
+            const int cc = c * 3;
+            int bx = 0, by = 0, bm = -1;
+            for (int ch = 0; ch < 3; ++ch)
+            {
+                // Sobel dx 核 [-1 0 1; -2 0 2; -1 0 1]，dy 核 [-1 -2 -1; 0 0 0; 1 2 1]
+                const int dx = (p0[cp + ch] + 2 * p1[cp + ch] + p2[cp + ch])
+                             - (p0[cm + ch] + 2 * p1[cm + ch] + p2[cm + ch]);
+                const int dy = (p2[cm + ch] + 2 * p2[cc + ch] + p2[cp + ch])
+                             - (p0[cm + ch] + 2 * p0[cc + ch] + p0[cp + ch]);
+                const int mag = dx * dx + dy * dy;
+                // 严格用 > ：与上游 "mag1 >= mag2 && mag1 >= mag3" 的取值一致
+                if (mag > bm) { bm = mag; bx = dx; by = dy; }
+            }
+            ox[c] = (float)bx;
+            oy[c] = (float)by;
+            om[c] = (float)bm;
+        };
+
+        // 列方向的 BORDER_REPLICATE 只影响首末两列，中间整段不带夹取
+        doColumn(0, 0, 3);
+        for (int c = 1; c < cols - 1; ++c)
+            doColumn(c, (c - 1) * 3, (c + 1) * 3);
+        if (cols > 1)
+            doColumn(cols - 1, (cols - 2) * 3, (cols - 1) * 3);
+    }
+}
+
 static void quantizedOrientations(const Mat &src, Mat &magnitude,
                                   Mat &angle, Mat& angle_ori, float threshold)
 {
@@ -303,69 +371,12 @@ static void quantizedOrientations(const Mat &src, Mat &magnitude,
 
     }else{
 
-        magnitude.create(src.size(), CV_32F);
+        Mat sobel_dx, sobel_dy;     // 单通道的最大水平/垂直导数
+        Mat sobel_ag;               // 最终梯度方向（未量化）
 
-        // Allocate temporary buffers
-        Size size = src.size();
-        Mat sobel_3dx;              // per-channel horizontal derivative
-        Mat sobel_3dy;              // per-channel vertical derivative
-        Mat sobel_dx(size, CV_32F); // maximum horizontal derivative
-        Mat sobel_dy(size, CV_32F); // maximum vertical derivative
-        Mat sobel_ag;               // final gradient orientation (unquantized)
-
-        Sobel(smoothed, sobel_3dx, CV_16S, 1, 0, 3, 1.0, 0.0, BORDER_REPLICATE);
-        Sobel(smoothed, sobel_3dy, CV_16S, 0, 1, 3, 1.0, 0.0, BORDER_REPLICATE);
-
-        short *ptrx = (short *)sobel_3dx.data;
-        short *ptry = (short *)sobel_3dy.data;
-        float *ptr0x = (float *)sobel_dx.data;
-        float *ptr0y = (float *)sobel_dy.data;
-        float *ptrmg = (float *)magnitude.data;
-
-        const int length1 = static_cast<const int>(sobel_3dx.step1());
-        const int length2 = static_cast<const int>(sobel_3dy.step1());
-        const int length3 = static_cast<const int>(sobel_dx.step1());
-        const int length4 = static_cast<const int>(sobel_dy.step1());
-        const int length5 = static_cast<const int>(magnitude.step1());
-        const int length0 = sobel_3dy.cols * 3;
-
-        for (int r = 0; r < sobel_3dy.rows; ++r)
-        {
-            int ind = 0;
-
-            for (int i = 0; i < length0; i += 3)
-            {
-                // Use the gradient orientation of the channel whose magnitude is largest
-                int mag1 = ptrx[i + 0] * ptrx[i + 0] + ptry[i + 0] * ptry[i + 0];
-                int mag2 = ptrx[i + 1] * ptrx[i + 1] + ptry[i + 1] * ptry[i + 1];
-                int mag3 = ptrx[i + 2] * ptrx[i + 2] + ptry[i + 2] * ptry[i + 2];
-
-                if (mag1 >= mag2 && mag1 >= mag3)
-                {
-                    ptr0x[ind] = ptrx[i];
-                    ptr0y[ind] = ptry[i];
-                    ptrmg[ind] = (float)mag1;
-                }
-                else if (mag2 >= mag1 && mag2 >= mag3)
-                {
-                    ptr0x[ind] = ptrx[i + 1];
-                    ptr0y[ind] = ptry[i + 1];
-                    ptrmg[ind] = (float)mag2;
-                }
-                else
-                {
-                    ptr0x[ind] = ptrx[i + 2];
-                    ptr0y[ind] = ptry[i + 2];
-                    ptrmg[ind] = (float)mag3;
-                }
-                ++ind;
-            }
-            ptrx += length1;
-            ptry += length2;
-            ptr0x += length3;
-            ptr0y += length4;
-            ptrmg += length5;
-        }
+        // Sobel dx/dy 与「逐通道取最大」融合成一趟，不再产生 sobel_3dx/sobel_3dy
+        // 那两张三通道中间图（见 sobelMax3ch 的注释与实测数据）
+        sobelMax3ch(smoothed, sobel_dx, sobel_dy, magnitude);
 
         // Calculate the final gradient orientations
         phase(sobel_dx, sobel_dy, sobel_ag, true);
@@ -817,32 +828,44 @@ static void computeResponseMaps(const Mat &src, std::vector<Mat> &response_maps)
     }
 }
 
+// 把响应图按 T x T 重排成 T^2 条线性内存（每行一条）。
+//
+// 输出布局：linearized[gy*T + gx][ (r/T)*mem_width + c/T ] = response_map[r][c]
+// 其中 gy = r%T，gx = c%T。
+//
+// 循环顺序是「一次读一整行输入，分发给 T 个输出行」。
+// 上游原来的写法是外层枚举 (gy,gx)、内层扫全图取 stride-T 的字节：
+// 那样写确实是连续写，但内层读 T=4 时一条 64B cache line 只提供 16 个字节位置、
+// 其中 4 个是我们要的 —— 读放大 4 倍，而且 T^2 遍各扫一遍全图。
+// 实测（3648x3648，3 层）：「只写不读」56ms vs「只读不写」61ms，读写各占一半
+// 且不叠加，瓶颈就在这个跨步读上。
+// 翻过来之后输入行是顺序读（cache line 全用上），代价是输出变成 T 路各写
+// mem_width 字节的突发 —— 实测中位 90.9ms -> 72.8ms，且方差更小。
 static void linearize(const Mat &response_map, Mat &linearized, int T)
 {
     CV_Assert(response_map.rows % T == 0);
     CV_Assert(response_map.cols % T == 0);
 
-    // linearized has T^2 rows, where each row is a linear memory
-    int mem_width = response_map.cols / T;
-    int mem_height = response_map.rows / T;
+    const int rows = response_map.rows;
+    const int cols = response_map.cols;
+    const int mem_width = cols / T;
+    const int mem_height = rows / T;
     linearized.create(T * T, mem_width * mem_height, CV_8U);
 
-    // Outer two for loops iterate over top-left T^2 starting pixels
-    int index = 0;
-    for (int r_start = 0; r_start < T; ++r_start)
+    for (int r = 0; r < rows; ++r)
     {
-        for (int c_start = 0; c_start < T; ++c_start)
-        {
-            uchar *memory = linearized.ptr(index);
-            ++index;
+        const int gy = r % T;
+        const int k = r / T;
+        const uchar *src = response_map.ptr<uchar>(r);
+        uchar *base = linearized.ptr(gy * T);
+        const size_t stride = (size_t)linearized.step1();   // = mem_width * mem_height
 
-            // Inner two loops copy every T-th pixel into the linear memory
-            for (int r = r_start; r < response_map.rows; r += T)
-            {
-                const uchar *response_data = response_map.ptr(r);
-                for (int c = c_start; c < response_map.cols; c += T)
-                    *memory++ = response_data[c];
-            }
+        for (int gx = 0; gx < T; ++gx)
+        {
+            uchar *dst = base + stride * gx + (size_t)k * mem_width;
+            const uchar *sp = src + gx;
+            for (int j = 0; j < mem_width; ++j)
+                dst[j] = sp[(size_t)j * T];
         }
     }
 }
