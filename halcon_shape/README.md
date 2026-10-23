@@ -5,9 +5,11 @@ Hex-Rays 反编译）复现了 `create_shape_model` / `find_shape_model` 的边�
 与仓库里原有的 `line2Dup.cpp`（Linemod）是**两套独立算法**。
 
 ```
-halcon_shape.h        公开接口
-halcon_shape.cpp      实现（~2000 行，AVX2 + OpenMP）
-halcon_shape_test.cpp 自检 + 与真实 HALCON 的对照工具
+halcon_shape.h                    公开接口
+halcon_shape.cpp                  实现（~2100 行，AVX2 + OpenMP）
+halcon_shape_test.cpp             自检 + 与真实 HALCON 的对照工具
+HALCON_GAP_AND_SPEEDUP.md         与反编译的逐项对比、速度差距归因、提速清单、
+                                  scaled/aniso 的反编译结论（后续实现用）
 ```
 
 ## 1. 从反编译代码里能确定的（本实现照抄）
@@ -74,21 +76,36 @@ Score = (1/n) · Σ cos(φ_model_i − φ_image_i)
 2. **auto Contrast**：HALCON 的自动阈值算法不可见。本实现取
    `high = 0.35 × P90(非零梯度幅值)`、`low = high/2`。这个系数是拿 case2 的
    「部分匹配得分」对着 HALCON 标出来的（见第 5 节）。
+   **补充规则**（`test_angle` 数据集上暴露）：纹理模板（瓶盖、印刷面）会用弱纹理
+   填满模型，这些点的方向在实拍图暗部会翻转，把正确位姿的分数从 0.8 拖到 0.3。
+   若某层 >50% 的点幅值不足该层 P99 的一半、且原始点数 ≥8000，则只保留
+   `>=0.85·P99` 的强边点。圆环、case2、case0 的眼睛等模板不触发，行为不变。
 3. **分数尺度**：模型方向来自亚像素位置插值的 Sobel，已比早期版本更接近
    HALCON；但在**弧线边缘**上满分仍略高（1.0000 vs HALCON 约 0.985），
    弱匹配的分数也高约 0.03。同一 `MinScore` 下判定会略宽松。
-4. **Greediness**：用严格上界 `(sum + 剩余)/n` 做提前终止，再按 `1-g`
-   放宽；与 HALCON 的 8 点早停语义一致，但不使用会误杀"先平后陡"匹配的
-   `k·s` 运行平均判据。
+4. **Greediness**：从 2026-10 起照 HALCON 的阈值表实现（`Greediness.analysis.md`
+   已确证）：`g'=min(g,0.99999988)`、`e=(1-g'·s)/(1-g')`、
+   `thr(k)=min(k·s, k·e+(s-1)·n)`，每 8 点查一次。旧公式
+   `s·n-(n-k)(2-g)` 几乎不剪枝，细层慢 2–4 倍；`SBM_GREEDY_LINEAR=1` 可切回。
 5. **亚像素**：第一级 3×3×3 分数曲面 LSQ，第二级对 Top-K 候选做局部
    点到线 ICP；后者是实拍件位置/角度精度（case2 主匹配 0.009px）的关键。
+   大模板（ROI > 15 万像素）跳过 ICP：单候选要提 60 万像素的 ROI 边缘、实测
+   4ms，而位姿只改善 0.05–0.2px。
 6. **不做** scaled / aniso shape model 和 deformation。
 7. **候选名额按位置轮转**：角度范围宽时（例如 0–360°），同一个目标会产生
    几十个角度副本，若直接按分数截断全局候选，少数目标会吃光名额、其余目标
    在细化前就被丢掉（实测 161 个环只剩 93–115 个）。`pickByPosition()` 先给
    每个 4px 位置格发它分数最高的假设，再发第二高的，直到候选上限；候选数
    不超过上限时保持原样，因此矩形件 90°/180° 这类合法的等价角度不会被误删。
-8. **速度**：全流程 SIMD：
+   名额下限按模型大小分档（≤600 点：候选 800 / 细化 600；大模型：128 / 16）：
+   小模型养得起深候选，大模型每候选几十万次点乘，必须收紧。
+8. **金字塔层数**：与 HALCON 一样会砍掉顶层点数不足的层（阈值 8 点）。550px
+   模板自动出 7 层时顶层只有 7 个点，粗层分数面太糙、9 张实拍图里 5 张完全
+   找不到；砍成 6 层后与 HALCON 的层数一致。
+9. **视图按需生成**：宽角度 + 大模板时（0–360°、550px）全量预生成是
+   「几百个角度 × 上万点」，光 `makeView` 就要 200ms。改为顶层只建粗角度网格、
+   每层只建候选用到的 `j±idxStep`（第 0 层是 `j` 与 `j±1`）。
+10. **速度**：全流程 SIMD：
    - 梯度：`sobelBoth` AVX2 16 像素/轮（int16 运算），第 0 层用非临时存储
      跳过写分配（106MB 平面，省掉 RFO 的一半流量）；
    - 打分：AVX2 8 列 + FMA + 8 点早停 + 预旋转视图；
@@ -99,13 +116,16 @@ Score = (1/n) · Σ cos(φ_model_i − φ_image_i)
      新建 600 多个小 vector / 21KB Mat）。
 
    实测（16 线程，同一台机器）：
-   - Dst10/Src10（3648²，14 角度，200 候选）：find ≈ 55–60ms（其中约 11ms
-     是 BGR→GRAY），进程端到端 ≈ 195–205ms；HALCON 端到端 ≈ 145–170ms。
-   - 同上但 Tolerance=0（单角度，MFC 默认）：find ≈ 45ms。
-   - case2（532×1445，40 角度）：find ≈ 8ms。
+   - Dst10/Src10（3648²，14 角度，200 候选）：find ≈ 35–40ms（其中约 11ms
+     是 BGR→GRAY），进程端到端 ≈ 180–195ms。
+   - 同参数真实 HALCON 20.11：`find` ≈ **26–29ms**、端到端 ≈ 200–215ms。
+     算法内还差 ~1.3 倍，差距归因与提速清单见 `HALCON_GAP_AND_SPEEDUP.md`。
+   - 同上但 Tolerance=0（单角度，MFC 默认）：find ≈ 40ms。
+   - case2（532×1445，40 角度）：find ≈ 7–9ms。
+   - test_angle（550px 模板，0–360°）：find ≈ 16–22ms（优化前 250–306ms）。
 
    14 角度 / 200 候选时的典型分解：
-   `pyr 1.4 · grad 17 · top 9 · 跨角度 NMS 0.6 · refine 3 · ICP 8.5 · 结果 NMS 1.3` ms。
+   `pyr 1.4 · grad 17 · top 7 · 跨角度 NMS 0.5 · refine 2.4 · ICP 5.3 · 结果 NMS 1.4` ms。
 
 ## 4. 用法
 
@@ -193,7 +213,7 @@ halcon_shape_test "test/Test Images/Dst10.jpg" "test/Test Images/Src10.bmp" \
 | 召回对照 | HoughCircles 找到 163 个，其中 **160 个** 与本实现的结果在 4px 内 |
 | 建模 | < 1ms |
 | 查找 | 55–60ms（200 候选，14 角度，含 ~11ms 灰度转换）；Tolerance=0 时约 45ms；只要 5 个时约 50ms |
-| 端到端 | 195–205ms（含 13MB BMP + JPG 读入）；HALCON 145–170ms |
+| 端到端 | 195–205ms（含 13MB BMP + JPG 读入）；同参数 HALCON 200–215ms，其中 `find` 26–29ms |
 
 > 环形件是旋转对称的，角度输出没有物理意义；位置与 HALCON 在同一量级。
 > 剩余 3 个 Hough 圆多为背景大圆/边缘假圆（最近的也差 16px 以上）。
@@ -202,7 +222,28 @@ halcon_shape_test "test/Test Images/Dst10.jpg" "test/Test Images/Src10.bmp" \
 > `NumMatches` 填 200 即可一次列出全部小圆；右侧 Shape 参数对
 > Linemod / HALCON 两种形状匹配都生效。
 
-### 5.4 回归
+### 5.4 `test/test_angle`（550px 瓶盖模板 + 9 张实拍图，360° 搜索）
+
+```bash
+halcon_shape_test test/test_angle/model1.png test/test_angle/cap_illumination_01.png \
+  --angle-start -180 --angle-extent 360 --min-score 0.5 --num-matches 1
+```
+
+模板是印刷瓶盖（550×550），9 张搜索图 1280×1024，瓶盖朝向各不相同、光照差异很大。
+这是目前最难的用例：纹理模板 + 全圆搜索 + 大模板。
+
+| 项 | 优化前 | 优化后 | 真实 HALCON |
+|---|---|---|---|
+| 找到 | **4/9**（minScore 0.5） | **9/9** | 8/9（06 找不到） |
+| score | 0.36–0.93 | 0.84–0.99 | 0.69–0.92 |
+| find | 250–306ms | **16–22ms** | 7.4ms |
+| 位置 vs HALCON | — | 0.01–1.3px | — |
+
+优化点（见第 3 节第 2/8/9 条与第 7 条的"分档名额"）：层数 7→6（顶层不再只有
+7 个点）、视图按需生成（`makeView` 从 200ms 降到 <2ms）、自动对比度补强
+（剔除弱纹理点）、大模板按预算收紧候选与 ICP。
+
+### 5.5 回归
 
 `halcon_shape` 只新增文件，不改动 `line2Dup.cpp` / `shape_model.cpp` 的行为；
 原有 `shape_model_demo`、`ncc_model_demo`、`shape_based_matching_test` 不受影响。

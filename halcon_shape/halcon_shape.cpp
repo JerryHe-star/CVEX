@@ -66,6 +66,7 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace match {
@@ -330,6 +331,25 @@ EdgeParams autoContrast(const cv::Mat& mag, double minContrastHint)
     p.low = p.high * 0.5;
     p.minContrast = minContrastHint > 0 ? minContrastHint : p.low * 0.25;
     return p;
+}
+
+/// 梯度幅值的 q 分位数（只看非零值），用于自动对比度的补充判据
+double magPercentile(const cv::Mat& mag, double q)
+{
+    std::vector<float> v;
+    v.reserve((size_t)mag.rows * mag.cols / 4);
+    for (int r = 0; r < mag.rows; ++r)
+    {
+        const float* p = mag.ptr<float>(r);
+        for (int c = 0; c < mag.cols; ++c)
+            if (p[c] > 0)
+                v.push_back(p[c]);
+    }
+    if (v.empty())
+        return 0;
+    const size_t k = std::min(v.size() - 1, (size_t)(v.size() * q));
+    std::nth_element(v.begin(), v.begin() + k, v.end());
+    return v[k];
 }
 
 /**
@@ -803,6 +823,40 @@ ShapeModel CreateShapeModel(const cv::Mat& templ, const CreateParams& params)
             model.minContrastUsed = ep.minContrast;
         }
 
+        // 自动 Contrast 的补充：纹理模板（瓶盖、印刷面）会用弱纹理填满模型，
+        // 这些点的方向在实拍图暗部会翻转，把正确位姿的分数从 0.8 拖到 0.3。
+        // 判据：若 >50% 的点幅值不足该层 P99 的一半，说明存在大片弱纹理，
+        // 只保留 >=0.85·P99 的强边点。
+        // 再加一个"强边数量"门槛：模糊/低对比模板（case0 的眼睛）弱边比例也高
+        // （0.88），但强边只剩百来个，过滤后反而变成通用圆形 → 假匹配；
+        // 只有强边足够多（>=8000 个原始点）才过滤。
+        // 实测：瓶盖 L0 原始 53963 点 / 弱 0.78 → 触发；圆环 450/0.39、
+        // case2 612/0.02、case0 4121/0.88（点数不够）→ 都不触发。
+        if (params.contrastLow <= 0 && params.contrastHigh <= 0 && pts.size() >= 8000)
+        {
+            const double p99 = magPercentile(mag, 0.99);
+            if (p99 > 0)
+            {
+                size_t weak = 0;
+                for (const ModelPoint& p : pts)
+                    if (p.mag < 0.5f * p99)
+                        ++weak;
+                const double weakFrac = (double)weak / (double)pts.size();
+                if (sbmDebug())
+                    std::fprintf(stderr, "[dbg] L%d auto-contrast weak=%.2f p99=%.1f pts=%zu\n", l,
+                                 weakFrac, p99, pts.size());
+                if (weakFrac > 0.50)
+                {
+                    std::vector<ModelPoint> strong;
+                    strong.reserve(pts.size());
+                    for (const ModelPoint& p : pts)
+                        if (p.mag >= 0.85f * p99)
+                            strong.push_back(p);
+                    pts.swap(strong);
+                }
+            }
+        }
+
         // 只保留 ROI 内的点（金字塔层坐标 = 原图 / 2^l）
         const double scale = 1.0 / (1 << l);
         std::vector<ModelPoint> kept;
@@ -822,7 +876,24 @@ ShapeModel CreateShapeModel(const cv::Mat& templ, const CreateParams& params)
             kept.push_back(q);
         }
 
+        const std::vector<ModelPoint> rawKept = kept;   // 抽稀前的点（已去模型原点）
         reducePoints(kept, cell);
+        // 点数预算：550px 的纹理模板在 auto 档下会留下 17000+ 个点，
+        // 而查找期每个角度视图都要复制一份（0–360° 就是几百份 × 上万点 × 32B），
+        // makeView 本身就能吃掉 200ms。按层设上限，超了就加大网格重抽。
+        {
+            const int capPts = std::max(64, 3000 >> l);
+            int c2 = cell;
+            while ((int)kept.size() > capPts && c2 < 64)
+            {
+                std::vector<ModelPoint> again = rawKept;
+                c2 *= 2;
+                reducePoints(again, c2);
+                if (again.size() >= kept.size())
+                    break;                              // 再抽也不减少，放弃
+                kept.swap(again);
+            }
+        }
         if (l == 0)
         {
             for (const ModelPoint& p : kept)
@@ -835,8 +906,11 @@ ShapeModel CreateShapeModel(const cv::Mat& templ, const CreateParams& params)
         modelLevels[l].points.swap(kept);
     }
 
-    // 高层点数太少时直接砍掉（HALCON 也会做同样的事）
-    while (modelLevels.size() > 1 && modelLevels.back().points.size() < 6)
+    // 高层点数太少时直接砍掉（HALCON 也会做同样的事）。
+    // 阈值取 8：顶层只有 7 个点时分数面太糙，粗层会给出大量假候选/漏候选
+    // （550px 模板实测：7 层时顶层 7 点，9 张测试图里 5 张完全找不到；
+    //  砍成 6 层后与 HALCON 的层数一致）。
+    while (modelLevels.size() > 1 && modelLevels.back().points.size() < 8)
         modelLevels.pop_back();
 
     model.levels.swap(modelLevels);
@@ -890,6 +964,21 @@ struct Pose
         return j < o.j;
     }
 };
+
+/// 统计候选覆盖多少个互不相同的 cell（即"多少个可能的目标位置"）。
+/// 用来给每个位置保留固定数量的角度假设，见下面两个调用点。
+inline int countCells(const std::vector<Pose>& v, double cell)
+{
+    std::unordered_set<uint64_t> s;
+    s.reserve(v.size());
+    for (const Pose& p : v)
+    {
+        const int64_t r = (int64_t)std::floor(p.row / cell);
+        const int64_t c = (int64_t)std::floor(p.col / cell);
+        s.insert(((uint64_t)(uint32_t)(int32_t)r << 32) | (uint32_t)(int32_t)c);
+    }
+    return (int)s.size();
+}
 
 /// 候选名额按"空间位置"轮转分配：先给每个位置（cell 网格）发它分数最高的
 /// 假设，再发第二高的，直到 cap。角度范围一宽（比如 360°），同一个物体会
@@ -1285,7 +1374,16 @@ inline void scoreRow8(const View& v, const float* gx, const float* gy, int strid
         return;
     }
     const int np = (int)v.pts.size();
-    const float gs = std::max(0.f, std::min(greediness, 1.f));
+    // 早停阈值。默认照 HALCON（Greediness.analysis.md，已确证）：
+    //   g' = min(g, 0.99999988),  e = (1 - g'·s)/(1 - g')
+    //   thr(k) = min(k·s, k·e + (s-1)·n)          // 每 8 个模型点检查一次
+    // 旧公式 s·n - (n-k)(2-g) 几乎不剪枝（实测细层慢 2–4 倍），
+    // 用 SBM_GREEDY_LINEAR=1 可切回做 A/B。
+    // target < 0 表示“批量打分、不早停”（细化/3×3 复用内核），直接跳过检查。
+    static const bool kLinearGreedy = std::getenv("SBM_GREEDY_LINEAR") != nullptr;
+    const bool noPrune = (target < 0.f);
+    const float gs = std::max(0.f, std::min(greediness, 0.99999988f));
+    const float eLine = (1.f - gs * target) / (1.f - gs);
     const __m256 vmin2 = _mm256_set1_ps(minContrast2);
     const __m256 veps = _mm256_set1_ps(1e-12f);
     const __m256 vsign = _mm256_set1_ps(-0.0f);
@@ -1324,19 +1422,24 @@ inline void scoreRow8(const View& v, const float* gx, const float* gy, int strid
         SBM_ACC(v.pts[i + 6]);
         SBM_ACC(v.pts[i + 7]);
 
-        const int k = std::min(i + 8, n);
-        const int rem = n - k;
-        // 上界 (sum + rem)/n，再按 (1-g) 放宽；等价于 HALCON 的贪心早停，
-        // 但用严格上界而不是 k*s 的运行平均（后者会误杀先平后陡的匹配）。
-        const float thr = target * (float)n - (float)rem * (2.f - gs);
-        const __m256 cur = (mode == kGlobal) ? _mm256_andnot_ps(vsign, sum) : sum;
-        const __m256 alive = _mm256_cmp_ps(cur, _mm256_set1_ps(thr), _CMP_GE_OQ);
-        valid = _mm256_and_ps(valid, alive);
-        if (_mm256_movemask_ps(valid) == 0)
+        if (!noPrune)
         {
-            for (int q = 0; q < 8; ++q)
-                out8[q] = -1.f;
-            return;
+            const int k = std::min(i + 8, n);
+            float thr;
+            if (kLinearGreedy)
+                thr = target * (float)n - (float)(n - k) * (2.f - gs);
+            else
+                thr = std::min((float)k * target,
+                               (float)k * eLine + (target - 1.f) * (float)n);
+            const __m256 cur = (mode == kGlobal) ? _mm256_andnot_ps(vsign, sum) : sum;
+            const __m256 alive = _mm256_cmp_ps(cur, _mm256_set1_ps(thr), _CMP_GE_OQ);
+            valid = _mm256_and_ps(valid, alive);
+            if (_mm256_movemask_ps(valid) == 0)
+            {
+                for (int q = 0; q < 8; ++q)
+                    out8[q] = -1.f;
+                return;
+            }
         }
     }
 #undef SBM_ACC
@@ -1757,15 +1860,33 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
     }
     const double tGrad = nowMs();
 
-    // ---------------- 预旋转视图：level l 只建 j 为 2^l 倍数的角度
+    // ---------------- 预旋转视图：按需生成
+    // 宽角度范围 + 大模板时（0–360°、550px），全量预生成 = 几百个角度 × 上万点，
+    // 光 makeView 就要 200ms 以上。这里只生成真正会被用到的角度：
+    //   顶层 = 粗角度网格；第 l 层 = 当前候选的 j ± idxStep；第 0 层 = c.j 与 c.j±1。
     std::vector<std::vector<View>> views(useLevels);
+    std::vector<std::vector<char>> viewBuilt(useLevels);
     for (int l = 0; l < useLevels; ++l)
     {
         views[l].resize(nAngles);
-        const int stride = 1 << l;
-        for (int j = 0; j < nAngles; j += stride)
-            views[l][j] = makeView(model.levels[l].points, angleStart + j * angleStepEff);
+        viewBuilt[l].assign(nAngles, 0);
     }
+    auto ensureViews = [&](int l, const std::vector<int>& js) {
+        std::vector<int> need;
+        need.reserve(js.size());
+        for (int j : js)
+            if (j >= 0 && j < nAngles && !viewBuilt[l][j])
+            {
+                viewBuilt[l][j] = 1;
+                need.push_back(j);
+            }
+        if (need.empty())
+            return;
+#pragma omp parallel for schedule(static)
+        for (int k = 0; k < (int)need.size(); ++k)
+            views[l][need[k]] =
+                makeView(model.levels[l].points, angleStart + need[k] * angleStepEff);
+    };
 
     const int mode = (model.metric == "ignore_local_polarity")
                          ? kLocal
@@ -1785,6 +1906,18 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
     {
         const int rows = rowsP[top], cols = colsP[top];
         cv::Mat1f scoreMap(rows, cols, -1.f);
+
+        {
+            std::vector<int> js;
+            js.reserve(nCoarse);
+            for (int ai = 0; ai < nCoarse; ++ai)
+            {
+                const int j = ai * strideAng;
+                if (j < nAngles)
+                    js.push_back(j);
+            }
+            ensureViews(top, js);
+        }
 
         for (int ai = 0; ai < nCoarse; ++ai)
         {
@@ -1874,12 +2007,19 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
     if (coarse.empty())
         return {};
 
+    // 候选/细化名额的下限按模型大小分档：
+    //   小模型（≤600 点）细化一个候选只要几千次点乘，可以养 800/600 个候选
+    //   把对称件的真角度一路带到 L0；大模型（几千点）每个候选就是几十万次
+    //   运算，名额必须收紧（550px 瓶盖：16 个候选就能稳定找到）。
+    const int ptsL0 = (int)model.levels[0].points.size();
+
     // ---------------- 跨角度候选 NMS（位置 1.5px + 角度 1.5 个粗步长）
     // 不能只按位置抑制：非对称件在同一个粗位置可能有多个角度假设，
     // 正确角度的分数不一定最高，必须把邻近角度都留给细化去判。
     std::sort(coarse.begin(), coarse.end());
     {
-        const int candCap = (numMatches > 0) ? std::max(800, numMatches * 8) : 4000;
+        const int floorCand = (ptsL0 <= 600) ? 800 : 128;
+        const int candCap = (numMatches > 0) ? std::max(floorCand, numMatches * 8) : 4000;
         std::unordered_map<uint64_t, std::vector<int>> grid;
         std::vector<Pose> keep;
         keep.reserve(coarse.size());
@@ -1914,8 +2054,13 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
                 grid[((uint64_t)(uint32_t)gr << 32) | (uint32_t)gc].push_back((int)keep.size() - 1);
             }
         }
-        // 超限时按位置轮转截断，保证每个目标都留住自己的最优角度假设
-        coarse = pickByPosition(keep, candCap, 4.0);
+        // 超限时按位置轮转截断，保证每个目标都留住自己的最优角度假设。
+        // 每个位置至少给 ~12 个角度名额：对称件（0/90/180/270 多个等价角度）
+        // 在粗层的分数几乎一样，按全局分数截断会把真角度挤掉（实测 case2
+        // 宽角度搜索会退化成 90°）。
+        const int posN = countCells(keep, 5.0);
+        const int effCap = std::min(candCap, std::max(64, posN * 12));
+        coarse = pickByPosition(keep, effCap, 4.0);
     }
 
     if (sbmDebug())
@@ -1933,6 +2078,18 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
         const int idxStep = 1 << l;
         const int rows = rowsP[l], cols = colsP[l];
         std::vector<Pose> next(coarse.size());
+
+        {
+            std::vector<int> needJ;
+            needJ.reserve(coarse.size() * 3);
+            for (const Pose& c : coarse)
+            {
+                needJ.push_back(c.j - idxStep);
+                needJ.push_back(c.j);
+                needJ.push_back(c.j + idxStep);
+            }
+            ensureViews(l, needJ);
+        }
 
 #pragma omp parallel for schedule(dynamic, 4)
         for (int ci = 0; ci < (int)coarse.size(); ++ci)
@@ -1982,7 +2139,10 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
         }
 
         std::sort(next.begin(), next.end());
-        const int refineCap = (numMatches > 0) ? std::max(600, numMatches * 4) : 3000;
+        // 细化名额：小模型保底 600（与候选下限同样的理由，360° 搜索时真角度
+        // 在粗层可能排在几百名之后），大模型保底 16。
+        const int floorRefine = (ptsL0 <= 600) ? 600 : 16;
+        const int refineCap = (numMatches > 0) ? std::max(floorRefine, numMatches * 4) : 3000;
         std::vector<Pose> keep;
         keep.reserve(next.size());
         const double angTol = (int)(1.5 * idxStep + 0.5) * angleStepEff + 1e-12;
@@ -2003,8 +2163,12 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
             if (ok)
                 keep.push_back(p);
         }
-        // 与顶层同样按位置轮转，避免宽角度范围下同一目标的角度副本挤掉别的目标
-        coarse = pickByPosition(keep, refineCap, 4.0);
+        // 与顶层同样按位置轮转，并给每个位置留 ~6 个角度假设。全局截断会把
+        // 粗层分数不高的"真角度"砍掉（它在 L0 才反超对称角度），这里按位置
+        // 保底；同时大模板的细化候选数也被压到"位置数 × 6"。
+        const int posN = countCells(keep, 4.0);
+        const int effCap = std::min(refineCap, std::max(16, posN * 6));
+        coarse = pickByPosition(keep, effCap, 4.0);
         if (sbmDebug())
             std::fprintf(stderr, "[dbg] refine L%d -> %zu top s=%.4f r=%.2f c=%.2f j=%d\n", l,
                          coarse.size(), coarse.empty() ? -1.0 : coarse[0].score,
@@ -2024,6 +2188,21 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
         finalPoses[i].score = -1;
 
     const bool doSubpixel = (subPixel != "none");
+
+    {
+        // 第 0 层只生成候选用得到的角度：c.j 与两侧 c.j±1（3×3 子像素用）
+        std::vector<int> needJ;
+        needJ.reserve(coarse.size() * 3);
+        for (const Pose& c : coarse)
+        {
+            needJ.push_back(c.j);
+            if (c.j > 0)
+                needJ.push_back(c.j - 1);
+            if (c.j + 1 < nAngles)
+                needJ.push_back(c.j + 1);
+        }
+        ensureViews(0, needJ);
+    }
 
 #pragma omp parallel for schedule(dynamic, 4)
     for (int ci = 0; ci < (int)coarse.size(); ++ci)
@@ -2134,18 +2313,60 @@ std::vector<Match> FindShapeModel(const cv::Mat& image, const ShapeModel& model,
     // 分数曲面 LSQ 给出连续位姿；对真实图像，点到线残差更接近 HALCON 的
     // IPAbstand_pl，能把 case2 这类实拍件的位置误差从 ~0.3px 压到 ~0.03px。
     // 只在候选附近的小 ROI 提边缘，避免整幅 3648² 图的 NMS/滞后。
-    if (doSubpixel && subPixel != "interpolation")
+    // 大模板（ROI > 15 万像素）跳过 ICP：550px 模板单候选要提 60 万像素的 ROI
+    // 边缘、跑 15 轮迭代，实测 4ms/候选，而位姿只改善 0.05–0.2px（LSQ 已经足够）。
+    // 小/中模板（圆环 5k、case2 42k）保留 ICP —— case2 的 0.03px 精度靠它。
+    const int halfIcp = (int)std::ceil(model.maxRadius) + 12;
+    const double roiAreaIcp = (2.0 * halfIcp + 1.0) * (2.0 * halfIcp + 1.0);
+    if (doSubpixel && subPixel != "interpolation" && roiAreaIcp <= 150000.0)
     {
         std::sort(finalPoses.begin(), finalPoses.end());
-        const int K = std::min((int)finalPoses.size(), std::max(32, numMatches * 8));
         const double eLow = model.contrastLowUsed * 0.5;
         const double eHigh = model.contrastHighUsed * 0.5;
         const double eMin = std::max(eLow, model.minContrastUsed * 0.5);
-        const int half = (int)std::ceil(model.maxRadius) + 12;
+        const int half = halfIcp;
+
+        // Top-K 才做 ICP，并且给 ICP 的总像素工作量设预算：
+        // 每个候选要提一遍 (2·maxRadius)² 的 ROI 边缘，550px 模板一个候选就是
+        // 60 万像素（~2ms）。小模板（圆环 ROI 5k 像素）不设限，大模板自动少做。
+        const double roiArea = (2.0 * half + 1.0) * (2.0 * half + 1.0);
+        const int kCapByN = std::max(8, numMatches * 2);
+        const int kCapByArea = std::max(2, (int)(3.0e6 / std::max(1.0, roiArea)));
+        const int K = std::min(std::min((int)finalPoses.size(), kCapByN), kCapByArea);
+
+        // 同一 4px 位置通常有 2 个角度假设（对称件更多），它们会落到同一个
+        // ROI、找到同一批边缘点。只对分数最高的那个跑 ICP，其余保留 LSQ 位姿，
+        // 交结果 NMS 处理 —— 实测把 314 次 ICP 降到 ~160 次。
+        std::vector<char> firstAtPos(K, 0);
+        {
+            std::unordered_map<uint64_t, char> seen;
+            for (int k = 0; k < K; ++k)
+            {
+                const Pose& p = finalPoses[k];
+                const int gr = (int)std::floor(p.row / 4.0);
+                const int gc = (int)std::floor(p.col / 4.0);
+                bool dup = false;
+                for (int dr = -1; dr <= 1 && !dup; ++dr)
+                    for (int dc = -1; dc <= 1 && !dup; ++dc)
+                    {
+                        const uint64_t key = ((uint64_t)(uint32_t)(gr + dr) << 32) |
+                                             (uint32_t)(gc + dc);
+                        if (seen.find(key) != seen.end())
+                            dup = true;
+                    }
+                if (!dup)
+                {
+                    firstAtPos[k] = 1;
+                    seen[((uint64_t)(uint32_t)gr << 32) | (uint32_t)gc] = 1;
+                }
+            }
+        }
 
 #pragma omp parallel for schedule(dynamic, 4)
         for (int k = 0; k < K; ++k)
         {
+            if (!firstAtPos[k])
+                continue;
             Pose& p = finalPoses[k];
             cv::Rect roi((int)std::lround(p.col) - half, (int)std::lround(p.row) - half,
                          2 * half + 1, 2 * half + 1);

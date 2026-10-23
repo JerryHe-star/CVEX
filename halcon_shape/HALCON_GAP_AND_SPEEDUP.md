@@ -1,0 +1,454 @@
+# 与 HALCON 20.11 的算法对比、差距定位与提速路线
+
+> 对象：本仓库 `halcon_shape/`（HALCON `find_shape_model` 复现）vs `halcon.dll` 20.11。
+> 证据来源：
+> - 反编译树 `D:\Repos\ThirdParty\rea\_work\halcon_decomp\final\source\hlib\matching\`
+>   （`IPFinishShapeModelSub.analysis.md`、`Greediness.analysis.md`、
+>   `IPMatchShapeSimilarity.analysis.md`、`IPMatchShapeWorker.analysis.md`、
+>   `SubPixelLeastSquares.analysis.md`、`ScaledAnisoMatching.analysis.md`、
+>   `MatchResultNMS.analysis.md`、`SIMD_vectorization_analysis.md`）；
+> - 本机实测：`tools/halcon_ref`（真实 HALCON，刚加了 `TIME` 输出）vs `halcon_shape_test`。
+> 标注：✅ 反编译直接证据 ｜ ⚠️ 推断/待验证。
+
+---
+
+## 0. 结论速览
+
+1. **骨架已经对齐**：边缘点集 + 单位梯度 + 金字塔 + 8 lane 打分 + 8 点早停 +
+   5×5 位置细化 + ±1 角度 + 二次曲面亚像素 + 旋转矩形 NMS，与反编译结构一一对应。
+2. **默认路径仍慢 1.5 倍**（Dst10/Src10：HALCON find 26–29ms，我们 43.5ms），
+   差距主要来自三块（见 §3）：
+   - 梯度平面用 float（106MB）+ 逐调用分配：比 HALCON 的整数梯度 + 1/|g| 查表贵约 8ms；
+   - 亚像素第二级 ICP 是我们的额外成本，约 8.7ms（HALCON 只有 LSQ，6.4ms）；
+   - 贪婪阈值比 HALCON 宽松得多，细层扫描多算 2–4 倍（`numLevels=1` 时我们 2.7s vs HALCON 0.59s）。
+3. **精度上我们并不差**：case2 主匹配 0.004px/0.003°（HALCON 基准），
+   分数尺度比 HALCON 高 0.01–0.07（同一 MinScore 判定更宽松）。
+4. **功能缺口**：scaled / aniso、彩色 metric、`max_deformation`、多模型复数版。
+   scaled/aniso 的反编译机制与自动步长已在 §5 梳理清楚，可直接照着实现。
+
+---
+
+## 1. 实测基准（同一台机器，Ryzen 7 5800H，8C/16T，无 AVX-512）
+
+### 1.1 Dst10/Src10（3648²，14 角度，MinScore 0.5，NumMatches 200）
+
+| 配置 | HALCON find | 我们 total（内部计时） |
+|---|---|---|
+| 默认（3 层 + least_squares） | **26.8 / 27.6 / 25.9 ms** | **43.5 ms** |
+| SubPixel=none / interpolation | 22.6 ms | 34.8 ms |
+| NumMatches=1 | 23.5 ms | 35.5 ms |
+| NumLevels=2（只搜 0–1 层） | 60.2 ms | 203.4 ms |
+| NumLevels=1（只搜全分辨率） | 589.4 ms | 2705.5 ms |
+
+> HALCON 的 `find` 不含图像读入与灰度化；我们的 `total` 同样不含（命令行打印的
+> `find` 还多 ~11ms 的 BGR→GRAY）。进程端到端两者都在 195–215ms（读图占大头）。
+
+### 1.2 case2（532×1445，40 角度）
+
+| | HALCON | 我们 |
+|---|---|---|
+| find | 3.1–3.4 ms | 7.8–9.3 ms（其中 ICP 3.1） |
+
+### 1.3 归因（Dst10，默认路径，我们 43.5ms）
+
+| 阶段 | 我们 | HALCON（反推） | 差 |
+|---|---|---|---|
+| 金字塔 | 1.4 | ~1 | — |
+| **梯度** | **18.3** | ~10（整数梯度 + LUT） | **+8** |
+| 顶层扫描 | 9.8 | ~8 | +2 |
+| 跨角度 NMS | 0.6 | — | — |
+| 细化 | 3.0 | ~2 | +1 |
+| **亚像素** | **8.9（ICP 8.7）** | 6.4（纯 LSQ） | +2.5 |
+| 结果 NMS | 1.5 | 5.5 | **−4（我们更快）** |
+
+HALCON 的 `NumMatches=1` 比 200 快 5.5ms，说明它的结果 NMS + 输出比我们贵；
+我们用精确凸多边形求交，它用 `HRectangleOverlap` + AABB 预筛 + 多轮排序。
+
+---
+
+## 2. 逐项算法对比
+
+### 2.1 模型表示与点提取
+
+| 项 | HALCON（反编译） | 我们 | 影响 |
+|---|---|---|---|
+| NMS | 4 方向量化 `|gx|,|gy|,|gx±gy|·724/1024`，`>=` 保留 | 相同 ✅ | — |
+| 亚像素 | 3×3 幅值二次拟合，沿梯度方向；`|t*|>1.5` 放弃 | 相同 ✅ | — |
+| 方向过滤 | 只保留 `|gx·gmag|<=0.8 && |gy·gmag|<=0.8` 的点（排除 45° 模糊方向） | 无此过滤 | 我们的点集可能多出方向不明确的点 |
+| 点缩减 | **等间隔 stride 抽样**（1/2/3/4） | **网格 cell 取幅值最大**（1/2/3/4） | 点数相近，选点分布不同 |
+| 每层点数（54px 环） | 未知（轮廓 358 点，匹配点数未输出） | L0=144 / L1=51 / L2=15 | — |
+| 层裁剪 | 任一视角点数 < 4 → 丢弃该层 | 无 | 极端小模板时 HALCON 更稳 |
+
+> 反编译出处：`ShapeMatching.principles.md` §3.1、`IPFinishShapeModelSub.analysis.md` §7。
+
+### 2.2 视角预生成与 LSQ 校正
+
+- HALCON：训练期按 `(angle, scale, aniso)` **预生成每个视角的点集**（128B 描述符 + 点数组），
+  并对每个视角做 `IPFitShapeModelLeastSquares`，把离散视角的等效 `(x,y,angle,scale,aniso)`
+  求出来，查找时用 `nominal + correction`。
+- 我们：查找期按请求角度**解析旋转**点集（`makeView`），不预生成、不需要校正。
+- 结论：我们的位姿是连续的，**这一项不缺精度**；HALCON 的 LSQ 是用来补偿“把模板图像
+  旋转/缩放后重新提边”的离散化误差的。若以后要做 scaled/aniso 且沿用解析旋转，
+  同样不需要视角 LSQ —— 这是我们可以省掉的开销。
+
+### 2.3 搜索金字塔与梯度
+
+| 项 | HALCON | 我们 |
+|---|---|---|
+| 金字塔滤波 | `IPCreatePyramid`（2×2 均值，⚠️ 常量推断） | `cv::pyrDown`（5 抽头高斯 + 隔点） |
+| 搜索侧 NMS | **不做**（NMS 只在建模侧） | 不做 ✅ |
+| 梯度存储 | 整数（1/|g| 表按 `(dy,dx)∈[-256,255]` 索引 → 梯度是 int16 量级） | **float32**，两个平面 |
+| 归一化 | 1/|g| **查表**，且表里把 `|g| <= MinContrast` 直接置 0（噪声屏蔽内建） | 逐点 `rsqrt(m2)` + `m2 > minContrast²` 判断 |
+| Level 0 内存 | ~53MB（int16 ×2） | **106MB**（float ×2） |
+
+> 出处：`ShapeMatching.pipeline.md` §1.2、`IPFinishShapeModelSub.analysis.md` §9。
+
+### 2.4 打分内核
+
+| 项 | HALCON | 我们 |
+|---|---|---|
+| 列并行 | AVX-512 16 列 / AVX2 8 列 / SSE 4 列，运行时按 CPU 分派 | AVX2 8 列（本机无 AVX-512） |
+| 检查粒度 | 每 8 个模型点一次 | 每 8 点一次 ✅ |
+| 组级早停 | 16 列掩码为 0 才停 | 8 lane 掩码为 0 才停 ✅ |
+| Metric | 0 有符号、1 总分取 \|·\|、2/3 逐点 \|dot\| | kSigned / kGlobal / kLocal ✅ |
+| 点积 | `fabs(dx·gx + dy·gy)`，gx/gy 已由查表归一化 | `dot·rsqrt`，float 梯度 |
+
+### 2.5 贪婪度/早停阈值（**关键差异**）
+
+HALCON（`Greediness.analysis.md`，已确证）：
+
+```
+g' = min(g, 0.99999988)
+e  = (1 − g'·s) / (1 − g')
+threshold(k) = min( k·s , k·e + (s−1)·n )     // k = 0,8,16,…,n
+```
+
+- `k < (1−g)n`：宽容期（阈值多为负，几乎不剪枝）；
+- `k ≥ (1−g)n`：要求运行平均分 ≥ s（严格）。
+- 另有每模型目标分数 `s = MinScore · pow(0.9 + 0.1·y, NumLevels−1)`（y 语义未闭环，⚠️）。
+
+我们：
+
+```
+thr(k) = s·n − (n−k)·(2−g)
+```
+
+- 它比“安全上界” `k + (s−1)n` 还宽，因为按 `(2−g)` 而不是 1 扣剩余分；
+- 好处是不会误杀“先平后陡”的匹配；代价是**剪枝晚、算得多**。
+- 实测：`numLevels=1`（全分辨率扫描）我们 2.7s vs HALCON 0.59s，
+  同一模型点数下就是早停效率的差距。
+
+> 这是最值得改的一项：按 HALCON 的阈值表实现，并保留一个“宽松模式”开关。
+
+### 2.6 候选管理
+
+| 项 | HALCON | 我们 |
+|---|---|---|
+| 候选表 | `HMatchInfoList`（136B/条），每层插入、按分数排序 | `std::vector<Pose>` + 排序 |
+| 上限 | 未在反编译中看到显式“全局名额” | `candCap=max(800,8N)`、`refineCap=max(600,4N)`，超限按位置轮转 |
+| 角度分段 | 查询范围按 2π 分成 1–3 段与模型范围求交 | 单一线性网格（我们不做环形回绕） |
+
+### 2.7 细化
+
+| 项 | HALCON | 我们 |
+|---|---|---|
+| 位置 | 5×5（粗层坐标 ×2 ±2） | 相同 ✅ |
+| 角度 | ±1 档，**按 numAngle 环形回绕** | ±1 档，越界跳过 |
+| 尺度/aniso | ±1 档（scaled/aniso 时） | 未实现 |
+| 打分 | 8 列 SIMD | 8 lane（5 列一次算完） ✅ |
+
+### 2.8 亚像素
+
+| 项 | HALCON | 我们 |
+|---|---|---|
+| 第一级 | ±1 网格采样（3 元 27 / 4 元 81 / 5 元 243 个分数），二次曲面正则方程，**LU 解 2/3/4/5 元** | 27 个分数，10 参数二次曲面 LSQ |
+| 兜底 | `|Δ|>0.501` 或矩阵奇异 → 逐轴三点抛物线 | 相同思路 ✅ |
+| 第二级 | 无 | **点到线 ICP**（15 迭代 × 模型点） |
+| 实测成本 | 6.4ms（~150 候选） | 8.9ms（~314 候选；其中 ICP 8.7） |
+
+> ICP 是我们精度与 HALCON 对齐的关键（case2 0.004px），但它是纯增量成本。
+> 若改成“先按位置聚类、每个位置只 ICP 最优假设”，可减半。
+
+### 2.9 结果 NMS
+
+| 项 | HALCON | 我们 |
+|---|---|---|
+| 重叠判据 | `HRectangleOverlap`（旋转矩形）+ AABB 预筛 | 精确凸多边形交集 / min(面积) |
+| 轮次 | 组内一轮 + 跨模型一轮 | 一轮 |
+| 排序 | `HQSort` 多键（+0x40、score、+0x10） | score 降序 + 位置/角度 tie-break |
+
+### 2.10 自动参数
+
+| 参数 | HALCON（已确证） | 我们 |
+|---|---|---|
+| AngleStep | `acos(1 − 2/R²)`（最远点移动 2px 的**精确**圆心角），钳制 ≤ π/16，逐层翻倍 | `2/R`（一阶近似），钳制 [0.25°,15°]，层间用 stride 实现翻倍 |
+| ScaleStep | `2/√R²`（非 aniso） | 未实现 |
+| AnisoStep | `√2/√rowR²`、`√2/√colR²` | 未实现 |
+| NumLevels | `IPEstimateShapeModelLevels`：距离变换 + 椭圆轴估计“最细结构能保留几层” | `floor(log2(max_extent)) − 2` |
+| Contrast | 阈值稳定性扫描：`score = 2 − 对称差面积/max(面积)`，取 0.9 平台 + 0.99 回溯 | `high=0.35·P90(|∇|)`, `low=high/2` |
+| MinContrast | `round(2.5·‖max(σ_c,1)‖₂)`（噪声 RMS） | `low/4` |
+
+> 自动 AngleStep 的差异极小（R=24 时 acos 给 0.08271，2/R 给 0.08368，差 1.2%）。
+> 自动 Contrast/MinContrast 与 NumLevels 的差异是**分数尺度与召回差异的主要来源**。
+
+---
+
+## 3. 差距归因
+
+### 3.1 速度（默认路径 +14.5ms）
+
+1. **梯度阶段 +8ms**：float32 平面（106MB）的写带宽与页错误；HALCON 用 int16 + 查表。
+2. **亚像素 +2.5ms**：ICP 与候选数（我们 314，HALCON ~150，因为我们的分数更高、候选更多）。
+3. **顶层扫描 +2ms**：早停阈值宽松；本机无 AVX-512，HALCON 也走 AVX2，所以差距主要来自剪枝。
+4. **细层扫描差距更大**（`numLevels=2`：203 vs 60ms）：同样是早停效率。
+5. 我们在结果 NMS/输出上反而比 HALCON 快 ~4ms（精确几何 + 简单存储）。
+
+### 3.2 精度/分数
+
+- **分数尺度**：满分我们 1.0000，HALCON ~0.985；同一 MinScore 下我们多召回。
+  可能原因：HALCON 图像梯度被量化（int16 + 1/|g| 表），且它的模型点是重采样图像上
+  再提边；我们是在连续坐标上解析旋转 + 双线性梯度。⚠️ 具体量化项未逐行确认。
+- **位置二义性**：环形件在“内圆/外圆”两个边缘上有近乎等高的极小值，
+  不同角度范围会落到不同的边（差 ~3px），HALCON 同样存在。
+- **扫描顺序/平局**：我们细化按 (angle, row, col) 字典序，HALCON 按 (row, col, angle)；
+  对称件同分时保留的角度可能不同（角度本身无物理意义，可忽略）。
+
+### 3.3 功能缺失
+
+- scaled / aniso shape model（创建 + 查找 + 4/5 元亚像素 + Scale 输出）
+- 彩色 metric（`ignore_color_polarity`）
+- `max_deformation`
+- 复数版 `find_shape_models`（多模型一次查找，跨模型 NMS）
+- XLD 创建路径
+
+---
+
+## 4. 工程化提速清单
+
+按“收益 / 风险”排序。收益为本机 Dst10 默认路径的估计值。
+
+### P0-1 梯度平面改 int16（−6~8ms）
+
+- 做法：`gx/gy` 存 `CV_16S`（Sobel 结果 ±1020 完全放得下）；打分内核 load 后
+  `_mm256_cvtepi16_epi32` → `_mm256_cvtepi32_ps`（每条 load 多 2 条指令）。
+- 收益：Level 0 写流量 106MB → 53MB；页错误减半。梯度阶段 18.3 → ~11ms；
+  顶层扫描可能 +5~10%（多两条转换指令，但 L2 数据量减半、cache 命中更好）。
+- 可选叠加：**1/|g| 查表归一化**（HALCON 做法）：`|g|<=MinContrast` 直接查 0，
+  内核里省掉 rsqrt 与 minContrast 比较，也天然实现噪声屏蔽。
+- 风险：中（所有内核要改）；验证：自检 + HALCON 对照 + 161 个环。
+
+### P0-2 采用 HALCON 的贪婪阈值表（−2~3ms 默认，细层 −50%+）
+
+- 做法：预生成每档 k 的阈值 `min(k·s, k·e+(s−1)n)`（e 按上式），每 8 点查表；
+  保留 `SBM_GREEDY_LINEAR=1` 切回现在的宽松公式做 A/B。
+- 收益：默认路径主要作用在细化层的全分数扫描；`numLevels=2/1` 这类“从细层起搜”
+  的场景收益最大（有望 203 → ~80ms）。
+- 风险：低-中（可能漏掉“慢启动”匹配，A/B 用自检 + 161 个环 + case2 弱匹配校验）。
+
+### P0-3 ICP 前按位置聚类（sub −4ms）
+
+- 做法：`finalPoses` 按 4px 聚类，每个位置只对分数最高的假设做 ICP；
+  其余保留 LSQ 位姿参与后续 NMS（若要精度可对最终入选的再做一次）。
+- 收益：314 → ~161 次 ICP，8.7 → ~4.5ms。
+- 风险：低（对称件/多角度假设时，非最优假设本来也会被 NMS 抑制）。
+
+### P1-4 梯度缓冲区跨调用复用（−2~4ms，首次/冷调用更明显）
+
+- 做法：`thread_local` 缓存每层 `gx/gy` 的 `cv::Mat`，按尺寸 `create`（同尺寸不重分配）。
+- 收益：省掉 106MB 的 `VirtualAlloc`/首次触碰页错误。
+- 风险：低；代价是每线程常驻 ~140MB（可加 `SBM_NO_CACHE` 关闭）。
+
+### P1-5 BGR→GRAY 用 AVX2 自己写（−5ms，仅彩色输入）
+
+- 现状：`toGray` 在 13MP 彩色图上约 11ms（OpenCV `cvtColor`）。
+- 做法：`y = (77R + 150G + 29B + 128) >> 8` 的 AVX2 版本，一次处理 16 像素。
+- 收益：11 → ~4ms。MFC 界面用 `IMREAD_GRAYSCALE` 读图，不受影响。
+
+### P1-6 顶层“边缘投票”预筛（大图 −30~60%，需实验）
+
+- 想法：顶层搜索图先做二值边缘掩膜；对每个角度视图，用前 K 个模型点的
+  掩膜移位**交集/投票**出“至少 m 个点能落在边缘上”的位置，仅对这些位置跑完整打分。
+- 依据：HALCON 的搜索在 RL 上按行段推进，天然跳过平坦区域；我们逐像素稠密扫描。
+- 风险：中（投票阈值要调；密集边缘场景收益小）；先用 Dst10（背景平坦）验证。
+
+### P2-7 其他
+
+- 顶层分数图复用（每角度 3.3MB，避免反复分配）；
+- 模型点按行排序 + `_mm_prefetch`（局部性）；
+- OpenMP `schedule(guided)` + `OMP_PROC_BIND`；
+- `numLevels` 自动估计改成 HALCON 的距离变换法（精度相关，非速度）；
+- AVX-512 分派（本机 Zen3 不支持，仅对未来机器有意义）。
+
+---
+
+## 5. scaled / aniso 的反编译结论（供后续实现）
+
+来源：`ScaledAnisoMatching.analysis.md`、`IPFinishShapeModelSub.analysis.md`、
+`SubPixelLeastSquares.analysis.md`（均为 ✅/⚠️ 标注过的结论）。
+
+### 5.1 模型结构（200B 头 + 每层 88B）
+
+```
+model +0x18/+0x20/+0x28 : angleStart / angleEnd / angleStep
+model +0x30/+0x38/+0x40 : scaleMin / scaleMax / scaleStep      （行方向）
+model +0x48/+0x50/+0x58 : anisoMin / anisoMax / anisoStep      （列方向）
+level +0x18/+0x1C/+0x20 : numAngle / numScale / numAniso
+level +0x28/+0x30/+0x38 : 该层 angleStep / scaleStep / anisoStep
+```
+
+- 三个算子的区别被压进这组字段：
+  | 算子 | Scale | Aniso |
+  |---|---|---|
+  | find_shape_model | [1,1] | [0,0] |
+  | find_scaled_shape_model | 用户范围 ∩ 模型范围 | [0,0] |
+  | find_aniso_shape_model | 行范围 ∩ 模型范围 | 列范围 ∩ 模型范围 |
+- `anisoMin==0 || anisoMax==0` ⇒ 各向同性，列尺度 = 行尺度。
+- 视角索引：`view = angleIdx + numAngle·(scaleIdx + numScale·anisoIdx)`。
+
+### 5.2 创建侧参数与**自动步长**
+
+`create_scaled_shape_model` 控制参数（0 基）：
+`NumLevels, AngleStart, AngleExtent, AngleStep, ScaleMin, ScaleMax, ScaleStep,
+Optimization, Metric, Contrast, MinContrast`。
+
+`create_aniso_shape_model` 在 Angle* 之后插两段：
+`ScaleRMin, ScaleRMax, ScaleRStep, ScaleCMin, ScaleCMax, ScaleCStep`。
+
+**自动步长（每层重算，已确证）**：
+
+```c
+R2 = max over 区域像素 ((row-cy)^2 + (col-cx)^2);
+
+angleStep = acos(1 - 2/R2);          // 最远点移动 2px 的精确圆心角
+scaleStep = 2 / sqrt(R2);            // 非 aniso：最远点移动 2px 的缩放量
+anisoStepRow = sqrt(2) / sqrt(rowR2);// aniso 行方向（⚠️ rowR2 取行向最大偏移²）
+anisoStepCol = sqrt(2) / sqrt(colR2);// aniso 列方向
+```
+
+物理含义：**“当模型被缩放/旋转时，离参考点最远的那个特征点最多移动 2 个像素”**
+—— 与 angleStep 的 `acos(1−2/R²)` 同源（弦长 ≈ 2px）。
+
+### 5.3 离散化（每层）
+
+```c
+// 角度：step 钳制 ≤ π/16；逐层翻倍；非全圆 n = round(extent/step)+1，全圆 n = round(extent/step)
+step = min(step, π/16);
+for (level) {
+    if (level > 0) step = min(π/16, 2 * prevStep);
+    n = round(extent / step);
+    if (extent < 2π) { n += 1; step = extent / (n - 1); }
+    else             {         step = extent / n; }
+    n = max(n, 2);
+    level.numAngle = n; level.angleStep = step;
+}
+
+// 尺度 / aniso：完全同构，无 π/16 钳制
+n = round((max - min) / step);  n = max(n, 2);
+step = (max - min) / (n - 1);
+level.numScale = n; level.scaleStep = step;
+
+// 最粗层退化：若 0.5 · 2^(numLevels-1) · step0 > 范围，则该层 n = 1
+```
+
+视角总数 `numAngle × numScale × numAniso`（每层）。
+
+### 5.4 查找侧
+
+1. **范围求交**（否则直接返回无匹配）：
+   ```c
+   if (ScaleMin > model.ScaleMax + eps) return 无匹配;
+   if (model.ScaleMin - eps > ScaleMax) return 无匹配;
+   scaleMin = max(model.ScaleMin, ScaleMin);
+   scaleMax = min(model.ScaleMax, ScaleMax);
+   ```
+   aniso 同理，行/列各自求交；模型 aniso 范围为 0/0 时列范围强制 0/0。
+2. **连续范围 → 索引区间**（`IPComputeLevelRanges` 0x23B94A0）：
+   ```c
+   lo = clamp((int)((scaleMin - model.ScaleMin) / level.scaleStep + 0.5), 0, numScale-1);
+   hi = clamp((int)((scaleMax - model.ScaleMin) / level.scaleStep + 0.5), 0, numScale-1);
+   // 角度同样处理；aniso 用 level.anisoStep / numAniso
+   ```
+3. **粗层**：三层循环 `angle × scale × aniso`，每个组合取一个预生成视角，
+   用同一套 8/16 lane 内核打分。**成本 ∝ 视角数**。
+4. **细化**（`sub_1823BCC40`）：位置 5×5，角度 ±1（环形回绕），行尺度 ±1，列尺度 ±1：
+   - 各向同性：≤ 3 组（角度）；
+   - scaled：≤ 9 组（角度 × 行尺度）；
+   - aniso：≤ 27 组（角度 × 行 × 列）。
+5. **亚像素 LSQ**：未知量 3/4/5 个，采样数 27/81/243：
+   - 4 元（scaled）：`row, col, angle, scale`，行/列尺度得到**相同**增量；
+   - 5 元（aniso）：`row, col, angle, scaleRow, scaleCol`，各用不同换算因子。
+6. **输出**：scaled 多一个 `Scale`；aniso 多 `ScaleRow, ScaleColumn`。
+
+### 5.5 复杂度与开放问题
+
+- 视角数 ≈ 角度数 × 尺度数（× aniso 数）。例：`0.8–1.2`、`scaleStep=0.02` → 21 个尺度；
+  aniso 行/列各 21/18 → 378 个组合。粗层成本 = 视角数 × 位置数 × 点数，
+  因此 aniso 必须依赖粗层的高效剪枝，否则不可接受。
+- ⚠️ **待实测**：用 `halcon_ref` 扩展出 `find_scaled/aniso` 的计时，确认 HALCON
+  在 21 尺度 / 378 aniso 组合下的实际耗时曲线，再决定我们的实现策略
+  （是否也做视角预生成、粗层是否额外降采样）。
+
+### 5.6 落地到本仓库的改造点
+
+| 模块 | 改动 |
+|---|---|
+| `halcon_shape.h` | `CreateParams` 加 6 个尺度字段 + `CreateAnisoShapeModel`；`ShapeModel` 加 6 个 double 与每层 3 个 int/step；`Match` 加 `scale/scaleRow/scaleCol` |
+| `CreateShapeModel` | 自动步长公式换成 acos/2/R/√2/R；逐层离散化 numAngle/numScale/numAniso；`maxRadius` 改为按轴统计 |
+| `makeView` | 支持 `(angle, scale, aniso)`：点变换 `r' = s_r·(cos·r − sin·c)`, `c' = s_c·(sin·r + cos·c)`；KPoint 的整数偏移按缩放后取整 + 双线性权重 |
+| `FindShapeModel` | 增加 scale/aniso 范围参数；范围求交；范围→索引；顶层三层循环；细化 ±1 三维；候选去重加尺度维度 |
+| 亚像素 | LSQ 扩到 4/5 元（81/243 采样）或沿用我们的二次曲面 + ICP（ICP 只需在 2D 刚体上再解尺度） |
+| 结果 NMS | 旋转矩形尺寸按 scale 缩放；aniso 时用行/列两个尺度 |
+| 模型序列化 | 文件格式加版本号与 6 个 double |
+
+---
+
+## 6. 本轮已落地（2026-10-23，`test/test_angle` 驱动）
+
+`test_angle`（550px 瓶盖模板 + 9 张实拍图 + 360° 搜索）暴露了三个结构性问题，
+优先修完后才做微优化：
+
+| # | 改动 | 做法 | 效果 |
+|---|---|---|---|
+| 1 | **层数截断** | 顶层点数 < 8 就丢掉该层（原来 < 6） | 550px 模板 7→6 层，与 HALCON 一致；顶层不再只有 7 个点 |
+| 2 | **点数预算** | 每层 `max(64, 3000>>l)`，超了加大网格重抽 | 瓶盖 L0 17363→2507 点 |
+| 3 | **视图按需生成** | 顶层只建粗网格；每层只建候选的 `j±idxStep`；L0 建 `j, j±1` | `makeView` 从 200ms+ 降到 <2ms |
+| 4 | **HALCON 贪婪阈值** | `min(k·s, k·e+(s−1)n)`，每 8 点检查（§2.5） | Dst10 顶层 9.8→7ms；细层剪枝显著 |
+| 5 | **自动对比度补强** | 弱纹理点 >50% 且原始点 ≥8000 时只留 `≥0.85·P99` 的强边 | test_angle 4/9→9/9，score 0.36–0.93→0.84–0.99 |
+| 6 | **候选名额分档** | ≤600 点：候选 800/细化 600；大模型：128/16 | 大模板细化 20ms→5–7ms；对称件宽角度不退化成 90° |
+| 7 | **ICP 面积预算 + 位置聚类** | ROI >15 万像素跳过 ICP；同 4px 位置只 ICP 最优假设 | 大模板 ICP 18ms→~1ms；圆环 314→~161 次 |
+
+实测（同机）：
+
+| 用例 | 改前 | 改后 | HALCON |
+|---|---|---|---|
+| test_angle（360°） | 250–306ms，4/9 | **16–22ms，9/9** | 7.4ms，8/9 |
+| Dst10/Src10（14 角度 / 200 候选） | 43.5ms，161 | **35–39ms，161** | 26–29ms，152 |
+| case2（40 角度） | 8ms，5/5 对照 | 7–9ms，5/5 对照 | 3.1ms |
+| 自检 / demo | PASS / 48+18 | PASS / 48+18 | — |
+
+剩余差距与未落地项：
+
+1. **梯度仍是 float32 双平面**（P0-1）：int16 需要内核每次 load 多两条转换指令，
+   对本机（无 AVX-512）是净亏还是净赚尚未实测；目前梯度仍占 Dst10 的 ~45%。
+2. **大模板的 refine 仍是主要成本**（test_angle 5–7ms）：每个候选 75 次全分数
+   打分，受限于点数 × 候选数；HALCON 靠更小的模型点集（其 Optimization 抽样）
+   把这里压低。
+3. **结果 NMS 我们比 HALCON 快**（1.4 vs 5.5ms），不需要动。
+4. scaled / aniso 仍未实现（§5 已梳理清楚）。
+
+---
+
+## 7. 证据索引
+
+| 主题 | 文档（`rea/_work/halcon_decomp/final/source/hlib/matching/`） |
+|---|---|
+| 创建侧全流程、自动步长公式 | `IPFinishShapeModelSub.analysis.md` §3.4 |
+| 贪婪度阈值表 | `Greediness.analysis.md` §4 |
+| 主匹配编排、角度分段 | `IPMatchShapeSimilarity.analysis.md` |
+| 线程流水线与打分核心 | `IPMatchShapeWorker.analysis.md` |
+| 亚像素 LSQ（2–5 元） | `SubPixelLeastSquares.analysis.md` |
+| scaled / aniso | `ScaledAnisoMatching.analysis.md` |
+| NMS | `MatchResultNMS.analysis.md` |
+| SIMD 分派（SSE/AVX/AVX-512） | `SIMD_vectorization_analysis.md` |
+| 原理与分数定义 | `ShapeMatching.principles.md` |
+| 全流程状态图 | `ShapeMatching.pipeline.md` |
