@@ -60,6 +60,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -69,6 +70,7 @@
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -86,6 +88,107 @@ bool sbmDebug()
 {
     static const bool v = std::getenv("SBM_DEBUG") != nullptr;
     return v;
+}
+
+/// find_shape_model 的 SubPixel 参数（HALCON 支持一个字符串元组）。
+///   none / false
+///   interpolation / true
+///   least_squares / least_squares_high / least_squares_very_high
+///   least_squares_<N>            (N = 1..100)
+///   max_deformation <D>          (D = 0..32，可与上面的模式组合)
+struct SubPixelSpec
+{
+    bool enabled = false;       ///< 是否做亚像素
+    bool leastSquares = false;  ///< true = 点到线最小二乘（ICP）；false = 仅分数面插值
+    int accuracy = 1;           ///< least_squares 的精度档（1/2/3/N）
+    int maxDeformation = 0;     ///< 允许的法向形变（像素）
+};
+
+SubPixelSpec parseSubPixel(const std::string& s)
+{
+    SubPixelSpec r;
+    std::string norm = s;
+    for (char& c : norm)
+        if (c == ',')
+            c = ' ';
+    std::istringstream iss(norm);
+    std::string tok;
+    bool sawMode = false;
+    while (iss >> tok)
+    {
+        std::transform(tok.begin(), tok.end(), tok.begin(),
+                       [](unsigned char c) { return (char)std::tolower(c); });
+        if (tok == "none" || tok == "false")
+        {
+            r.enabled = false;
+            r.leastSquares = false;
+            r.accuracy = 1;
+            sawMode = true;
+        }
+        else if (tok == "interpolation" || tok == "true")
+        {
+            r.enabled = true;
+            r.leastSquares = false;
+            r.accuracy = 1;
+            sawMode = true;
+        }
+        else if (tok == "least_squares")
+        {
+            r.enabled = true;
+            r.leastSquares = true;
+            r.accuracy = 1;
+            sawMode = true;
+        }
+        else if (tok == "least_squares_high")
+        {
+            r.enabled = true;
+            r.leastSquares = true;
+            r.accuracy = 2;
+            sawMode = true;
+        }
+        else if (tok == "least_squares_very_high")
+        {
+            r.enabled = true;
+            r.leastSquares = true;
+            r.accuracy = 3;
+            sawMode = true;
+        }
+        else if (tok.rfind("least_squares_", 0) == 0)
+        {
+            const std::string num = tok.substr(14);
+            char* end = nullptr;
+            const long v = std::strtol(num.c_str(), &end, 10);
+            if (end == num.c_str() || *end != '\0' || v <= 0)
+                throw std::invalid_argument("halcon_shape: invalid SubPixel " + s);
+            r.enabled = true;
+            r.leastSquares = true;
+            r.accuracy = (int)std::min<long>(v, 100);
+            sawMode = true;
+        }
+        else if (tok == "max_deformation")
+        {
+            std::string num;
+            if (!(iss >> num))
+                throw std::invalid_argument("halcon_shape: invalid SubPixel " + s);
+            char* end = nullptr;
+            const long v = std::strtol(num.c_str(), &end, 10);
+            if (end == num.c_str() || *end != '\0' || v < 0 || v > 32)
+                throw std::invalid_argument("halcon_shape: invalid SubPixel " + s);
+            r.maxDeformation = (int)v;
+            // 只给形变、没给模式时，按最小二乘 + 形变处理（HALCON 推荐组合）
+            if (!sawMode)
+            {
+                r.enabled = true;
+                r.leastSquares = true;
+                r.accuracy = 1;
+            }
+        }
+        else
+        {
+            throw std::invalid_argument("halcon_shape: unsupported SubPixel value " + tok);
+        }
+    }
+    return r;
 }
 
 double nowMs()
@@ -1454,7 +1557,8 @@ inline bool solveSmall(int n, double A[5][5], const double b[5], double x[5])
  */
 inline Pose refinePose(const std::vector<ModelPoint>& pts, const EdgeGrid& grid, Pose p,
                        double maxCorrespond, int scaleParams = 0, double sMinR = 1.0,
-                       double sMaxR = 1.0, double sMinC = 1.0, double sMaxC = 1.0)
+                       double sMaxR = 1.0, double sMinC = 1.0, double sMaxC = 1.0,
+                       int accuracy = 1, int maxDeformation = 0)
 {
     const int n = (int)pts.size();
     if (n < 6)
@@ -1463,9 +1567,18 @@ inline Pose refinePose(const std::vector<ModelPoint>& pts, const EdgeGrid& grid,
         p.scaleC = p.scaleR;
 
     const int np = 3 + scaleParams;
+    // accuracy 控制"迭代细化"的轮数：least_squares=1、high=2、very_high=3、
+    // least_squares_N=N。每轮缩小对应半径，后一轮在前一轮位姿上继续收敛。
+    const int rounds = std::max(1, std::min(accuracy, 10));
+    bool stop = false;
 
-    for (int iter = 0; iter < 15; ++iter)
+    for (int round = 0; round < rounds && !stop; ++round)
     {
+        const double corrRadius =
+            std::max(std::max(1.0, maxCorrespond - 0.75 * round),
+                     maxDeformation > 0 ? 1.0 + 0.5 * maxDeformation : 0.0);
+        for (int iter = 0; iter < 15; ++iter)
+        {
         const double ca = std::cos(p.angle), sa = std::sin(p.angle);
         double A[5][5] = {{0}};
         double b[5] = {0};
@@ -1477,12 +1590,22 @@ inline Pose refinePose(const std::vector<ModelPoint>& pts, const EdgeGrid& grid,
             const double sr0 = p.scaleR * mp.row, sc0 = p.scaleC * mp.col;
             const double pr = p.row + (-sa * sc0 + ca * sr0);
             const double pc = p.col + (ca * sc0 + sa * sr0);
-            const int ei = grid.nearest(pr, pc, maxCorrespond);
+            const int ei = grid.nearest(pr, pc, corrRadius);
             if (ei < 0)
                 continue;
             const ImageEdge& e = grid.edge(ei);
 
             const double res = e.nRow * (e.row - pr) + e.nCol * (e.col - pc);
+            // max_deformation：大残差视为"局部形变"，用 Huber 权降权，
+            // 不让它把整体位姿拉走。
+            double w = 1.0;
+            if (maxDeformation > 0)
+            {
+                const double c = 1.0 + 0.5 * maxDeformation;
+                const double ar = std::fabs(res);
+                if (ar > c)
+                    w = c / ar;
+            }
             double J[5];
             J[0] = -e.nRow;  // dRow
             J[1] = -e.nCol;  // dCol
@@ -1504,14 +1627,17 @@ inline Pose refinePose(const std::vector<ModelPoint>& pts, const EdgeGrid& grid,
 
             for (int r = 0; r < np; ++r)
             {
-                b[r] -= J[r] * res;
+                b[r] -= w * J[r] * res;
                 for (int c = r; c < np; ++c)
-                    A[r][c] += J[r] * J[c];
+                    A[r][c] += w * J[r] * J[c];
             }
             ++used;
         }
         if (used < 6)
+        {
+            stop = true;
             break;
+        }
         for (int r = 0; r < np; ++r)
             for (int c = 0; c < r; ++c)
                 A[r][c] = A[c][r];
@@ -1525,7 +1651,10 @@ inline Pose refinePose(const std::vector<ModelPoint>& pts, const EdgeGrid& grid,
 
         double x[5] = {0};
         if (!solveSmall(np, A, b, x))
+        {
+            stop = true;
             break;
+        }
 
         const double posStep = std::sqrt(x[0] * x[0] + x[1] * x[1]);
         const double k = (posStep > 2.0) ? 2.0 / posStep : 1.0;
@@ -1551,6 +1680,7 @@ inline Pose refinePose(const std::vector<ModelPoint>& pts, const EdgeGrid& grid,
 
         if (posStep < 1e-4 && std::fabs(x[2]) < 1e-6 && dScale < 1e-6)
             break;
+        }
     }
     return p;
 }
@@ -1605,7 +1735,8 @@ inline float scoreViewScalar(const View& v, const float* gx, const float* gy, in
 /// 连续位姿打分（子像素输出用）：按解析缩放/旋转 + 双线性采样，不依赖预生成视图。
 inline float scoreContinuous(const std::vector<ModelPoint>& pts, const cv::Mat& gxP,
                              const cv::Mat& gyP, int stride, double row, double col, double ang,
-                             double scaleR, double scaleC, int pad, float minContrast2, int mode)
+                             double scaleR, double scaleC, int pad, float minContrast2, int mode,
+                             int maxDeform = 0)
 {
     const int n = (int)pts.size();
     if (n <= 0)
@@ -1616,6 +1747,19 @@ inline float scoreContinuous(const std::vector<ModelPoint>& pts, const cv::Mat& 
     const double invC = (scaleC > 1e-12) ? 1.0 / scaleC : 1.0;
     const float* gp = gxP.ptr<float>(0);
     const float* hp = gyP.ptr<float>(0);
+    const int rows = gxP.rows, cols = gxP.cols;
+    auto sample = [&](double rr, double cc, float& vx, float& vy) {
+        rr = std::max(0.0, std::min((double)rows - 2.0, rr));
+        cc = std::max(0.0, std::min((double)cols - 2.0, cc));
+        const int r0 = (int)std::floor(rr), c0 = (int)std::floor(cc);
+        const float fr = (float)(rr - r0), fc = (float)(cc - c0);
+        const int idx = r0 * stride + c0;
+        vx = (1 - fc) * (1 - fr) * gp[idx] + fc * (1 - fr) * gp[idx + 1] +
+             (1 - fc) * fr * gp[idx + stride] + fc * fr * gp[idx + stride + 1];
+        vy = (1 - fc) * (1 - fr) * hp[idx] + fc * (1 - fr) * hp[idx + 1] +
+             (1 - fc) * fr * hp[idx + stride] + fc * fr * hp[idx + stride + 1];
+    };
+
     float sum = 0.f;
     for (int i = 0; i < n; ++i)
     {
@@ -1624,13 +1768,8 @@ inline float scoreContinuous(const std::vector<ModelPoint>& pts, const cv::Mat& 
         const double pr = row + (-sa * sc0 + ca * sr0);
         const double pc = col + (ca * sc0 + sa * sr0);
         const double rr = pr + pad, cc = pc + pad;
-        const int r0 = (int)std::floor(rr), c0 = (int)std::floor(cc);
-        const float fr = (float)(rr - r0), fc = (float)(cc - c0);
-        const int idx = r0 * stride + c0;
-        const float vx = (1 - fc) * (1 - fr) * gp[idx] + fc * (1 - fr) * gp[idx + 1] +
-                         (1 - fc) * fr * gp[idx + stride] + fc * fr * gp[idx + stride + 1];
-        const float vy = (1 - fc) * (1 - fr) * hp[idx] + fc * (1 - fr) * hp[idx + 1] +
-                         (1 - fc) * fr * hp[idx + stride] + fc * fr * hp[idx + stride + 1];
+        float vx, vy;
+        sample(rr, cc, vx, vy);
         const float m2 = vx * vx + vy * vy;
         if (m2 > minContrast2)
         {
@@ -1652,10 +1791,33 @@ inline float scoreContinuous(const std::vector<ModelPoint>& pts, const cv::Mat& 
                 mdr = -sa * p.dCol + ca * p.dRow;
                 mdc = ca * p.dCol + sa * p.dRow;
             }
-            float dot = (float)(mdr * vy + mdc * vx);
+
+            float dot = (float)(mdr * vy + mdc * vx) * (1.f / std::sqrt(m2));
             if (mode == kLocal)
                 dot = std::fabs(dot);
-            sum += dot * (1.f / std::sqrt(m2));
+            if (maxDeform > 0)
+            {
+                // 沿模型法向允许 ±D 像素的局部形变：取该范围内最好的方向匹配。
+                // 这是 HALCON max_deformation 的"更多模型点能找到对应边缘"语义。
+                float best = dot;
+                for (int t = -maxDeform; t <= maxDeform; ++t)
+                {
+                    if (t == 0)
+                        continue;
+                    float sx, sy;
+                    sample(rr + t * mdr, cc + t * mdc, sx, sy);
+                    const float sm2 = sx * sx + sy * sy;
+                    if (sm2 <= minContrast2)
+                        continue;
+                    float d = (float)(mdr * sy + mdc * sx) * (1.f / std::sqrt(sm2));
+                    if (mode == kLocal)
+                        d = std::fabs(d);
+                    if (d > best)
+                        best = d;
+                }
+                dot = best;
+            }
+            sum += dot;
         }
     }
     return finalizeScore(sum, n, mode);
@@ -2803,7 +2965,8 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
     for (size_t i = 0; i < finalPoses.size(); ++i)
         finalPoses[i].score = -1;
 
-    const bool doSubpixel = (subPixel != "none");
+    const SubPixelSpec subSpec = parseSubPixel(subPixel);
+    const bool doSubpixel = subSpec.enabled;
 
     {
         // 第 0 层：每个候选的 (角度, 行尺度, 列尺度) 及其 ±1 邻居
@@ -2950,7 +3113,7 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
             {
                 const float sCont = scoreContinuous(model.levels[0].points, gxP[0], gyP[0],
                                                     strideP[0], nr, nc, na, nsr, nsc, padP[0],
-                                                    minContrast2, mode);
+                                                    minContrast2, mode, subSpec.maxDeformation);
                 if (sCont >= c.score)
                 {
                     out.row = nr;
@@ -2984,7 +3147,7 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
     // ---------------- 亚像素第二级：Top-K 的局部点到线 ICP（可同时解尺度）
     const int halfIcp = (int)std::ceil(model.maxRadius * maxAbsScale) + 12;
     const double roiAreaIcp = (2.0 * halfIcp + 1.0) * (2.0 * halfIcp + 1.0);
-    if (doSubpixel && subPixel != "interpolation" && roiAreaIcp <= 150000.0)
+    if (doSubpixel && subSpec.leastSquares && roiAreaIcp <= 150000.0)
     {
         std::sort(finalPoses.begin(), finalPoses.end());
         const double eLow = model.contrastLowUsed * 0.5;
@@ -3042,7 +3205,8 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
             EdgeGrid grid(edges, roiUsed);
             Pose q = refinePose(model.levels[0].points, grid, p, 3.0, scaleParams, effScaleLo,
                                 effScaleHi, useAniso ? effAnisoLo : effScaleLo,
-                                useAniso ? effAnisoHi : effScaleHi);
+                                useAniso ? effAnisoHi : effScaleHi, subSpec.accuracy,
+                                subSpec.maxDeformation);
             if (angleStepEff <= 1e-12)
                 q.angle = angleStart;
             else
@@ -3050,7 +3214,8 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
 
             const float s =
                 scoreContinuous(model.levels[0].points, gxP[0], gyP[0], strideP[0], q.row, q.col,
-                                q.angle, q.scaleR, q.scaleC, padP[0], minContrast2, mode);
+                                q.angle, q.scaleR, q.scaleC, padP[0], minContrast2, mode,
+                                subSpec.maxDeformation);
             if (s >= p.score - 0.003f)
             {
                 q.score = s;

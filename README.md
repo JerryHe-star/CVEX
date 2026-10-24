@@ -29,7 +29,8 @@ halcon match solution guide for how to select matching methods([halcon documenta
 |---|---|---|---|
 | **形状匹配**（Linemod） | `shape_model.h` | `line2Dup.*` → `match::shape` | 梯度方向量化 + 线性内存，对光照变化不敏感 |
 | **NCC** | `ncc/ncc_model.h` | `ncc/*` → `match::ncc` | 金字塔归一化互相关 + SSE2，灰度相关，精度高 |
-| **HALCON 形状匹配** | `halcon_shape/halcon_shape.h` | `halcon_shape/*` → `match::halcon` | 边缘方向点集 + 金字塔 + 预旋转视图 + AVX2（Sobel / NMS / 8 lane 打分）+ 分数曲面/ICP 两级亚像素 + scaled/aniso |
+| **HALCON 形状匹配** | `halcon_shape/halcon_shape.h` | `halcon_shape/*` → `match::halcon` | 边缘方向点集 + 金字塔 + 预旋转视图 + AVX2（Sobel / NMS / 8 lane 打分）+ 分数曲面/ICP 两级亚像素 + scaled/aniso + SubPixel 全模式 |
+| **HALCON NCC** | `halcon_shape/halcon_ncc.h` | `halcon_shape/halcon_ncc.*` → `match::halcon` | 预旋转灰度模板 + 金字塔角度表 + int16/AVX2 点积 + 局部归一化 + 严格早停 + 3×3×3 子像素 |
 
 NCC 内核来自 [Fastest_Image_Pattern_Matching](https://github.com/DennisLiu1993/Fastest_Image_Pattern_Matching)
 （Briechle & Hanebeck 的快速 NCC）。搬过来时只保留了算法本体 `ncc/`，

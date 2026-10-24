@@ -168,7 +168,11 @@ struct Match
  * @param minScore    0~1
  * @param numMatches  最多返回几个；<=0 表示不限制（仍受 maxOverlap 抑制）
  * @param maxOverlap  0~1；>=1 关闭重叠抑制
- * @param subPixel    "none" / "least_squares" / "interpolation"
+ * @param subPixel    HALCON 的 SubPixel 字符串（可用逗号组合）：
+ *                    "none"/"false"、"interpolation"/"true"、
+ *                    "least_squares"、"_high"、"_very_high"、"least_squares_<N>"
+ *                    （N=1..100，>10 按 10 轮），以及 "max_deformation <D>"（D=0..32）
+ *                    例："least_squares,max_deformation 2"
  * @param numLevels   使用的金字塔层数；0 = 用模型的全部层
  * @param greediness  0~1
  */

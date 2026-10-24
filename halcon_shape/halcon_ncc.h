@@ -1,0 +1,157 @@
+#ifndef SHAPE_BASED_MATCHING_HALCON_NCC_H
+#define SHAPE_BASED_MATCHING_HALCON_NCC_H
+
+// 按 HALCON 20.11 的 create_ncc_model / find_ncc_model 反编译结果实现的
+// 归一化互相关（NCC）模板匹配。
+//
+// 与反编译一致的要点（见 NCC.analysis.md）：
+//   · 训练时**预生成旋转模板**（每个离散角度一份），查找时不再旋转搜索图；
+//   · 金字塔 + 每层角度表，角度步长逐层翻倍，上限 π/16（11.25°）；
+//   · 查找时按层从粗到细，粗层全角度、细层只对候选做 ±1 角度与局部位置；
+//   · 局部窗口均值/方差归一化；子像素 3×3×3 分数曲面。
+//
+// 查找路径的工程化实现：
+//   · 模板量化成 int16，用 AVX2 `_mm256_madd_epi16` 做 16 lane 点积（同 HALCON
+//     的 vpmaddwd 思路）；细化阶段用剩余能量上界做严格早停；
+//   · 局部 ΣI/ΣI² 在 patch 内联扫描计算（需要早停时先求和，再带剪枝算点积），
+//     不再为每层建积分图；只有顶层建一张小积分图供全图 mean/1σ 使用；
+//   · 顶层把分数图、阈值、3×3 局部极大融合成滚动行扫描，AVX2 计算；
+//   · 同一帧上多次 find 可用 NccSearchCache 复用金字塔。
+//
+// 与 HALCON 的差异：
+//   · HALCON 每个视角还做训练期自标定并把 (Δrow,Δcol,Δangle) 存进记录；
+//     本实现当前不做自标定（旋转矩阵解析结果已足够，见 README 对照）；
+//   · 不支持 OpenCL / 多设备。
+//
+// NCC 只做旋转，不做缩放；角度单位弧度，逆时针为正，Row/Column 是模板中心。
+
+#include <opencv2/core.hpp>
+
+#include <string>
+#include <vector>
+
+#ifndef SBM_EXPORTS
+#define SBM_EXPORTS
+#endif
+
+namespace match {
+namespace halcon {
+
+/// 建模参数（对应 create_ncc_model）
+struct NccCreateParams
+{
+    int numLevels = 0;          ///< 0 = auto（floor(log2(max_extent))-2）
+    double angleStart = 0.0;    ///< 弧度
+    double angleExtent = 0.0;   ///< 弧度；0 = 只训练一个角
+    double angleStep = 0.0;     ///< 弧度；0 = auto（= 2 / 模型最大半径）
+    std::string metric = "use_polarity";  ///< use_polarity / ignore_global_polarity
+    cv::Rect roi;               ///< 模板 ROI；空 = 整幅图像
+};
+
+/// 一个预生成旋转模板（对应 HALCON 的每角度 pattern）
+struct NccPattern
+{
+    cv::Mat templ;              ///< CV_32F；已减去均值并归一化到 ‖T‖=1
+    cv::Mat templI16;           ///< CV_16S；templ 的 int16 量化（AVX2 madd 点积用）
+    double qScale = 1.0;        ///< templ ≈ templI16 / qScale
+    std::vector<double> rowEnergy; ///< 量化系数的逐行累计能量（早停上界用）
+    std::vector<double> rowSum;    ///< 量化系数的逐行前缀和（中心化早停用）
+    double energyTotal = 0.0;   ///< 量化系数总能量（≈1）
+    double angle = 0.0;         ///< 名义角度（弧度）
+    double sumT = 0.0;          ///< 均值残差（数值上接近 0）
+    double normT = 0.0;         ///< sqrt(Σ T²)，templ 已归一化后为 1
+};
+
+struct NccLevel
+{
+    int level = 0;
+    cv::Mat templ;              ///< 该层模板（CV_8U），用于尺寸判断与调试
+    int numAngle = 1;
+    double angleStep = 0.0;
+    std::vector<NccPattern> patterns;
+};
+
+struct NccModel
+{
+    std::vector<NccLevel> levels;
+    double originRow = 0.0;     ///< 参考点（模板 ROI 中心）
+    double originCol = 0.0;
+    int templateWidth = 0;
+    int templateHeight = 0;
+    double angleStart = 0.0;
+    double angleExtent = 0.0;
+    double angleStep = 0.0;     ///< 第 0 层角度步长
+    std::string metric = "use_polarity";
+
+    void save(const std::string& path) const;
+    static NccModel load(const std::string& path);
+};
+
+struct NccMatch
+{
+    double row = 0.0;     ///< 模板中心
+    double col = 0.0;
+    double angle = 0.0;   ///< 弧度
+    double score = 0.0;   ///< 0~1
+};
+
+/**
+ * 预构建的搜索图像金字塔（对应同一帧上多次 find_ncc_model 的场景）。
+ *
+ * 用法：每换一帧调用 prepare(image, levels)，之后在同一帧上可以多次调用
+ * FindNccModel(..., cache)，省掉灰度化 / 金字塔 / 顶层浮点图（实测 0.5–2ms）。
+ * prepare 之后若原地修改了图像内容，必须重新 prepare；Find 会校验尺寸与层数。
+ */
+struct NccSearchCache
+{
+    /// 预构建灰度金字塔与顶层浮点图；levels 建议传 model.levels.size()。
+    void prepare(const cv::Mat& image, int numLevels);
+    void clear();
+    bool empty() const { return pyr.empty(); }
+
+    // 以下为实现细节，调用方不要直接改。
+    cv::Size sourceSize;
+    int levels = 0;
+    std::vector<cv::Mat> pyr;       ///< CV_8U 金字塔
+    cv::Mat topF;                   ///< 顶层 CV_32F（matchTemplate 用）
+};
+
+/// 对应 create_ncc_model
+SBM_EXPORTS NccModel CreateNccModel(const cv::Mat& templ, const NccCreateParams& params);
+
+/**
+ * 对应 find_ncc_model。
+ *
+ * @param image       搜索图（CV_8U，可多通道）
+ * @param model       CreateNccModel 的返回值
+ * @param angleStart  弧度；请求范围与模型范围求交
+ * @param angleExtent 弧度
+ * @param minScore    0~1
+ * @param numMatches  最多返回几个；<=0 表示不限制
+ * @param maxOverlap  0~1；>=1 关闭重叠抑制
+ * @param subPixel    "none"/"false" 或 "interpolation"/"true"/"least_squares"
+ *                    （NCC 的 HALCON 文档只区分 true/false；least_squares 是兼容别名）
+ * @param numLevels   使用的金字塔层数；0 = 模型全部层
+ */
+SBM_EXPORTS std::vector<NccMatch> FindNccModel(const cv::Mat& image, const NccModel& model,
+                                               double angleStart, double angleExtent,
+                                               double minScore, int numMatches = 1,
+                                               double maxOverlap = 0.5,
+                                               const std::string& subPixel = "interpolation",
+                                               int numLevels = 0);
+
+/**
+ * 复用 NccSearchCache 的 find。image 只用于校验尺寸（prepare 之后同一帧）；
+ * numLevels 不能超过 cache.prepare 时传入的层数。
+ */
+SBM_EXPORTS std::vector<NccMatch> FindNccModel(const cv::Mat& image, const NccModel& model,
+                                               double angleStart, double angleExtent,
+                                               double minScore, int numMatches,
+                                               double maxOverlap, const std::string& subPixel,
+                                               int numLevels,
+                                               const NccSearchCache& cache);
+
+} // namespace halcon
+} // namespace match
+
+#endif // SHAPE_BASED_MATCHING_HALCON_NCC_H

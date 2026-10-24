@@ -5,11 +5,12 @@ Hex-Rays 反编译）复现了 `create_shape_model` / `find_shape_model` 的边�
 与仓库里原有的 `line2Dup.cpp`（Linemod）是**两套独立算法**。
 
 ```
-halcon_shape.h                    公开接口
-halcon_shape.cpp                  实现（~2100 行，AVX2 + OpenMP）
-halcon_shape_test.cpp             自检 + 与真实 HALCON 的对照工具
+halcon_shape.h                    形状匹配公开接口
+halcon_shape.cpp                  形状匹配实现（AVX2 + OpenMP）
+halcon_ncc.h / halcon_ncc.cpp     HALCON 风格 NCC（预旋转模板 + int16/AVX2 + 局部归一化）
+halcon_shape_test.cpp             自检 + 两种算法的对照工具（--ncc 切 NCC）
 HALCON_GAP_AND_SPEEDUP.md         与反编译的逐项对比、速度差距归因、提速清单、
-                                  scaled/aniso 的反编译结论与实现记录
+                                  scaled/aniso、NCC 与 SubPixel 的实现记录
 ```
 
 ## 1. 从反编译代码里能确定的（本实现照抄）
@@ -94,15 +95,26 @@ Score = (1/n) · Σ cos(φ_model_i − φ_image_i)
    已确证）：`g'=min(g,0.99999988)`、`e=(1-g'·s)/(1-g')`、
    `thr(k)=min(k·s, k·e+(s-1)·n)`，每 8 点查一次。旧公式
    `s·n-(n-k)(2-g)` 几乎不剪枝，细层慢 2–4 倍；`SBM_GREEDY_LINEAR=1` 可切回。
-5. **亚像素**：第一级 3×3×3 分数曲面 LSQ，第二级对 Top-K 候选做局部
-   点到线 ICP；后者是实拍件位置/角度精度（case2 主匹配 0.009px）的关键。
-   大模板（ROI > 15 万像素）跳过 ICP：单候选要提 60 万像素的 ROI 边缘、实测
-   4ms，而位姿只改善 0.05–0.2px。
+5. **亚像素 / SubPixel 模式**：完整支持 HALCON 的字符串组合。
+   - `none` / `false`：只用离散网格位姿；
+   - `interpolation` / `true`：3×3×3 分数曲面二次拟合（位置/角度/尺度），
+     不做点到线 ICP；
+   - `least_squares`：分数曲面 + Top-K 的局部点到线 ICP（实拍件精度关键）；
+   - `least_squares_high` / `least_squares_very_high` / `least_squares_<N>`：
+     在 `least_squares` 基础上做 2 / 3 / N 轮 ICP，对应半径逐轮收紧
+     （N 超过 10 按 10 轮执行；ICP 已收敛时几种档位的最终位姿可能相同）；
+   - `max_deformation <D>`（D=0..32）：ICP 的对应半径放宽到 D，并用
+     Huber 权降权大残差；最终打分沿模型法向在 ±D 内取最好的方向匹配，
+     因此形变件的分数会升高（与 HALCON 文档一致）。
+     例：`"least_squares,max_deformation 2"`。
+   第一级 3×3×3 分数曲面仍是所有 least-squares 模式的基础；大模板
+   （ROI > 15 万像素）跳过 ICP。
 6. **scaled / aniso**：已实现（2026-10-23）。变换顺序与 HALCON 文档一致——
    先在模型坐标系按 `(ScaleRow, ScaleColumn)` 缩放，再旋转；法向按 `R·S⁻¹`
    变换。自动步长用反编译公式 `2/R`、`√2/R_row`、`√2/R_col`，逐层翻倍；
    查找时按「角度 × 行尺度 × 列尺度」三维网格逐层细化，亚像素 LSQ 扩到
-   4/5 元（81/243 样本），ICP 同时解尺度。**不做** deformation。
+   4/5 元（81/243 样本），ICP 同时解尺度。deformation 与 scaled/aniso 可
+   组合使用。
 7. **候选名额按位置轮转**：角度范围宽时（例如 0–360°），同一个目标会产生
    几十个角度副本，若直接按分数截断全局候选，少数目标会吃光名额、其余目标
    在细化前就被丢掉（实测 161 个环只剩 93–115 个）。`pickByPosition()` 先给
@@ -176,6 +188,27 @@ auto am = match::halcon::CreateAnisoShapeModel(templ, cp);
 auto ar = match::halcon::FindAnisoShapeModel(scene, am, match::deg2rad(-30),
                                              match::deg2rad(60), 0.9, 1.2, 0.8, 1.0, 0.5, 5);
 printf("scaleRow=%.4f scaleCol=%.4f\n", ar[0].scaleRow, ar[0].scaleCol);
+
+// ---- HALCON 风格 NCC（create_ncc_model / find_ncc_model）----
+#include "halcon_shape/halcon_ncc.h"
+match::halcon::NccCreateParams np;
+np.angleStart = match::deg2rad(-180);
+np.angleExtent = match::deg2rad(360);
+np.angleStep = 0.0;                 // auto = 2 / R_max
+np.metric = "use_polarity";
+auto nm = match::halcon::CreateNccModel(templ, np);
+auto nr = match::halcon::FindNccModel(scene, nm, match::deg2rad(-30),
+                                      match::deg2rad(60), 0.5, 5, 0.5,
+                                      "interpolation", 0);
+printf("NCC row=%.3f col=%.3f angle=%.3f score=%.4f\n",
+       nr[0].row, nr[0].col, match::rad2deg(nr[0].angle), nr[0].score);
+
+// 同一帧上多次 find（多个模型 / 多段角度）：金字塔只建一次
+match::halcon::NccSearchCache cache;
+cache.prepare(scene, (int)nm.levels.size());
+auto nr2 = match::halcon::FindNccModel(scene, nm, match::deg2rad(-30),
+                                       match::deg2rad(60), 0.5, 5, 0.5,
+                                       "interpolation", 0, cache);
 ```
 
 命令行（与 `match_cli` 同一套参数）：
@@ -406,7 +439,83 @@ HALCON 在建模时预生成全部视角，我们按需生成，所以大模板�
    HALCON 快 1.5–2×。
 4. **大图 scaled 基本持平**：Dst10 5 个尺度时两边都在 42–49ms（算法内）。
 
-### 5.7 回归
+### 5.7 HALCON 风格 NCC（`halcon_ncc.h/cpp`）
+
+按 `CIPMatchNCC.c` 的反编译结论实现：训练时**预生成每个角度的旋转模板**，
+查找时不旋转搜索图；金字塔每层一张角度表（步长逐层翻倍、上限 π/16）；
+粗层全角度扫分数图，细层只对候选做 3×3 位置 + ±1 角度；局部窗口均值/方差
+归一化；子像素用 3×3×3 分数曲面。
+
+```bash
+halcon_shape_test test/case2/train.png test/case2/test.png --ncc \
+  --angle-start -30 --angle-extent 60 --min-score 0.5 --num-matches 3 \
+  --subpixel interpolation
+
+# 同一帧上多次 find（多模型/多角度区间）：预构建金字塔后复用
+halcon_shape_test test/case2/train.png test/case2/test.png --ncc-cache \
+  --angle-start -30 --angle-extent 60 --min-score 0.5 --num-matches 3 --repeat 5
+```
+
+与 HALCON 20.11 对照（case2，角度 −30°–60°，`SubPixel='true'`）：
+
+| 结果 | HALCON | 本实现 | 偏差 |
+|---|---|---|---|
+| 主匹配 | 294.505, 223.960, -0.0018°, 1.0000 | 294.499, 224.006, 0.0000°, 1.0000 | 0.006 / 0.047px, 0.002° |
+| 弱匹配 1 | 302.153, 869.755, 1.193°, 0.9119 | 302.132, 869.824, 1.181°, 0.9103 | 0.021 / 0.069px, 0.012° |
+| 弱匹配 2 | 296.296, 548.956, 1.568°, 0.6081 | 296.175, 549.024, 1.765°, 0.6041 | 0.121 / 0.068px, 0.196° |
+
+模型参数也对上了：case2 自动 **5 层**、角度步长 **1.106°**（HALCON 1.102°）；
+螺母模板自动 4 层、步长 1.895°（HALCON 1.885°）。
+
+test_scaled（NCC 不抗尺度，只应找到 1.0× 的件）：
+
+| 目标 | HALCON | 本实现 |
+|---|---|---|
+| 螺母 1.0× | 323.487, 526.005, 0.684°, 1.0000 | 323.498, 526.000, 0.086°, 1.0000 |
+| 齿轮 1.0× | 122.011, 299.498, 0.004°, 1.0000 | 122.001, 299.500, 0.001°, 0.9973 |
+
+性能（同机 `--repeat 11` 中位数，本实现含 BGR→GRAY；HALCON 为纯 find）：
+
+| 用例 | 本实现 | 本实现+搜索缓存 | HALCON | 相对 HALCON |
+|---|---|---|---|---|
+| case2 60° | **1.8ms** | **0.9ms** | 3.3ms | 1.8× / 3.7× |
+| case2 360° | **2.0ms** | **1.7ms** | 6.3ms | 3.2× / 3.7× |
+| 螺母 360° | **2.0ms** | **1.5ms** | 5.3ms | 2.7× / 3.5× |
+| 齿轮 360° | **2.6ms** | **2.3ms** | 6.7ms | 2.6× / 2.9× |
+
+建模（learn）：case2 60°/360°、螺母、齿轮分别为 **12.4 / 28.3 / 12.6 / 21.7ms**
+（HALCON 29.8 / 148.5 / 52.0 / 77.1ms）。HALCON 的 find 数字随机型/系统负载有
+10–30% 波动，上表是同一轮对照的代表值；结论是各用例均已快于 HALCON 1.8–3.2×。
+
+已落地的工程化手段：
+1. **预生成旋转模板**：查找时不旋转搜索图，和 HALCON 同构；训练期用
+   `cv::parallel_for_` 并行生成 pattern。
+2. **int16 系数 + AVX2 `_mm256_madd_epi16`**：每个 pattern 按 `max|T|→32767`
+   量化，16 lane 整数点积；累加走 int64/分段 int32，量化误差 <1e-4。
+3. **局部和不再建整幅积分图**：细化/子像素的 `ΣI / ΣI²` 在 patch 内联扫描里
+   用 AVX2 算（`madd(iv,1)` / `madd(iv,iv)`）；不需要早停的窗口（子像素、首个
+   窗口）把求和与点积合并成一次扫描。只有最小的顶层建一张小积分图给全图
+   `mean/1σ` 用。case2 的 prep 从 5.4ms 降到 **0.5ms**。
+4. **融合分数图 + 局部极大**：顶层不再物化每角度的整幅 float 分数图，
+   滚动三行缓冲里完成 `(corr-mean·ΣT)·invStd`、极性、阈值和 3×3 极大（AVX2）。
+5. **点积早停**：用剩余系数能量的 Cauchy-Schwarz 上界逐行剪枝；前缀相关
+   同时做中心化（`dot/K - mean·Σprefix f`），保证上界严格。细化阶段多数
+   非最优窗口在扫几行后就被剪掉。
+6. **OpenMP 并行**：顶层按角度 pattern、细化与子像素按候选并行；只用顶层
+   浮点转换，避免每层 `convertTo` 和积分图的 12B/px 写入。
+7. **候选去重 + 分数余量过滤 + 每位置角度名额**：360° 下避免对称件真角度
+   被挤掉，同时把细化候选从上百个压到几十个。
+8. **细化 3×3 位置**（不是 5×5）+ 层内 ±1 角度：位姿量化误差 ±1，3×3 足够。
+9. **`NccSearchCache`**：同一帧上多次 find 时复用灰度金字塔与顶层浮点图，
+   `prepare` 只做一次（case2 约 0.5ms），后续每次 find 0.9ms 起。
+
+与 HALCON 的差异：
+- 不做每视角训练期自标定（`+200/+208/+216`）——那是精度项，不是速度项；
+- 不做 OpenCL；
+- 单个模型的预旋转模板有 **1GB 上限保护**（NCC 面向小模板；大模板请减小
+  角度范围或改用形状匹配）。
+
+### 5.8 回归
 
 `halcon_shape` 只新增文件，不改动 `line2Dup.cpp` / `shape_model.cpp` 的行为；
 原有 `shape_model_demo`、`ncc_model_demo`、`shape_based_matching_test` 不受影响。

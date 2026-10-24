@@ -11,6 +11,7 @@
 //   --aniso-row-min/max/step、--aniso-col-min/max/step （各向异性缩放）
 
 #include "halcon_shape.h"
+#include "halcon_ncc.h"
 
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -342,6 +343,59 @@ void selfTest()
         }
     }
 
+    // --- HALCON 风格 NCC（预旋转模板 + 金字塔）
+    {
+        std::printf("== NCC（HALCON 风格）==\n");
+        cv::Mat templ = makeTemplateShape(128, "cross");
+        const double trueAngle = 20.0;
+        cv::Mat warped = scaleRotate(templ, trueAngle, 1.0, 1.0);
+        cv::Mat canvas = cv::Mat::zeros(384, 384, CV_8U);
+        place(canvas, warped, 100, 110);
+
+        match::halcon::NccCreateParams np;
+        np.numLevels = 0;
+        np.angleStart = deg2rad(-180);
+        np.angleExtent = deg2rad(360);
+        np.angleStep = 0.0;
+        np.metric = "use_polarity";
+        match::halcon::NccModel nm = match::halcon::CreateNccModel(templ, np);
+
+        std::vector<match::halcon::NccMatch> r = match::halcon::FindNccModel(
+            canvas, nm, deg2rad(10), deg2rad(20), 0.5, 1, 0.5, "interpolation", 0);
+        if (r.empty())
+            check(false, "NCC 找不到匹配");
+        else
+        {
+            std::printf("      得到 (%.3f, %.3f) angle=%.3f° score=%.4f\n", r[0].row, r[0].col,
+                        rad2deg(r[0].angle), r[0].score);
+            check(std::fabs(r[0].row - 163.5) < 1.0, "NCC：行误差 < 1px");
+            check(std::fabs(r[0].col - 173.5) < 1.0, "NCC：列误差 < 1px");
+            check(std::fabs(rad2deg(r[0].angle) - trueAngle) < 0.5, "NCC：角度误差 < 0.5°");
+            check(r[0].score > 0.8, "NCC：分数 > 0.8");
+        }
+
+        const std::string path = "halcon_ncc_roundtrip.tmp";
+        nm.save(path);
+        match::halcon::NccModel nm2 = match::halcon::NccModel::load(path);
+        std::remove(path.c_str());
+        check(nm2.levels.size() == nm.levels.size() &&
+                  nm2.levels[0].numAngle == nm.levels[0].numAngle,
+              "NCC 模型序列化");
+
+        // 搜索缓存：同一帧上第二次 find 复用金字塔，结果必须与普通路径一致。
+        match::halcon::NccSearchCache cache;
+        cache.prepare(canvas, (int)nm.levels.size());
+        std::vector<match::halcon::NccMatch> r2 = match::halcon::FindNccModel(
+            canvas, nm, deg2rad(10), deg2rad(20), 0.5, 1, 0.5, "interpolation", 0, cache);
+        bool same = r2.size() == r.size();
+        if (same && !r.empty())
+            same = std::fabs(r2[0].row - r[0].row) < 1e-6 &&
+                   std::fabs(r2[0].col - r[0].col) < 1e-6 &&
+                   std::fabs(r2[0].angle - r[0].angle) < 1e-6 &&
+                   std::fabs(r2[0].score - r[0].score) < 1e-6;
+        check(same, "NCC 搜索缓存结果一致");
+    }
+
     std::printf("== 自检结果：%s（%d 项失败）==\n", g_fail ? "FAIL" : "PASS", g_fail);
 }
 
@@ -357,6 +411,8 @@ void usage()
         "  --scale-min <f> --scale-max <f> --scale-step <f|auto>     (scaled)\n"
         "  --aniso-row-min <f> --aniso-row-max <f> --aniso-row-step <f|auto>\n"
         "  --aniso-col-min <f> --aniso-col-max <f> --aniso-col-step <f|auto>\n"
+        "  --ncc                     用 HALCON 风格 NCC（create/find_ncc_model）\n"
+        "  --ncc-cache               预构建搜索金字塔并复用（同一帧多次 find）\n"
         "  --selftest\n");
 }
 
@@ -391,6 +447,8 @@ int main(int argc, char** argv)
     double anisoRMin = 0.0, anisoRMax = 0.0, anisoRStep = 0.0;
     double anisoCMin = 0.0, anisoCMax = 0.0, anisoCStep = 0.0;
     bool anisoMode = false;
+    bool nccMode = false;
+    bool nccCacheMode = false;
 
     for (int i = 3; i < argc; ++i)
     {
@@ -420,6 +478,8 @@ int main(int argc, char** argv)
             angleStep = (v == "auto") ? 0.0 : atof(v.c_str());
         }
         else if (k == "--max-overlap") maxOverlap = atof(next().c_str());
+        else if (k == "--ncc") nccMode = true;
+        else if (k == "--ncc-cache") { nccMode = true; nccCacheMode = true; }
         else if (k == "--scale-min") scaleMin = atof(next().c_str());
         else if (k == "--scale-max") scaleMax = atof(next().c_str());
         else if (k == "--scale-step")
@@ -474,6 +534,67 @@ int main(int argc, char** argv)
 
     try
     {
+        if (nccMode)
+        {
+            match::halcon::NccCreateParams np;
+            np.numLevels = numLevels;
+            np.angleStart = deg2rad(angleStart);
+            np.angleExtent = deg2rad(angleExtent);
+            np.angleStep = deg2rad(angleStep);
+            np.metric = metric;
+
+            double t0 = nowMs();
+            match::halcon::NccModel nm = match::halcon::CreateNccModel(templ, np);
+            double tLearn = nowMs() - t0;
+
+            std::printf("MODEL ncc levels=%d angle_start=%.9f angle_extent=%.9f "
+                        "angle_step=%.9f metric=%s  template=%s\n",
+                        (int)nm.levels.size(), nm.angleStart, nm.angleExtent, nm.angleStep,
+                        nm.metric.c_str(), argv[1]);
+            std::printf("MODEL origin row=%.9f col=%.9f\n", nm.originRow, nm.originCol);
+            std::printf("MODEL patterns: ");
+            for (size_t i = 0; i < nm.levels.size(); ++i)
+                std::printf("L%zu=%d ", i, nm.levels[i].numAngle);
+            std::printf(" learn=%.1fms\n", tLearn);
+
+            match::halcon::NccSearchCache nccCache;
+            double tCache = 0;
+            if (nccCacheMode)
+            {
+                t0 = nowMs();
+                nccCache.prepare(search, (int)nm.levels.size());
+                tCache = nowMs() - t0;
+            }
+
+            std::vector<match::halcon::NccMatch> res;
+            double tFind = 0;
+            for (int rep = 0; rep < repeat; ++rep)
+            {
+                t0 = nowMs();
+                if (nccCacheMode)
+                    res = match::halcon::FindNccModel(search, nm, deg2rad(angleStart),
+                                                      deg2rad(angleExtent), minScore, numMatches,
+                                                      maxOverlap, subPixel, numLevels, nccCache);
+                else
+                    res = match::halcon::FindNccModel(search, nm, deg2rad(angleStart),
+                                                      deg2rad(angleExtent), minScore, numMatches,
+                                                      maxOverlap, subPixel, numLevels);
+                tFind = nowMs() - t0;
+                if (repeat > 1)
+                    std::printf("TIME find[%d]=%.1fms\n", rep, tFind);
+            }
+            std::printf("RESULT count=%d\n", (int)res.size());
+            for (const match::halcon::NccMatch& m : res)
+                std::printf("MATCH %.9f %.9f %.9f %.9f\n", m.row, m.col, rad2deg(m.angle),
+                            m.score);
+            if (nccCacheMode)
+                std::printf("TIME learn=%.1fms cache_prepare=%.1fms find=%.1fms\n", tLearn,
+                            tCache, tFind);
+            else
+                std::printf("TIME learn=%.1fms find=%.1fms\n", tLearn, tFind);
+            return 0;
+        }
+
         match::halcon::CreateParams cp;
         cp.angleStart = deg2rad(angleStart);
         cp.angleExtent = deg2rad(angleExtent);

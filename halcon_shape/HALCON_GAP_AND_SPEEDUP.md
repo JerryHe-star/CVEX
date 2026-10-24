@@ -516,7 +516,86 @@ level.numScale = n; level.scaleStep = step;
 44ms 降到 7ms，且自检/对照结果不变。`ignore_global_polarity` 因部分和
 可能变号，仍保持完整打分。
 
-## 8. 证据索引
+## 8. NCC 与 SubPixel 模式（2026-10-24）
+
+### 8.1 `find_shape_model` 的 SubPixel 解析（反编译确证）
+
+`CIPMatchShape.c:4660-4950` 把字符串元组解析成 4 个内部量：
+
+| 字符串 | subpixel | least_squares | accuracy | 说明 |
+|---|---|---|---|---|
+| `none` / `false` | 0 | 0 | — | 离散位姿 |
+| `interpolation` / `true` | 1 | 0 | — | 分数面插值，不做点到线 LSQ |
+| `least_squares` | 1 | 1 | `v119=1` | 点到线最小二乘 |
+| `least_squares_high` | 1 | 1 | `v119=2` | 更高精度 |
+| `least_squares_very_high` | 1 | 1 | `v119=3` | 最高档 |
+| `least_squares_<N>` | 1 | 1 | `v119=N`，钳制 1..100 | 自定义精度 |
+| `max_deformation <D>` | — | — | `v113=D`，钳制 0..32 | 可与上面模式组合 |
+
+这些值随 `IPFindShapeModel` 的参数表传进搜索 core（`CIPMatchShape.c:5030-5060`），
+`SubPixel='interpolation'` 时不做点到线 LSQ；`max_deformation` 会改变分数
+（HALCON 文档明确：允许形变后更多模型点能找到对应边缘，分数可能升高）。
+
+**本实现的映射**：
+- `interpolation` = 3×3×3 分数曲面二次拟合，不做 ICP（已有）；
+- `least_squares` = 分数曲面 + 1 轮点到线 ICP（已有）；
+- `high/very_high/N` = 2/3/N 轮 ICP，每轮把对应半径从 3.0 逐步收紧；
+- `max_deformation D` = ICP 对应半径 `max(3, 1+0.5D)`、大残差 Huber 降权；
+  最终打分沿模型法向在 ±D 内搜索最好的方向匹配，因此形变件分数升高。
+  实测瓶盖弱匹配：0.839（无）→ 0.934（D=2）→ 0.959（D=4）。
+
+⚠️ 未闭环：HALCON 内部对 `v119` 的精确用法（迭代轮数/采样密度）没有逐行
+还原；以上是按"精度档 → 多轮细化"的行为等价实现。`max_deformation` 的
+内部线性系统是否显式包含每点法向位移也未完全确认。
+
+### 8.2 `find_ncc_model`（新模块 `halcon_ncc.h/cpp`）
+
+反编译结论（`NCC.analysis.md`）：训练侧预生成每个离散角度的旋转模板，
+查找侧不再旋转搜索图；金字塔每层 24B 角度表（步长逐层翻倍、上限 π/16）；
+粗层全角度、细层 ±1 角度 + 局部位置；局部窗口归一化；子像素 3×3×3。
+
+本实现：
+- 模型：每层 `{模板, numAngle, angleStep, patterns[]}`；pattern 同时存
+  CV_32F（顶层 matchTemplate 用）和 CV_16S（细层点积用），按 `max|T|→32767`
+  量化，`qScale` 还原，`normT` 用于分母；
+- 自动角度步长 `2/R_max`（case2：1.106°，HALCON 1.102°）；自动层数
+  `floor(log2(max_extent))-2`（case2：5 层，与 HALCON 一致）；
+- 查找：顶层 `matchTemplate(TM_CCORR)` + 共享 `mean/1σ`；细层用
+  AVX2 `madd_epi16` 做 16 lane 点积，局部 `ΣI/ΣI²` 与点积同一次 8U 扫描
+  内联算出（不再为每层建 12B/px 的积分图）；粗层 3×3 局部极大 +
+  位置/角度去重；细层 3×3 位置 × ±1 角度；子像素 3×3×3 二次曲面；
+- 点积早停：剩余系数的 Cauchy-Schwarz 上界（前缀相关做中心化修正），
+  严格剪枝不超过当前 best 的窗口；
+- 顶层分数图不物化：滚动三行缓冲里完成缩放、极性、阈值、3×3 极大（AVX2）；
+- 结果 NMS 用旋转矩形交集/较小面积。
+
+验证（case2，−30°–60°）：主匹配与 HALCON 差 0.006/0.047px、0.002°，
+弱匹配 0.02–0.12px；`--selftest` 的合成 NCC 用例仍 < 0.01px。
+性能（`--repeat 11` 中位数，本实现含 BGR→GRAY）：case2 60° **1.8ms**
+（HALCON 3.3ms）、360° **2.0ms**（HALCON 6.3ms）；test_scaled 螺母
+**2.0ms**（HALCON 5.3ms）、齿轮 **2.6ms**（HALCON 6.7ms）。搜索缓存路径
+进一步到 0.9/1.7/1.5/2.3ms。建模 12.4/28.3/12.6/21.7ms，HALCON 为
+29.8/148.5/52.0/77.1ms。
+
+已落地的工程化提速：
+- int16 系数 + AVX2 `_mm256_madd_epi16`（16 lane），int64/分段 int32 累加；
+- 细层局部和在 patch 内联扫描；无早停的窗口把求和与点积融合在单次 8U 扫描；
+  只有顶层建小积分图（prep 5.4→0.5ms）；
+- 顶层融合分数图 + 阈值 + 3×3 局部极大，滚动三行，不物化整幅 float 图；
+- NCC 点积严格早停（剩余能量上界 + 前缀中心化）；
+- 顶层按 pattern、细化/子像素按候选并行（OpenMP）；训练期 pattern 并行；
+- 候选去重 + 最优分数余量过滤 + 每位置角度名额；
+- 细化 3×3 位置（±1 量化误差足够），不是 5×5；
+- `NccSearchCache`：同一帧多次 find 复用灰度金字塔/顶层浮点图。
+
+剩余/未做：训练期每视角自标定（精度项）、OpenCL、把顶层也改成 int16
+相关（当前顶层已只占 0.5–1.5ms，收益有限）。预旋转模板有 1GB 内存上限
+（NCC 面向小模板）。
+
+与 HALCON 的差异：不做每视角训练期自标定、OpenCL；其余查找路径已对齐，
+速度在本机对照中全面快于 HALCON 1.8–3.2×。
+
+## 9. 证据索引
 
 | 主题 | 文档（`rea/_work/halcon_decomp/final/source/hlib/matching/`） |
 |---|---|
@@ -526,6 +605,8 @@ level.numScale = n; level.scaleStep = step;
 | 线程流水线与打分核心 | `IPMatchShapeWorker.analysis.md` |
 | 亚像素 LSQ（2–5 元） | `SubPixelLeastSquares.analysis.md` |
 | scaled / aniso | `ScaledAnisoMatching.analysis.md` |
+| NCC 创建/查找、与开源实现对比 | `NCC.analysis.md` |
+| SubPixel 字符串解析 | `CIPMatchShape.c:4660-4950` |
 | NMS | `MatchResultNMS.analysis.md` |
 | SIMD 分派（SSE/AVX/AVX-512） | `SIMD_vectorization_analysis.md` |
 | 原理与分数定义 | `ShapeMatching.principles.md` |
