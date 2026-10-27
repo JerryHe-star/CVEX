@@ -51,7 +51,7 @@
 
 #define _CRT_SECURE_NO_WARNINGS
 
-#include "my_shape.h"
+#include "shapeMatch.h"
 
 #include <opencv2/imgproc.hpp>
 #include <opencv2/imgcodecs.hpp>
@@ -81,7 +81,7 @@
 #include <vector>
 
 namespace match {
-namespace my {
+namespace shapeMatch {
 namespace {
 
 const double kPi = 3.14159265358979323846;
@@ -162,7 +162,7 @@ SubPixelSpec parseSubPixel(const std::string& s)
             char* end = nullptr;
             const long v = std::strtol(num.c_str(), &end, 10);
             if (end == num.c_str() || *end != '\0' || v <= 0)
-                throw std::invalid_argument("my_shape: invalid SubPixel " + s);
+                throw std::invalid_argument("shapeMatch: invalid SubPixel " + s);
             r.enabled = true;
             r.leastSquares = true;
             r.accuracy = (int)std::min<long>(v, 100);
@@ -172,11 +172,11 @@ SubPixelSpec parseSubPixel(const std::string& s)
         {
             std::string num;
             if (!(iss >> num))
-                throw std::invalid_argument("my_shape: invalid SubPixel " + s);
+                throw std::invalid_argument("shapeMatch: invalid SubPixel " + s);
             char* end = nullptr;
             const long v = std::strtol(num.c_str(), &end, 10);
             if (end == num.c_str() || *end != '\0' || v < 0 || v > 32)
-                throw std::invalid_argument("my_shape: invalid SubPixel " + s);
+                throw std::invalid_argument("shapeMatch: invalid SubPixel " + s);
             r.maxDeformation = (int)v;
             // 只给形变、没给模式时，按最小二乘 + 形变处理（HALCON 推荐组合）
             if (!sawMode)
@@ -188,7 +188,7 @@ SubPixelSpec parseSubPixel(const std::string& s)
         }
         else
         {
-            throw std::invalid_argument("my_shape: unsupported SubPixel value " + tok);
+            throw std::invalid_argument("shapeMatch: unsupported SubPixel value " + tok);
         }
     }
     return r;
@@ -205,7 +205,7 @@ double nowMs()
 cv::Mat toGray(const cv::Mat& src)
 {
     if (src.empty())
-        throw std::invalid_argument("my_shape: empty image");
+        throw std::invalid_argument("shapeMatch: empty image");
     cv::Mat img;
     if (src.channels() == 1)
         img = src;
@@ -214,7 +214,7 @@ cv::Mat toGray(const cv::Mat& src)
     else if (src.channels() == 4)
         cv::cvtColor(src, img, cv::COLOR_BGRA2GRAY);
     else
-        throw std::invalid_argument("my_shape: unsupported channel count");
+        throw std::invalid_argument("shapeMatch: unsupported channel count");
 
     if (img.depth() != CV_8U)
     {
@@ -434,7 +434,7 @@ EdgeParams autoContrast(const cv::Mat& mag, double minContrastHint)
                 v.push_back(p[c]);
     }
     if (v.empty())
-        throw std::runtime_error("my_shape: template has no gradient");
+        throw std::runtime_error("shapeMatch: template has no gradient");
 
     std::nth_element(v.begin(), v.begin() + v.size() * 9 / 10, v.end());
     const float p90 = v[v.size() * 9 / 10];
@@ -975,11 +975,32 @@ ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params
         roi = cv::Rect(0, 0, gray.cols, gray.rows);
     roi &= cv::Rect(0, 0, gray.cols, gray.rows);
     if (roi.width < 8 || roi.height < 8)
-        throw std::invalid_argument("my_shape: template ROI too small");
+        throw std::invalid_argument("shapeMatch: template ROI too small");
+
+    // 模板 mask：空 = ROI 内全 1；支持整幅 templ 尺寸或 ROI 尺寸。
+    TemplateMask roiMask;
+    if (params.mask.empty())
+    {
+        roiMask = TemplateMask::fullMask(roi.width, roi.height);
+    }
+    else
+    {
+        cv::Mat maskRoi;
+        if (params.mask.size() == templ.size())
+            maskRoi = params.mask(roi);
+        else if (params.mask.size() == roi.size())
+            maskRoi = params.mask;
+        else
+        {
+            cv::resize(params.mask, maskRoi, roi.size(), 0, 0, cv::INTER_NEAREST);
+        }
+        roiMask = TemplateMask::fromMat(maskRoi, roi.width, roi.height);
+    }
 
     ShapeModel model;
     model.templateWidth = roi.width;
     model.templateHeight = roi.height;
+    model.mask = roiMask;
     model.originCol = roi.x + (roi.width - 1) * 0.5;
     model.originRow = roi.y + (roi.height - 1) * 0.5;
     model.metric = params.metric;
@@ -993,7 +1014,7 @@ ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params
         scaleLo = params.scaleMin;
         scaleHi = params.scaleMax;
         if (scaleLo <= 0 || scaleHi <= 0)
-            throw std::invalid_argument("my_shape: scale range must be positive");
+            throw std::invalid_argument("shapeMatch: scale range must be positive");
         if (scaleHi < scaleLo)
             std::swap(scaleLo, scaleHi);
     }
@@ -1004,7 +1025,7 @@ ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params
         anisoLo = params.scaleColMin;
         anisoHi = params.scaleColMax;
         if (scaleLo <= 0 || scaleHi <= 0 || anisoLo <= 0 || anisoHi <= 0)
-            throw std::invalid_argument("my_shape: aniso scale range must be positive");
+            throw std::invalid_argument("shapeMatch: aniso scale range must be positive");
         if (scaleHi < scaleLo)
             std::swap(scaleLo, scaleHi);
         if (anisoHi < anisoLo)
@@ -1023,6 +1044,15 @@ ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params
     // --- 逐层提边缘
     std::vector<cv::Mat> pyr = buildPyramid(gray, levels);
     const int cell = optimizationCell(params.optimization);
+
+    // 把 ROI mask 放回整幅模板坐标，再逐层缩放，用于过滤每层的边缘点。
+    cv::Mat maskFull0 = cv::Mat::zeros(gray.size(), CV_8U);
+    roiMask.toMat().copyTo(maskFull0(roi));
+    TemplateMask maskFull = TemplateMask::fromMat(maskFull0);
+    std::vector<TemplateMask> levelMasks(levels);
+    for (int l = 0; l < levels; ++l)
+        levelMasks[l] = maskFull.resized(pyr[l].cols, pyr[l].rows);
+    const bool maskIsFull = roiMask.full();
 
     std::vector<ModelLevel> modelLevels(levels);
     double maxRadius = 0;
@@ -1099,6 +1129,9 @@ ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params
             const double gc = p.col / scale;
             if (gr < roi.y || gr >= roi.y + roi.height || gc < roi.x || gc >= roi.x + roi.width)
                 continue;
+            if (!maskIsFull &&
+                !levelMasks[l].contains((int)std::lround(p.row), (int)std::lround(p.col)))
+                continue;
             ModelPoint q;
             q.row = (float)(p.row - model.originRow * scale);
             q.col = (float)(p.col - model.originCol * scale);
@@ -1154,7 +1187,7 @@ ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params
     model.minRadius = (minR == std::numeric_limits<double>::max()) ? 0 : minR;
 
     if (model.levels[0].points.empty())
-        throw std::runtime_error("my_shape: no model points extracted");
+        throw std::runtime_error("shapeMatch: no model points extracted");
 
     // --- 每层的最大半径 / 行向、列向最大偏移（自动尺度步长用）
     const int nLevels = (int)model.levels.size();
@@ -2636,14 +2669,14 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
                                       double greediness, bool anisoRequest)
 {
     if (model.levels.empty())
-        throw std::invalid_argument("my_shape: empty model");
+        throw std::invalid_argument("shapeMatch: empty model");
     if (image.empty())
-        throw std::invalid_argument("my_shape: empty search image");
+        throw std::invalid_argument("shapeMatch: empty search image");
 
     const bool useAniso = anisoRequest && model.anisoEnabled;
     if (model.anisoEnabled && !anisoRequest)
         throw std::invalid_argument(
-            "my_shape: aniso model must be searched with FindAnisoShapeModel");
+            "shapeMatch: aniso model must be searched with FindAnisoShapeModel");
 
     // ---------------- 请求范围与模型范围求交（HALCON CIPMatchShape.c:5538 / 6564）
     if (reqScaleMax < reqScaleMin)
@@ -3616,6 +3649,7 @@ void DumpModelPoints(const ShapeModel& model, int level, const std::string& path
 namespace {
 const char kMagicV1[8] = {'H', 'S', 'M', 'O', 'D', 'E', 'L', '1'};
 const char kMagicV2[8] = {'H', 'S', 'M', 'O', 'D', 'E', 'L', '2'};
+const char kMagicV3[8] = {'H', 'S', 'M', 'O', 'D', 'E', 'L', '3'};
 template <typename T>
 void wr(std::ofstream& f, const T& v) { f.write((const char*)&v, sizeof(T)); }
 template <typename T>
@@ -3626,8 +3660,8 @@ void ShapeModel::save(const std::string& path) const
 {
     std::ofstream f(path.c_str(), std::ios::binary);
     if (!f)
-        throw std::runtime_error("my_shape: cannot write " + path);
-    f.write(kMagicV2, 8);
+        throw std::runtime_error("shapeMatch: cannot write " + path);
+    f.write(kMagicV3, 8);
     auto wd = [&](double v) { wr(f, v); };
     wd(originRow); wd(originCol);
     wd(angleStart); wd(angleExtent); wd(angleStep);
@@ -3637,6 +3671,7 @@ void ShapeModel::save(const std::string& path) const
     wd(anisoMin); wd(anisoMax); wd(anisoStep);
     wr(f, (int)(anisoEnabled ? 1 : 0));
     wr(f, (int)templateWidth); wr(f, (int)templateHeight);
+    mask.write(f);
     wr(f, (int)levels.size());
     int ml = (int)metric.size(); wr(f, ml); f.write(metric.data(), ml);
     int ol = (int)optimization.size(); wr(f, ol); f.write(optimization.data(), ol);
@@ -3658,12 +3693,13 @@ ShapeModel ShapeModel::load(const std::string& path)
 {
     std::ifstream f(path.c_str(), std::ios::binary);
     if (!f)
-        throw std::runtime_error("my_shape: cannot read " + path);
+        throw std::runtime_error("shapeMatch: cannot read " + path);
     char magic[8];
     f.read(magic, 8);
-    const bool v2 = std::memcmp(magic, kMagicV2, 8) == 0;
+    const bool v3 = std::memcmp(magic, kMagicV3, 8) == 0;
+    const bool v2 = v3 || std::memcmp(magic, kMagicV2, 8) == 0;
     if (!v2 && std::memcmp(magic, kMagicV1, 8) != 0)
-        throw std::runtime_error("my_shape: bad model file " + path);
+        throw std::runtime_error("shapeMatch: bad model file " + path);
     ShapeModel m;
     auto rdv = [&](double& v) { rd(f, v); };
     rdv(m.originRow); rdv(m.originCol);
@@ -3679,8 +3715,11 @@ ShapeModel ShapeModel::load(const std::string& path)
         m.anisoEnabled = ae != 0;
     }
     int w = 0, h = 0, nl = 0;
-    rd(f, w); rd(f, h); rd(f, nl);
+    rd(f, w); rd(f, h);
     m.templateWidth = w; m.templateHeight = h;
+    if (v3)
+        m.mask = TemplateMask::read(f);
+    rd(f, nl);
     int ml = 0; rd(f, ml); m.metric.resize(ml); f.read(&m.metric[0], ml);
     int ol = 0; rd(f, ol); m.optimization.resize(ol); f.read(&m.optimization[0], ol);
     m.levels.resize(nl);
@@ -3711,5 +3750,5 @@ ShapeModel ShapeModel::load(const std::string& path)
     return m;
 }
 
-} // namespace my
+} // namespace shapeMatch
 } // namespace match

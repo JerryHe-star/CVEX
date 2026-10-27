@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
 """生成 scaled / aniso 回归用的已知缩放场景。
 
-与 my_shape 的变换约定一致：先在模型坐标系按 (ScaleRow, ScaleColumn)
+与 shapeMatch 的变换约定一致：先在模型坐标系按 (ScaleRow, ScaleColumn)
 缩放，再绕图像中心旋转，最后写回同样大小的画布。
 
 用法（在仓库根目录）：
-    python my_match/make_scale_test_images.py
+    python matching/make_scale_test_images.py
 
 输出到 test/test_scale/（该目录在 .gitignore 里，不会入库）。
 """

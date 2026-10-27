@@ -78,6 +78,7 @@ Mat Read_TCHAR (TCHAR* pTChar)
 }
 
 void MouseCall (int event, int x, int y, int flag, void* pUserData);
+void DstMouseCall (int event, int x, int y, int flag, void* pUserData);
 bool GetExeDir (_TCHAR* psz);    // 定義在檔案後段，前面就要用到
 const Scalar colorWaterBlue (230, 255, 102);
 const Scalar colorBlue (255, 0, 0);
@@ -178,6 +179,10 @@ BEGIN_MESSAGE_MAP(CMatchToolDlg, CDialogEx)
 	ON_CBN_SELCHANGE (IDC_COMBO_LAN, &CMatchToolDlg::OnCbnSelchangeComboLan)
 	ON_CBN_SELCHANGE (IDC_COMBO_ALGO, &CMatchToolDlg::OnCbnSelchangeComboAlgo)
 	ON_CBN_SELCHANGE (IDC_COMBO_SCALE_MODE, &CMatchToolDlg::OnCbnSelchangeComboScaleMode)
+	ON_BN_CLICKED (IDC_BTN_DRAW_ROI, &CMatchToolDlg::OnBnClickedDrawRoi)
+	ON_BN_CLICKED (IDC_BTN_MASK_BRUSH, &CMatchToolDlg::OnBnClickedMaskBrush)
+	ON_BN_CLICKED (IDC_BTN_MASK_APPLY, &CMatchToolDlg::OnBnClickedMaskApply)
+	ON_BN_CLICKED (IDC_BTN_MASK_CLEAR, &CMatchToolDlg::OnBnClickedMaskClear)
 END_MESSAGE_MAP()
 
 
@@ -266,6 +271,7 @@ BOOL CMatchToolDlg::OnInitDialog()
 	
 	//滑鼠事件
 	setMouseCallback ("SrcView", MouseCall, (void*)this);
+	setMouseCallback ("DstView", DstMouseCall, (void*)this);
 	//視窗縮放
 	m_font.CreatePointFont (FONT_SIZE, L"Times New Roman", NULL);
 	m_listRect.AddTail (CRect (rect.left, rect.top, rect.Width (), rect.Height () - rectState.Height () * 2));
@@ -321,8 +327,8 @@ BOOL CMatchToolDlg::OnInitDialog()
 			this, IDC_COMBO_ALGO);
 		m_cbAlgo.AddString (L"NCC");
 		m_cbAlgo.AddString (L"Shape (Linemod)");
-		m_cbAlgo.AddString (L"My Shape");
-		m_cbAlgo.AddString (L"My NCC");
+		m_cbAlgo.AddString (L"shapeMatch");
+		m_cbAlgo.AddString (L"nccMatch");
 		m_cbAlgo.SetCurSel (0);
 		m_cbAlgo.SetFont (&m_font);
 		m_iAlgo = 0;
@@ -335,6 +341,7 @@ BOOL CMatchToolDlg::OnInitDialog()
 	// 代價是拖動視窗大小時這一列不跟著跑（Algorithm 下拉框也是這樣）。
 	InitShapeParamControls ();
 	InitScaleParamControls ();
+	InitMaskControls ();
 
 	// SetCurSel 不會觸發 CBN_SELCHANGE，這裡補一次，讓起始狀態（NCC）下
 	// Shape / Scale 的參數框就是灰的，而不是等到用戶切過一次算法才變灰
@@ -362,7 +369,7 @@ HCURSOR CMatchToolDlg::OnQueryDragIcon()
 
 void CMatchToolDlg::OnLoadSrc ()
 {
-	CString szFilter = L"|Bitmap Files(*.bmp)|*.bmpJPG Files (*.jpg)|*.jpg|All Files(*.*)|*.*||";
+	CString szFilter = L"Image Files(*.bmp;*.jpg;*.png)|*.bmp;*.jpg;*.png|All Files(*.*)|*.*||";
 
 	//以Dialog方式開啟檔案
 	CFileDialog fd (true, NULL, NULL, OFN_HIDEREADONLY, szFilter, NULL);
@@ -467,7 +474,7 @@ void CMatchToolDlg::RefreshSrcView ()
 
 
 }
-void CMatchToolDlg::RefreshDstView ()
+void CMatchToolDlg::RefreshDstView (bool bLearn)
 {
 	HWND hWnd = (HWND)cvGetWindowHandle ("DstView");
 	if (!hWnd || m_matDst.empty ())
@@ -482,16 +489,34 @@ void CMatchToolDlg::RefreshDstView ()
 	::GetWindowRect (GetDlgItem (IDC_STATIC_DST_VIEW)->m_hWnd, rect);
 	ScreenToClient (rect);
 	dc->FillRect (CRect (0, 0, rect.Width (), rect.Height ()), &brush);
-	
+
 
 	Mat matResize;
+	Mat dstColor;
+	if (m_matDst.channels () == 1)
+		cvtColor (m_matDst, dstColor, COLOR_GRAY2BGR);
+	else if (m_matDst.channels () == 4)
+		cvtColor (m_matDst, dstColor, COLOR_BGRA2BGR);
+	else
+		dstColor = m_matDst;
 	Size size (int (m_dDstScale * m_matDst.cols), int (m_dDstScale * m_matDst.rows));
-	resize (m_matDst, matResize, size);
+	resize (dstColor, matResize, size);
+
+	// mask 覆盖：被排除的区域染红，便于涂刷时观察。
+	if (!m_matMask.empty () && m_matMask.size () == m_matDst.size ())
+	{
+		Mat maskResize;
+		resize (m_matMask, maskResize, matResize.size (), 0, 0, INTER_NEAREST);
+		Mat red = matResize.clone ();
+		red.setTo (Scalar (0, 0, 255), maskResize == 0);
+		addWeighted (matResize, 0.55, red, 0.45, 0, matResize);
+	}
 	imshow ("DstView", matResize);
 	resizeWindow ("DstView", size.width, size.height);
 
 	::ShowWindow (hWnd, SW_SHOW);
-	LearnPattern ();
+	if (bLearn)
+		LearnPattern ();
 	pWnd->ReleaseDC (dc);
 }
 void CMatchToolDlg::DrawDashLine (Mat& matDraw, Point ptStart, Point ptEnd, Scalar color1, Scalar color2)
@@ -673,9 +698,9 @@ CString CMatchToolDlg::AlgoName () const
 	if (m_iAlgo == 1)
 		return L"Shape (Linemod)";
 	if (m_iAlgo == 2)
-		return L"My Shape";
+		return L"shapeMatch";
 	if (m_iAlgo == 3)
-		return L"My NCC";
+		return L"nccMatch";
 	return L"NCC";
 }
 
@@ -851,6 +876,249 @@ void CMatchToolDlg::InitScaleParamControls ()
 		m_aScaleLabel[i].SetFont (&m_font);
 	for (int i = 0; i < _countof (m_aScaleEdit); ++i)
 		m_aScaleEdit[i].SetFont (&m_font);
+}
+
+void CMatchToolDlg::InitMaskControls ()
+{
+	// 动态建在 Execute 按钮下方、列表框上方（资源是 UTF-16，避免改 .rc）。
+	// 用对话框单位定位：x=445..549、y=125..195 正好在 Execute(y<=123) 与
+	// 列表框(y>=200) 之间。
+	CRect rcGroup (445, 125, 549, 195);
+	MapDialogRect (&rcGroup);
+	m_grpMask.Create (L"Template Mask", WS_CHILD | WS_VISIBLE | BS_GROUPBOX,
+		rcGroup, this, IDC_GROUP_MASK);
+	m_grpMask.SetFont (&m_font);
+
+	const int left = rcGroup.left;
+	const int top = rcGroup.top;
+	const int width = rcGroup.Width ();
+	const int x = left + 4;
+	const int bw = (width - 12) / 2;
+	int y = top + 12;
+	m_btnDrawRoi.Create (L"Draw ROI", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+		CRect (x, y, x + bw, y + 16), this, IDC_BTN_DRAW_ROI);
+	m_btnMaskBrush.Create (L"Brush", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+		CRect (x + bw + 4, y, x + 2 * bw + 4, y + 16), this, IDC_BTN_MASK_BRUSH);
+	y += 20;
+	m_btnMaskApply.Create (L"Apply Mask", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+		CRect (x, y, x + bw, y + 16), this, IDC_BTN_MASK_APPLY);
+	m_btnMaskClear.Create (L"Clear", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+		CRect (x + bw + 4, y, x + 2 * bw + 4, y + 16), this, IDC_BTN_MASK_CLEAR);
+	y += 20;
+	m_ckMaskErase.Create (L"Erase", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+		CRect (x, y, x + bw, y + 14), this, IDC_CHECK_MASK_ERASE);
+	m_ckMaskErase.SetCheck (BST_CHECKED);
+	m_stBrush.Create (L"px", WS_CHILD | WS_VISIBLE | SS_LEFT,
+		CRect (x + bw + 4, y + 2, x + bw + 22, y + 14), this, IDC_STATIC_BRUSH);
+	m_editBrushSize.Create (WS_CHILD | WS_VISIBLE | WS_BORDER | ES_NUMBER | ES_AUTOHSCROLL,
+		CRect (x + bw + 22, y, x + 2 * bw + 4, y + 14), this, IDC_EDIT_BRUSH_SIZE);
+	m_editBrushSize.SetWindowText (L"8");
+
+	CWnd* ctrls[] = { &m_btnDrawRoi, &m_btnMaskBrush, &m_btnMaskApply, &m_btnMaskClear,
+		&m_ckMaskErase, &m_stBrush, &m_editBrushSize };
+	for (CWnd* p : ctrls)
+		p->SetFont (&m_font);
+	UpdateMaskControls ();
+}
+
+void CMatchToolDlg::UpdateMaskControls ()
+{
+	if (!m_btnDrawRoi.GetSafeHwnd ())
+		return;
+	const BOOL bMaskAlgo = (m_iAlgo == 2 || m_iAlgo == 3);
+	m_btnMaskBrush.EnableWindow (bMaskAlgo);
+	m_btnMaskApply.EnableWindow (bMaskAlgo);
+	m_btnMaskClear.EnableWindow (bMaskAlgo);
+	m_ckMaskErase.EnableWindow (bMaskAlgo);
+	m_editBrushSize.EnableWindow (bMaskAlgo);
+	if (!bMaskAlgo)
+	{
+		m_bBrushMode = false;
+		m_bRoiMode = false;
+	}
+}
+
+void CMatchToolDlg::ResetMaskFull ()
+{
+	if (m_matDst.empty ())
+	{
+		m_matMask = cv::Mat ();
+		return;
+	}
+	m_matMask = cv::Mat (m_matDst.size (), CV_8U, cv::Scalar (255));
+}
+
+int CMatchToolDlg::BrushRadius ()
+{
+	CWnd* pEdit = GetDlgItem (IDC_EDIT_BRUSH_SIZE);
+	if (!pEdit)
+		return 4;
+	CString str;
+	pEdit->GetWindowText (str);
+	int v = _wtoi (str);
+	v = std::max (1, std::min (100, v));
+	return std::max (1, v / 2);
+}
+
+void CMatchToolDlg::OnBnClickedDrawRoi ()
+{
+	if (m_matSrc.empty ())
+	{
+		AfxMessageBox (L"请先载入源图（Source）");
+		return;
+	}
+	m_bRoiMode = true;
+	m_bBrushMode = false;
+	m_strAlgoHint = L"ROI: drag a rectangle on the Source image";
+	m_statusBar.SetPaneText (0, m_strAlgoHint);
+}
+
+void CMatchToolDlg::OnBnClickedMaskBrush ()
+{
+	if (m_matDst.empty ())
+	{
+		AfxMessageBox (L"请先创建/载入模板（Dst）");
+		return;
+	}
+	m_bBrushMode = !m_bBrushMode;
+	m_bRoiMode = false;
+	m_btnMaskBrush.SetWindowText (m_bBrushMode ? L"Brush ON" : L"Brush");
+	m_strAlgoHint = m_bBrushMode
+		? L"Brush: drag on the template (Erase checked = remove, right-drag = restore)"
+		: L"Brush off";
+	m_statusBar.SetPaneText (0, m_strAlgoHint);
+}
+
+void CMatchToolDlg::OnBnClickedMaskApply ()
+{
+	if (m_matDst.empty ())
+		return;
+	if (m_matMask.empty () || m_matMask.size () != m_matDst.size ())
+		ResetMaskFull ();
+	// 让 nccMatch 也用新 mask 重建；shapeMatch 在每次 Execute 时本来就会重建。
+	m_nccMatchModel = match::nccMatch::NccModel ();
+	m_iNccMatchLevelsUsed = 0;
+	m_dNccMatchLearnMs = -1.0;
+	LearnPattern ();
+}
+
+void CMatchToolDlg::OnBnClickedMaskClear ()
+{
+	ResetMaskFull ();
+	if (!m_matDst.empty ())
+	{
+		m_nccMatchModel = match::nccMatch::NccModel ();
+		m_iNccMatchLevelsUsed = 0;
+		m_dNccMatchLearnMs = -1.0;
+		RefreshDstView (false);
+		LearnPattern ();
+	}
+}
+
+void CMatchToolDlg::CropTemplateFromRoi (const cv::Rect& rectIn)
+{
+	if (m_matSrc.empty ())
+		return;
+	cv::Rect rect = rectIn & cv::Rect (0, 0, m_matSrc.cols, m_matSrc.rows);
+	if (rect.width < 8 || rect.height < 8)
+	{
+		AfxMessageBox (L"ROI 太小（至少 8x8）");
+		return;
+	}
+	m_matDst = m_matSrc (rect).clone ();
+	ResetMaskFull ();
+	LoadDst ();                  // 清模型 + RefreshDstView(false?) -> LearnPattern
+	m_bBrushMode = true;
+	m_bRoiMode = false;
+	m_btnMaskBrush.SetWindowText (L"Brush ON");
+	UpdateMaskControls ();
+}
+
+void CMatchToolDlg::OnSrcViewMouse (int event, int x, int y)
+{
+	if (!m_bRoiMode)
+		return;
+	if (event == cv::EVENT_LBUTTONDOWN)
+	{
+		m_ptRoiStart = CPoint (x, y);
+		m_ptRoiEnd = m_ptRoiStart;
+		m_bPainting = true;
+	}
+	else if (event == cv::EVENT_MOUSEMOVE && m_bPainting)
+	{
+		m_ptRoiEnd = CPoint (x, y);
+		// OpenCV 没有“按窗口名画矩形”的重载，直接在同窗的 GDI DC 上画橡皮筋。
+		HWND hWnd = (HWND)cvGetWindowHandle ("SrcView");
+		if (hWnd)
+		{
+			CWnd* pWnd = CWnd::FromHandle (hWnd);
+			CDC* pDC = pWnd->GetDC ();
+			if (pDC)
+			{
+				CRect rc (std::min (m_ptRoiStart.x, m_ptRoiEnd.x),
+					std::min (m_ptRoiStart.y, m_ptRoiEnd.y),
+					std::max (m_ptRoiStart.x, m_ptRoiEnd.x),
+					std::max (m_ptRoiStart.y, m_ptRoiEnd.y));
+				pDC->Draw3dRect (rc, RGB (255, 0, 0), RGB (255, 0, 0));
+				pWnd->ReleaseDC (pDC);
+			}
+		}
+	}
+	else if (event == cv::EVENT_LBUTTONUP && m_bPainting)
+	{
+		m_ptRoiEnd = CPoint (x, y);
+		m_bPainting = false;
+		const int x0 = std::min (m_ptRoiStart.x, m_ptRoiEnd.x);
+		const int y0 = std::min (m_ptRoiStart.y, m_ptRoiEnd.y);
+		const int x1 = std::max (m_ptRoiStart.x, m_ptRoiEnd.x);
+		const int y1 = std::max (m_ptRoiStart.y, m_ptRoiEnd.y);
+		const double scale = std::max (1e-9, m_dNewScale);
+		const int scrollX = m_hScrollBar.GetScrollPos ();
+		const int scrollY = m_vScrollBar.GetScrollPos ();
+		cv::Rect rect ((int)std::lround ((x0 + scrollX) / scale),
+			(int)std::lround ((y0 + scrollY) / scale),
+			std::max (1, (int)std::lround ((x1 - x0) / scale)),
+			std::max (1, (int)std::lround ((y1 - y0) / scale)));
+		m_bRoiMode = false;
+		CropTemplateFromRoi (rect);
+		RefreshSrcView ();
+	}
+}
+
+void CMatchToolDlg::OnDstViewMouse (int event, int x, int y)
+{
+	if (!m_bBrushMode || m_matDst.empty () || !m_ckMaskErase.GetSafeHwnd ())
+		return;
+	if (event == cv::EVENT_LBUTTONUP || event == cv::EVENT_RBUTTONUP)
+	{
+		m_bPainting = false;
+		return;
+	}
+	const bool down = event == cv::EVENT_LBUTTONDOWN || event == cv::EVENT_RBUTTONDOWN;
+	const bool move = event == cv::EVENT_MOUSEMOVE;
+	if (move && m_bPainting &&
+		!(GetAsyncKeyState (VK_LBUTTON) & 0x8000) &&
+		!(GetAsyncKeyState (VK_RBUTTON) & 0x8000))
+		m_bPainting = false;
+	if (down)
+		m_bPainting = true;
+	if (!m_bPainting || (!down && !move))
+		return;
+	const double scale = std::max (1e-9, m_dDstScale);
+	const int px = (int)std::lround (x / scale);
+	const int py = (int)std::lround (y / scale);
+	const bool right = (event == cv::EVENT_RBUTTONDOWN) ||
+		(event == cv::EVENT_MOUSEMOVE && (GetAsyncKeyState (VK_RBUTTON) & 0x8000));
+	const bool erase = right ? false : (m_ckMaskErase.GetCheck () != FALSE);
+	if (m_matMask.empty () || m_matMask.size () != m_matDst.size ())
+		ResetMaskFull ();
+	cv::circle (m_matMask, cv::Point (px, py), BrushRadius (),
+		cv::Scalar (erase ? 0 : 255), cv::FILLED);
+	// mask 改了，nccMatch 模型失效；Apply 或 Execute 时重建。
+	m_nccMatchModel = match::nccMatch::NccModel ();
+	m_iNccMatchLevelsUsed = 0;
+	m_dNccMatchLearnMs = -1.0;
+	RefreshDstViewForMask ();
 }
 
 void CMatchToolDlg::ReadScaleParams ()
@@ -1093,7 +1361,7 @@ BOOL CMatchToolDlg::TrainShapeModel ()
 
 // 按界面参数建立 HALCON 形状模型。与 TrainShapeModel 一样每次 Execute 重建：
 // 层数/步长/对比度/抽稀都是烘进模型的，改了必须重建。
-BOOL CMatchToolDlg::TrainMyShapeModel ()
+BOOL CMatchToolDlg::TrainShapeMatchModel ()
 {
 	// 与 Linemod 共用右侧 Shape Model 一列的控件，参数语义一一对应：
 	//   NumLevels -> CreateParams::numLevels（0 = auto）
@@ -1123,13 +1391,14 @@ BOOL CMatchToolDlg::TrainMyShapeModel ()
 		"auto", "none", "point_reduction_low", "point_reduction_medium", "point_reduction_high"
 	};
 
-	match::my::CreateParams cp;
+	match::shapeMatch::CreateParams cp;
 	cp.numLevels = m_iShapeLevels;
 	cp.angleStart = -match::ncc::kPi;
 	cp.angleExtent = 2.0 * match::ncc::kPi;
 	cp.angleStep = match::deg2rad (m_dShapeStepDeg);
 	cp.optimization = kReduce[m_iShapeReduction];
 	cp.metric = "use_polarity";
+	cp.mask = m_matMask;
 	cp.contrastLow = 0.0;
 	cp.contrastHigh = 0.0;
 	cp.minContrast = 0.0;
@@ -1156,19 +1425,19 @@ BOOL CMatchToolDlg::TrainMyShapeModel ()
 		cp.scaleColStep = m_dScaleColStep;
 	}
 
-	auto createModel = [&]() -> match::my::ShapeModel {
+	auto createModel = [&]() -> match::shapeMatch::ShapeModel {
 		if (m_iScaleMode == 1)
-			return match::my::CreateScaledShapeModel (m_matDst, cp);
+			return match::shapeMatch::CreateScaledShapeModel (m_matDst, cp);
 		if (m_iScaleMode == 2)
-			return match::my::CreateAnisoShapeModel (m_matDst, cp);
-		return match::my::CreateShapeModel (m_matDst, cp);
+			return match::shapeMatch::CreateAnisoShapeModel (m_matDst, cp);
+		return match::shapeMatch::CreateShapeModel (m_matDst, cp);
 	};
 
 	m_strAlgoHint = L"";
 	const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now ();
 	try
 	{
-		m_myShapeModel = createModel ();
+		m_shapeMatchModel = createModel ();
 	}
 	catch (const std::exception&)
 	{
@@ -1186,7 +1455,7 @@ BOOL CMatchToolDlg::TrainMyShapeModel ()
 		{
 			cp.contrastHigh = 20.0;
 			cp.contrastLow = 10.0;
-			m_myShapeModel = createModel ();
+			m_shapeMatchModel = createModel ();
 			m_strAlgoHint = L"（已自动降低对比度阈值）";
 		}
 		catch (const std::exception& e)
@@ -1199,9 +1468,9 @@ BOOL CMatchToolDlg::TrainMyShapeModel ()
 			return FALSE;
 		}
 	}
-	m_dMyShapeLearnMs = std::chrono::duration<double, std::milli> (
+	m_dShapeMatchLearnMs = std::chrono::duration<double, std::milli> (
 		std::chrono::steady_clock::now () - t0).count ();
-	m_iMyShapeLevelsUsed = (int)m_myShapeModel.levels.size ();
+	m_iShapeMatchLevelsUsed = (int)m_shapeMatchModel.levels.size ();
 
 	// 状态栏上标明本次查找是普通 / 均匀缩放 / 行列独立缩放。
 	if (m_iScaleMode == 1)
@@ -1224,34 +1493,35 @@ BOOL CMatchToolDlg::TrainMyShapeModel ()
 	return TRUE;
 }
 
-// My NCC：建 create_ncc_model 的复现模型。参数不在界面上单独暴露，
+// nccMatch：建 create_ncc_model 的复现模型。参数不在界面上单独暴露，
 // 用整圈 360° + 自动角度步长/层数；模型在模板载入或切换算法时建一次。
-BOOL CMatchToolDlg::TrainMyNccModel ()
+BOOL CMatchToolDlg::TrainNccMatchModel ()
 {
 	m_strAlgoHint = L"";
-	match::my::NccCreateParams np;
+	match::nccMatch::NccCreateParams np;
 	np.numLevels = 0;
 	np.angleStart = -match::ncc::kPi;
 	np.angleExtent = 2.0 * match::ncc::kPi;
 	np.angleStep = 0.0;
 	np.metric = "use_polarity";
+			np.mask = m_matMask;
 
 	const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now ();
 	try
 	{
-		m_myNccModel = match::my::CreateNccModel (m_matDst, np);
+		m_nccMatchModel = match::nccMatch::CreateNccModel (m_matDst, np);
 	}
 	catch (const std::exception& e)
 	{
 		CString strMsg;
-		strMsg.Format (L"My NCC 建模失败：%S\r\n\r\n模板 %dx%d。",
+		strMsg.Format (L"nccMatch 建模失败：%S\r\n\r\n模板 %dx%d。",
 			e.what (), m_matDst.cols, m_matDst.rows);
 		AfxMessageBox (strMsg);
 		return FALSE;
 	}
-	m_dMyNccLearnMs = std::chrono::duration<double, std::milli> (
+	m_dNccMatchLearnMs = std::chrono::duration<double, std::milli> (
 		std::chrono::steady_clock::now () - t0).count ();
-	m_iMyNccLevelsUsed = (int)m_myNccModel.levels.size ();
+	m_iNccMatchLevelsUsed = (int)m_nccMatchModel.levels.size ();
 	return TRUE;
 }
 
@@ -1276,15 +1546,15 @@ void CMatchToolDlg::LearnPattern ()
 		}
 		else if (m_iAlgo == 2)
 		{
-			// ---- My Shape ----
-			// 与 Linemod 共用右侧参数；核心是 my_shape.cpp，
+			// ---- shapeMatch ----
+			// 与 Linemod 共用右侧参数；核心是 shapeMatch.cpp，
 			// 每次 Execute 重建，改了参数立刻生效。
-			TrainMyShapeModel ();
+			TrainShapeMatchModel ();
 		}
 		else if (m_iAlgo == 3)
 		{
-			// ---- My NCC ----
-			TrainMyNccModel ();
+			// ---- nccMatch ----
+			TrainNccMatchModel ();
 		}
 		else
 		{
@@ -1314,7 +1584,7 @@ void CMatchToolDlg::LearnPattern ()
 
 void CMatchToolDlg::OnLoadDst ()
 {
-	CString szFilter = L"|Bitmap Files(*.bmp)|*.bmpJPG Files (*.jpg)|*.jpg|All Files(*.*)|*.*||";
+	CString szFilter = L"Image Files(*.bmp;*.jpg;*.png)|*.bmp;*.jpg;*.png|All Files(*.*)|*.*||";
 
 	//以Dialog方式開啟檔案
 	CFileDialog fd (true, NULL, NULL, OFN_HIDEREADONLY, szFilter, NULL);
@@ -1328,6 +1598,7 @@ void CMatchToolDlg::OnLoadDst ()
 
 		m_matDst = Read_TCHAR (szFileName.GetBuffer ());
 		szFileName.ReleaseBuffer ();
+		ResetMaskFull ();
 
 		LoadDst ();
 	}
@@ -1374,6 +1645,7 @@ void CMatchToolDlg::OnDropFiles (HDROP hDropInfo)
 			{
 				m_matDst = Read_TCHAR (cstrFile.GetBuffer ());
 				cstrFile.ReleaseBuffer ();
+				ResetMaskFull ();
 				LoadDst ();
 			}
 		}
@@ -1600,11 +1872,11 @@ BOOL CMatchToolDlg::Match ()
 	// 每次 Execute 都重建，所以改了层数/步长/对比度立刻生效。
 	if (m_iAlgo == 1 && !TrainShapeModel ())
 		return FALSE;
-	if (m_iAlgo == 2 && !TrainMyShapeModel ())
+	if (m_iAlgo == 2 && !TrainShapeMatchModel ())
 		return FALSE;
-	// My NCC 没有暴露会变的建模参数，模板不变就复用；模板载入/切换算法时
+	// nccMatch 没有暴露会变的建模参数，模板不变就复用；模板载入/切换算法时
 	// LearnPattern 会重建。
-	if (m_iAlgo == 3 && m_myNccModel.levels.empty () && !TrainMyNccModel ())
+	if (m_iAlgo == 3 && m_nccMatchModel.levels.empty () && !TrainNccMatchModel ())
 		return FALSE;
 	const auto tStart = std::chrono::steady_clock::now ();
 	try
@@ -1644,11 +1916,11 @@ BOOL CMatchToolDlg::Match ()
 			// find_aniso_shape_model；尺度范围与建模时一致。
 			for (size_t r = 0; r < vecRanges.size (); r++)
 			{
-				std::vector<match::my::Match> vecRes;
+				std::vector<match::shapeMatch::Match> vecRes;
 				if (m_iScaleMode == 1)
 				{
-					vecRes = match::my::FindScaledShapeModel (
-						m_matSrc, m_myShapeModel,
+					vecRes = match::shapeMatch::FindScaledShapeModel (
+						m_matSrc, m_shapeMatchModel,
 						vecRanges[r].first, vecRanges[r].second,
 						m_dScaleMin, m_dScaleMax,
 						m_dScore, m_iMaxPos, m_dMaxOverlap,
@@ -1657,8 +1929,8 @@ BOOL CMatchToolDlg::Match ()
 				}
 				else if (m_iScaleMode == 2)
 				{
-					vecRes = match::my::FindAnisoShapeModel (
-						m_matSrc, m_myShapeModel,
+					vecRes = match::shapeMatch::FindAnisoShapeModel (
+						m_matSrc, m_shapeMatchModel,
 						vecRanges[r].first, vecRanges[r].second,
 						m_dScaleRowMin, m_dScaleRowMax,
 						m_dScaleColMin, m_dScaleColMax,
@@ -1668,8 +1940,8 @@ BOOL CMatchToolDlg::Match ()
 				}
 				else
 				{
-					vecRes = match::my::FindShapeModel (
-						m_matSrc, m_myShapeModel,
+					vecRes = match::shapeMatch::FindShapeModel (
+						m_matSrc, m_shapeMatchModel,
 						vecRanges[r].first, vecRanges[r].second,
 						m_dScore, m_iMaxPos, m_dMaxOverlap,
 						bSubPixel ? "least_squares" : "none",
@@ -1709,12 +1981,12 @@ BOOL CMatchToolDlg::Match ()
 		}
 		else if (m_iAlgo == 3)
 		{
-			// ---------------- My NCC（create/find_ncc_model 复现） ----------------
+			// ---------------- nccMatch（create/find_ncc_model 复现） ----------------
 			// 与 Shape 一样按角度区间调用；默认两段会先合并成一次整圈。
 			for (size_t r = 0; r < vecRanges.size (); r++)
 			{
-				std::vector<match::my::NccMatch> vecRes = match::my::FindNccModel (
-					m_matSrc, m_myNccModel,
+				std::vector<match::nccMatch::NccMatch> vecRes = match::nccMatch::FindNccModel (
+					m_matSrc, m_nccMatchModel,
 					vecRanges[r].first, vecRanges[r].second,
 					m_dScore, m_iMaxPos, m_dMaxOverlap,
 					bSubPixel ? "interpolation" : "none", /*NumLevels*/0);
@@ -1774,12 +2046,12 @@ BOOL CMatchToolDlg::Match ()
 	else if (m_iAlgo == 2)
 	{
 		m_strExecureTime.Format (L"%s : %d ms  |  Lv %d, learn %d ms",
-			m_strLanExecutionTime, (int)dElapsedMs, m_iMyShapeLevelsUsed, (int)m_dMyShapeLearnMs);
+			m_strLanExecutionTime, (int)dElapsedMs, m_iShapeMatchLevelsUsed, (int)m_dShapeMatchLearnMs);
 	}
 	else if (m_iAlgo == 3)
 	{
 		m_strExecureTime.Format (L"%s : %d ms  |  Lv %d, learn %d ms",
-			m_strLanExecutionTime, (int)dElapsedMs, m_iMyNccLevelsUsed, (int)m_dMyNccLearnMs);
+			m_strLanExecutionTime, (int)dElapsedMs, m_iNccMatchLevelsUsed, (int)m_dNccMatchLearnMs);
 	}
 	else
 	{
@@ -2010,6 +2282,10 @@ void CMatchToolDlg::LoadSrc ()
 
 void CMatchToolDlg::LoadDst ()
 {
+	if (m_matDst.empty ())
+		return;
+	if (m_matMask.empty () || m_matMask.size () != m_matDst.size ())
+		ResetMaskFull ();
 	// 模板变了，四套模型全部失效；当前算法由 RefreshDstView -> LearnPattern
 	// 立即重建，其它算法在切换时按"模型为空"再建，避免拿旧模板的模型去搜新图。
 	if (m_nccModel != match::kInvalidNccModelID)
@@ -2022,10 +2298,12 @@ void CMatchToolDlg::LoadDst ()
 		match::ClearShapeModel (m_shapeModel);
 		m_shapeModel = match::kInvalidModelID;
 	}
-	m_myShapeModel = match::my::ShapeModel ();
-	m_myNccModel = match::my::NccModel ();
-	m_iMyShapeLevelsUsed = m_iMyNccLevelsUsed = 0;
-	m_dMyShapeLearnMs = m_dMyNccLearnMs = -1.0;
+	m_shapeMatchModel = match::shapeMatch::ShapeModel ();
+	m_nccMatchModel = match::nccMatch::NccModel ();
+	m_iShapeMatchLevelsUsed = m_iNccMatchLevelsUsed = 0;
+	m_dShapeMatchLearnMs = m_dNccMatchLearnMs = -1.0;
+	m_bShowResult = FALSE;
+	m_vecSingleTargetData.clear ();
 
 	CRect rectDst;
 	::GetWindowRect (GetDlgItem (IDC_STATIC_DST_VIEW)->m_hWnd, rectDst);
@@ -2410,9 +2688,16 @@ void MouseCall (int event, int x, int y, int flag, void* pUserData)
 	CDC* pDC = pWndView->GetDC ();
 	if (event == EVENT_LBUTTONDOWN)
 	{
-		
+
 	}
 	pWndView->ReleaseDC (pDC);
+	pDlg->OnSrcViewMouse (event, x, y);
+}
+
+void DstMouseCall (int event, int x, int y, int flag, void* pUserData)
+{
+	CMatchToolDlg* pDlg = (CMatchToolDlg*)pUserData;
+	pDlg->OnDstViewMouse (event, x, y);
 }
 
 
@@ -2450,7 +2735,7 @@ void CMatchToolDlg::OnBnClickedButtonChangeToleranceMode ()
 // 注意部分參數只對一套有效：Min Reduce Area / SIMD / Debug / 反轉 只影響 NCC，
 // 形狀匹配用不到（形狀側的層數由 NumLevels 自動決定）。
 // 四套算法的参数各管各的：Shape 的层数/步长/对比度/抽稀只对两种 Shape 生效；
-// Min Reduce Area / Debug / SIMD / 取反只对老 NCC 内核生效；My NCC 用自动参数。
+// Min Reduce Area / Debug / SIMD / 取反只对老 NCC 内核生效；nccMatch 用自动参数。
 void CMatchToolDlg::UpdateAlgoEnabledState ()
 {
 	const BOOL bShape = (m_iAlgo == 1 || m_iAlgo == 2);
@@ -2476,6 +2761,7 @@ void CMatchToolDlg::UpdateAlgoEnabledState ()
 	}
 
 	UpdateScaleEnabledState ();
+	UpdateMaskControls ();
 }
 
 void CMatchToolDlg::OnCbnSelchangeComboAlgo ()
@@ -2498,9 +2784,9 @@ void CMatchToolDlg::OnCbnSelchangeComboAlgo ()
 		else if (m_iAlgo == 1)
 			bNeedLearn = (m_shapeModel == match::kInvalidModelID);
 		else if (m_iAlgo == 2)
-			bNeedLearn = m_myShapeModel.levels.empty ();
+			bNeedLearn = m_shapeMatchModel.levels.empty ();
 		else
-			bNeedLearn = m_myNccModel.levels.empty ();
+			bNeedLearn = m_nccMatchModel.levels.empty ();
 		if (bNeedLearn)
 			LearnPattern ();
 	}

@@ -1,5 +1,5 @@
-#ifndef SHAPE_BASED_MATCHING_MY_NCC_H
-#define SHAPE_BASED_MATCHING_MY_NCC_H
+#ifndef SHAPE_BASED_MATCHING_NCCMATCH_H
+#define SHAPE_BASED_MATCHING_NCCMATCH_H
 
 // 按 HALCON 20.11 的 create_ncc_model / find_ncc_model 反编译结果实现的
 // 归一化互相关（NCC）模板匹配。
@@ -30,6 +30,8 @@
 //
 // NCC 只做旋转，不做缩放；角度单位弧度，逆时针为正，Row/Column 是模板中心。
 
+#include "templateMask.h"
+
 #include <opencv2/core.hpp>
 
 #include <string>
@@ -40,7 +42,7 @@
 #endif
 
 namespace match {
-namespace my {
+namespace nccMatch {
 
 /// 建模参数（对应 create_ncc_model）
 struct NccCreateParams
@@ -51,6 +53,9 @@ struct NccCreateParams
     double angleStep = 0.0;     ///< 弧度；0 = auto（= 2 / 模型最大半径）
     std::string metric = "use_polarity";  ///< use_polarity / ignore_global_polarity
     cv::Rect roi;               ///< 模板 ROI；空 = 整幅图像
+    /// 二值模板 mask（CV_8U，非 0 = 参与）。空 = ROI 内全 1。
+    /// 尺寸可以是整幅 templ，也可以是 ROI 尺寸；内部会裁到 ROI 并转 RLE。
+    cv::Mat mask;
 };
 
 /// 一个预生成旋转模板（对应 HALCON 的每角度 pattern）
@@ -65,12 +70,14 @@ struct NccPattern
     double angle = 0.0;         ///< 名义角度（弧度）
     double sumT = 0.0;          ///< 均值残差（数值上接近 0）
     double normT = 0.0;         ///< sqrt(Σ T²)，templ 已归一化后为 1
+    TemplateMask mask;          ///< 该角度旋转后的参与像素（RLE）
 };
 
 struct NccLevel
 {
     int level = 0;
     cv::Mat templ;              ///< 该层模板（CV_8U），用于尺寸判断与调试
+    TemplateMask mask;          ///< 该层未旋转的模板 mask（RLE）
     int numAngle = 1;
     double angleStep = 0.0;
     std::vector<NccPattern> patterns;
@@ -83,6 +90,10 @@ struct NccModel
     double originCol = 0.0;
     int templateWidth = 0;
     int templateHeight = 0;
+    TemplateMask mask;          ///< level 0 ROI mask（RLE）
+    cv::RotatedRect maskObb;    ///< mask 在 level 0 的最小外接旋转矩形（调试用）
+    cv::Rect maskBbox;          ///< mask 在 level 0 的轴对齐包围盒（NMS footprint）
+    bool maskFull = true;       ///< mask 是否覆盖整个矩形
     double angleStart = 0.0;
     double angleExtent = 0.0;
     double angleStep = 0.0;     ///< 第 0 层角度步长
@@ -156,7 +167,7 @@ SBM_EXPORTS std::vector<NccMatch> FindNccModel(const cv::Mat& image, const NccMo
                                                int numLevels,
                                                const NccSearchCache& cache);
 
-} // namespace my
+} // namespace nccMatch
 } // namespace match
 
-#endif // SHAPE_BASED_MATCHING_MY_NCC_H
+#endif // SHAPE_BASED_MATCHING_NCCMATCH_H

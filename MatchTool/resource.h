@@ -69,6 +69,14 @@
 #define IDC_EDIT_SCALE_CMAX             1079
 #define IDC_STATIC_SCALE_CSTEP          1080
 #define IDC_EDIT_SCALE_CSTEP            1081
+#define IDC_GROUP_MASK                  1082
+#define IDC_BTN_DRAW_ROI                1083
+#define IDC_BTN_MASK_BRUSH              1084
+#define IDC_BTN_MASK_APPLY              1085
+#define IDC_BTN_MASK_CLEAR              1086
+#define IDC_CHECK_MASK_ERASE            1087
+#define IDC_EDIT_BRUSH_SIZE             1088
+#define IDC_STATIC_BRUSH                1089
 #define ID_32771                        32771
 #define ID_LOAD_SRC                     32772
 #define ID_32773                        32773

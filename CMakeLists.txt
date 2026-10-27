@@ -37,8 +37,9 @@ set(SBM_SOURCES
     shape_model.cpp
     shape_model_io.cpp
     shape_model_icp.cpp
-    my_match/my_shape.cpp
-    my_match/my_ncc.cpp
+    matching/shapeMatch.cpp
+    matching/nccMatch.cpp
+    matching/templateMask.cpp
     ncc/ncc_geometry.cpp
     ncc/ncc_template.cpp
     ncc/ncc_matcher.cpp
@@ -74,8 +75,8 @@ if(MSVC)
     # MSVC 的 /openmp 只到 OpenMP 2.0，不支持 declare reduction；
     # cuda_icp/icp.cpp 用了该语法，因此只给 line2Dup.cpp 单独开 /openmp
     # （icp.cpp 的 OpenMP 段被 #if defined(_OPENMP) 关掉，退化为串行）
-    set_source_files_properties(line2Dup.cpp my_match/my_shape.cpp
-        my_match/my_ncc.cpp PROPERTIES COMPILE_OPTIONS "/openmp")
+    set_source_files_properties(line2Dup.cpp matching/shapeMatch.cpp
+        matching/nccMatch.cpp PROPERTIES COMPILE_OPTIONS "/openmp")
 else()
     if(${CMAKE_SYSTEM_PROCESSOR} MATCHES "arm")
         target_compile_options(shape_based_matching PRIVATE -mfpu=neon)
@@ -113,8 +114,8 @@ add_executable(match_cli match_cli.cpp)
 target_link_libraries(match_cli PRIVATE shape_based_matching)
 
 # HALCON 复现算法的自检 + 与 halcon_ref 的对照工具
-add_executable(my_match_test my_match/my_match_test.cpp)
-target_link_libraries(my_match_test PRIVATE shape_based_matching)
+add_executable(matchTest matching/matchTest.cpp)
+target_link_libraries(matchTest PRIVATE shape_based_matching)
 
 
 # ------------------------------------------------------------------ 测试界面

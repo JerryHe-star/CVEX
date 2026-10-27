@@ -1,7 +1,7 @@
-// my_match 的测试/对照工具。
+// matching 的测试/对照工具。
 //
-//   my_match_test <模板图> <搜索图> [选项]     —— 与 reference/tools/halcon_ref 同参数
-//   my_match_test --selftest                   —— 合成图自检（不需要外部图片）
+//   matchTest <模板图> <搜索图> [选项]     —— 与 reference/tools/halcon_ref 同参数
+//   matchTest --selftest                   —— 合成图自检（不需要外部图片）
 //
 // 选项与 halcon_ref 一致，方便两边逐项对照：
 //   --angle-start <deg>  --angle-extent <deg>  --min-score <f>  --num-matches <n>
@@ -10,8 +10,8 @@
 //   --scale-min/max/step <f|auto>                    （各向同性缩放）
 //   --aniso-row-min/max/step、--aniso-col-min/max/step （各向异性缩放）
 
-#include "my_shape.h"
-#include "my_ncc.h"
+#include "shapeMatch.h"
+#include "nccMatch.h"
 
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -77,7 +77,7 @@ cv::Mat scaleRotate(const cv::Mat& src, double angleDeg, double scaleRow, double
     const double a = angleDeg * kPi / 180.0;
     const double ca = std::cos(a), sa = std::sin(a);
     // M = T(c) · R · S · T(-c)，矩阵作用在 (x=col, y=row) 上。
-    // 与 my_shape 的约定一致：row' = -sa·(sc·col) + ca·(sr·row)
+    // 与 shapeMatch 的约定一致：row' = -sa·(sc·col) + ca·(sr·row)
     //                              col' =  ca·(sc·col) + sa·(sr·row)
     cv::Matx33d T(1, 0, cx, 0, 1, cy, 0, 0, 1);
     cv::Matx33d Ti(1, 0, -cx, 0, 1, -cy, 0, 0, 1);
@@ -98,6 +98,7 @@ cv::Mat scaleRotate(const cv::Mat& src, double angleDeg, double scaleRow, double
 
 void selfTest()
 {
+    std::fprintf(stderr, "selftest: start\n");
     std::printf("== 合成图自检 ==\n");
 
     struct Case
@@ -129,20 +130,20 @@ void selfTest()
             rot = templ;
         place(canvas, rot, tc.dr, tc.dc);
 
-        match::my::CreateParams cp;
+        match::shapeMatch::CreateParams cp;
         cp.angleStart = deg2rad(-180);
         cp.angleExtent = deg2rad(360);
         cp.optimization = "none";
 
         double t0 = nowMs();
-        match::my::ShapeModel model = match::my::CreateShapeModel(templ, cp);
+        match::shapeMatch::ShapeModel model = match::shapeMatch::CreateShapeModel(templ, cp);
         double tLearn = nowMs() - t0;
 
         double expectedRow = tc.dr + c.y;
         double expectedCol = tc.dc + c.x;
 
         t0 = nowMs();
-        std::vector<match::my::Match> res = match::my::FindShapeModel(
+        std::vector<match::shapeMatch::Match> res = match::shapeMatch::FindShapeModel(
             canvas, model, deg2rad(tc.angleDeg - 5), deg2rad(10), 0.5, 1, 0.5, "least_squares", 0,
             0.9);
         double tFind = nowMs() - t0;
@@ -157,7 +158,7 @@ void selfTest()
             check(false, "找不到匹配");
             continue;
         }
-        const match::my::Match& m = res[0];
+        const match::shapeMatch::Match& m = res[0];
         std::printf("      得到 (%.3f, %.3f) angle=%.3f° score=%.4f\n", m.row, m.col,
                     rad2deg(m.angle), m.score);
         check(std::fabs(m.row - expectedRow) < 1.0, "行误差 < 1px");
@@ -175,17 +176,17 @@ void selfTest()
         cv::bitwise_not(templ, inv);
         place(canvas, inv, 180, 180);
 
-        match::my::CreateParams cp;
+        match::shapeMatch::CreateParams cp;
         cp.angleStart = deg2rad(-180);
         cp.angleExtent = deg2rad(360);
-        match::my::ShapeModel mUse = match::my::CreateShapeModel(templ, cp);
+        match::shapeMatch::ShapeModel mUse = match::shapeMatch::CreateShapeModel(templ, cp);
         cp.metric = "ignore_global_polarity";
-        match::my::ShapeModel mGlob = match::my::CreateShapeModel(templ, cp);
+        match::shapeMatch::ShapeModel mGlob = match::shapeMatch::CreateShapeModel(templ, cp);
 
-        std::vector<match::my::Match> r1 =
-            match::my::FindShapeModel(canvas, mUse, 0, 0, 0.5, 1, 0.5, "none", 0, 0.9);
-        std::vector<match::my::Match> r2 =
-            match::my::FindShapeModel(canvas, mGlob, 0, 0, 0.5, 1, 0.5, "none", 0, 0.9);
+        std::vector<match::shapeMatch::Match> r1 =
+            match::shapeMatch::FindShapeModel(canvas, mUse, 0, 0, 0.5, 1, 0.5, "none", 0, 0.9);
+        std::vector<match::shapeMatch::Match> r2 =
+            match::shapeMatch::FindShapeModel(canvas, mGlob, 0, 0, 0.5, 1, 0.5, "none", 0, 0.9);
         check(r1.empty() || r1[0].score < 0.5, "use_polarity 在反相图上找不到高分");
         check(!r2.empty() && r2[0].score > 0.9, "ignore_global_polarity 在反相图上仍能匹配");
         if (!r2.empty())
@@ -196,14 +197,14 @@ void selfTest()
     {
         std::printf("== 序列化 ==\n");
         cv::Mat templ = makeTemplateShape(256, "rect");
-        match::my::CreateParams cp;
+        match::shapeMatch::CreateParams cp;
         cp.angleStart = deg2rad(-180);
         cp.angleExtent = deg2rad(360);
-        match::my::ShapeModel m = match::my::CreateShapeModel(templ, cp);
+        match::shapeMatch::ShapeModel m = match::shapeMatch::CreateShapeModel(templ, cp);
 
-        const std::string path = "my_shape_roundtrip.tmp";
+        const std::string path = "shapeMatch_roundtrip.tmp";
         m.save(path);
-        match::my::ShapeModel m2 = match::my::ShapeModel::load(path);
+        match::shapeMatch::ShapeModel m2 = match::shapeMatch::ShapeModel::load(path);
         std::remove(path.c_str());
 
         check(m2.levels.size() == m.levels.size(), "层数一致");
@@ -212,8 +213,8 @@ void selfTest()
 
         cv::Mat canvas = cv::Mat::zeros(512, 512, CV_8U);
         place(canvas, templ, 180, 180);
-        std::vector<match::my::Match> r =
-            match::my::FindShapeModel(canvas, m2, 0, 0, 0.5, 1, 0.5, "none", 0, 0.9);
+        std::vector<match::shapeMatch::Match> r =
+            match::shapeMatch::FindShapeModel(canvas, m2, 0, 0, 0.5, 1, 0.5, "none", 0, 0.9);
         check(!r.empty() && std::fabs(r[0].row - 307.5) < 1.0 && std::fabs(r[0].col - 307.5) < 1.0,
               "载入的模型能正常匹配");
     }
@@ -226,12 +227,12 @@ void selfTest()
         cv::Mat canvas = cv::Mat::zeros(512, 512, CV_8U);
         place(canvas, half, 160, 160);
 
-        match::my::CreateParams cp;
+        match::shapeMatch::CreateParams cp;
         cp.angleStart = deg2rad(-180);
         cp.angleExtent = deg2rad(360);
-        match::my::ShapeModel m = match::my::CreateShapeModel(templ, cp);
-        std::vector<match::my::Match> r =
-            match::my::FindShapeModel(canvas, m, 0, 0, 0.5, 1, 0.5, "none", 0, 0.9);
+        match::shapeMatch::ShapeModel m = match::shapeMatch::CreateShapeModel(templ, cp);
+        std::vector<match::shapeMatch::Match> r =
+            match::shapeMatch::FindShapeModel(canvas, m, 0, 0, 0.5, 1, 0.5, "none", 0, 0.9);
         check(!r.empty() && r[0].score > 0.9, "对比度减半后分数仍 > 0.9");
         if (!r.empty())
             std::printf("      score=%.4f\n", r[0].score);
@@ -247,23 +248,23 @@ void selfTest()
         cv::Mat canvas = cv::Mat::zeros(512, 512, CV_8U);
         place(canvas, warped, 140, 150);
 
-        match::my::CreateParams cp;
+        match::shapeMatch::CreateParams cp;
         cp.angleStart = deg2rad(-180);
         cp.angleExtent = deg2rad(360);
         cp.scaleMin = 0.8;
         cp.scaleMax = 1.2;
         cp.scaleStep = 0.02;
         cp.optimization = "none";
-        match::my::ShapeModel m = match::my::CreateScaledShapeModel(templ, cp);
+        match::shapeMatch::ShapeModel m = match::shapeMatch::CreateScaledShapeModel(templ, cp);
 
-        std::vector<match::my::Match> r = match::my::FindScaledShapeModel(
+        std::vector<match::shapeMatch::Match> r = match::shapeMatch::FindScaledShapeModel(
             canvas, m, deg2rad(7), deg2rad(20), 0.75, 1.25, 0.5, 1, 0.5, "least_squares", 0,
             0.9);
         if (r.empty())
             check(false, "缩放模型找不到匹配");
         else
         {
-            const match::my::Match& q = r[0];
+            const match::shapeMatch::Match& q = r[0];
             std::printf("      得到 (%.3f, %.3f) angle=%.3f° scale=%.4f score=%.4f\n", q.row,
                         q.col, rad2deg(q.angle), q.scale, q.score);
             check(std::fabs(q.row - 267.5) < 1.0, "缩放：行误差 < 1px");
@@ -277,7 +278,7 @@ void selfTest()
         {
             cv::Mat canvas1 = cv::Mat::zeros(512, 512, CV_8U);
             place(canvas1, templ, 180, 180);
-            std::vector<match::my::Match> r1 = match::my::FindShapeModel(
+            std::vector<match::shapeMatch::Match> r1 = match::shapeMatch::FindShapeModel(
                 canvas1, m, 0.0, 0.0, 0.5, 1, 0.5, "least_squares", 0, 0.9);
             if (r1.empty())
                 check(false, "scaled 模型用 FindShapeModel 能找到 scale=1");
@@ -293,9 +294,9 @@ void selfTest()
         }
 
         // 序列化要保留尺度范围与逐层网格
-        const std::string path = "my_shape_scale_roundtrip.tmp";
+        const std::string path = "shapeMatch_scale_roundtrip.tmp";
         m.save(path);
-        match::my::ShapeModel m2 = match::my::ShapeModel::load(path);
+        match::shapeMatch::ShapeModel m2 = match::shapeMatch::ShapeModel::load(path);
         std::remove(path.c_str());
         check(std::fabs(m2.scaleMin - m.scaleMin) < 1e-9 &&
                   std::fabs(m2.scaleStep - m.scaleStep) < 1e-9 &&
@@ -312,7 +313,7 @@ void selfTest()
         cv::Mat canvas = cv::Mat::zeros(512, 512, CV_8U);
         place(canvas, warped, 150, 140);
 
-        match::my::CreateParams cp;
+        match::shapeMatch::CreateParams cp;
         cp.angleStart = deg2rad(-180);
         cp.angleExtent = deg2rad(360);
         cp.scaleRowMin = 0.8;
@@ -322,16 +323,16 @@ void selfTest()
         cp.scaleColMax = 1.2;
         cp.scaleColStep = 0.02;
         cp.optimization = "none";
-        match::my::ShapeModel m = match::my::CreateAnisoShapeModel(templ, cp);
+        match::shapeMatch::ShapeModel m = match::shapeMatch::CreateAnisoShapeModel(templ, cp);
 
-        std::vector<match::my::Match> r = match::my::FindAnisoShapeModel(
+        std::vector<match::shapeMatch::Match> r = match::shapeMatch::FindAnisoShapeModel(
             canvas, m, deg2rad(15), deg2rad(20), 1.08, 1.22, 0.78, 0.92, 0.5, 1, 0.5,
             "least_squares", 0, 0.9);
         if (r.empty())
             check(false, "aniso 模型找不到匹配");
         else
         {
-            const match::my::Match& q = r[0];
+            const match::shapeMatch::Match& q = r[0];
             std::printf("      得到 (%.3f, %.3f) angle=%.3f° scale=(%.4f, %.4f) score=%.4f\n",
                         q.row, q.col, rad2deg(q.angle), q.scaleRow, q.scaleCol, q.score);
             check(std::fabs(q.row - 277.5) < 1.0, "aniso：行误差 < 1px");
@@ -343,24 +344,24 @@ void selfTest()
         }
     }
 
-    // --- My NCC（预旋转模板 + 金字塔）
+    // --- nccMatch（预旋转模板 + 金字塔）
     {
-        std::printf("== My NCC ==\n");
+        std::printf("== nccMatch ==\n");
         cv::Mat templ = makeTemplateShape(128, "cross");
         const double trueAngle = 20.0;
         cv::Mat warped = scaleRotate(templ, trueAngle, 1.0, 1.0);
         cv::Mat canvas = cv::Mat::zeros(384, 384, CV_8U);
         place(canvas, warped, 100, 110);
 
-        match::my::NccCreateParams np;
+        match::nccMatch::NccCreateParams np;
         np.numLevels = 0;
         np.angleStart = deg2rad(-180);
         np.angleExtent = deg2rad(360);
         np.angleStep = 0.0;
         np.metric = "use_polarity";
-        match::my::NccModel nm = match::my::CreateNccModel(templ, np);
+        match::nccMatch::NccModel nm = match::nccMatch::CreateNccModel(templ, np);
 
-        std::vector<match::my::NccMatch> r = match::my::FindNccModel(
+        std::vector<match::nccMatch::NccMatch> r = match::nccMatch::FindNccModel(
             canvas, nm, deg2rad(10), deg2rad(20), 0.5, 1, 0.5, "interpolation", 0);
         if (r.empty())
             check(false, "NCC 找不到匹配");
@@ -374,18 +375,18 @@ void selfTest()
             check(r[0].score > 0.8, "NCC：分数 > 0.8");
         }
 
-        const std::string path = "my_ncc_roundtrip.tmp";
+        const std::string path = "nccMatch_roundtrip.tmp";
         nm.save(path);
-        match::my::NccModel nm2 = match::my::NccModel::load(path);
+        match::nccMatch::NccModel nm2 = match::nccMatch::NccModel::load(path);
         std::remove(path.c_str());
         check(nm2.levels.size() == nm.levels.size() &&
                   nm2.levels[0].numAngle == nm.levels[0].numAngle,
               "NCC 模型序列化");
 
         // 搜索缓存：同一帧上第二次 find 复用金字塔，结果必须与普通路径一致。
-        match::my::NccSearchCache cache;
+        match::nccMatch::NccSearchCache cache;
         cache.prepare(canvas, (int)nm.levels.size());
-        std::vector<match::my::NccMatch> r2 = match::my::FindNccModel(
+        std::vector<match::nccMatch::NccMatch> r2 = match::nccMatch::FindNccModel(
             canvas, nm, deg2rad(10), deg2rad(20), 0.5, 1, 0.5, "interpolation", 0, cache);
         bool same = r2.size() == r.size();
         if (same && !r.empty())
@@ -396,22 +397,78 @@ void selfTest()
         check(same, "NCC 搜索缓存结果一致");
     }
 
+    // ---------------- mask / RLE / 序列化 ----------------
+    {
+        cv::Mat templ = cv::Mat::zeros(64, 64, CV_8U);
+        for (int r = 0; r < 64; r += 8)
+            for (int c = 0; c < 64; c += 8)
+                if (((r / 8) + (c / 8)) % 2 == 0)
+                    templ(cv::Rect(c, r, 8, 8)).setTo(200);
+        cv::rectangle(templ, cv::Rect(22, 22, 20, 20), cv::Scalar(0), cv::FILLED);
+        cv::rectangle(templ, cv::Rect(25, 25, 14, 14), cv::Scalar(255), cv::FILLED);
+
+        cv::Mat mask = cv::Mat::zeros(64, 64, CV_8U);
+        cv::rectangle(mask, cv::Rect(22, 22, 20, 20), cv::Scalar(255), cv::FILLED);
+
+        cv::Mat search = cv::Mat::zeros(200, 200, CV_8U);
+        cv::rectangle(search, cv::Rect(90, 90, 20, 20), cv::Scalar(0), cv::FILLED);
+        cv::rectangle(search, cv::Rect(93, 93, 14, 14), cv::Scalar(255), cv::FILLED);
+
+        match::shapeMatch::CreateParams cp;
+        cp.angleStart = 0.0;
+        cp.angleExtent = 0.0;
+        cp.optimization = "none";
+        cp.mask = mask;
+        match::shapeMatch::ShapeModel sm = match::shapeMatch::CreateShapeModel(templ, cp);
+        std::vector<match::shapeMatch::Match> sr =
+            match::shapeMatch::FindShapeModel(search, sm, 0, 0, 0.5, 1, 1.0, "none", 0, 0.9);
+        check(!sr.empty() && std::fabs(sr[0].row - 99.5) < 1.0 &&
+                  std::fabs(sr[0].col - 99.5) < 1.0,
+              "mask：shapeMatch 忽略 mask 外背景");
+        const std::string spath = "shapeMatch_mask_roundtrip.tmp";
+        sm.save(spath);
+        match::shapeMatch::ShapeModel sm2 =
+            match::shapeMatch::ShapeModel::load(spath);
+        std::remove(spath.c_str());
+        check(sm2.mask.area == sm.mask.area && sm2.mask.runs.size() == sm.mask.runs.size(),
+              "mask：shapeMatch 模型 RLE 序列化");
+
+        match::nccMatch::NccCreateParams np;
+        np.angleStart = 0.0;
+        np.angleExtent = 0.0;
+        np.mask = mask;
+        match::nccMatch::NccModel nm = match::nccMatch::CreateNccModel(templ, np);
+        std::vector<match::nccMatch::NccMatch> nr = match::nccMatch::FindNccModel(
+            search, nm, 0, 0, 0.5, 1, 1.0, "interpolation", 0);
+        check(!nr.empty() && nr[0].score > 0.9 && std::fabs(nr[0].row - 99.5) < 1.0 &&
+                  std::fabs(nr[0].col - 99.5) < 1.0,
+              "mask：nccMatch 严格 masked NCC");
+        const std::string npath = "nccMatch_mask_roundtrip.tmp";
+        nm.save(npath);
+        match::nccMatch::NccModel nm2 = match::nccMatch::NccModel::load(npath);
+        std::remove(npath.c_str());
+        check(nm2.mask.area == nm.mask.area && nm2.levels[0].patterns[0].mask.area ==
+                                                     nm.levels[0].patterns[0].mask.area,
+              "mask：nccMatch 模型 RLE 序列化");
+    }
+
     std::printf("== 自检结果：%s（%d 项失败）==\n", g_fail ? "FAIL" : "PASS", g_fail);
 }
 
 void usage()
 {
     std::printf(
-        "my_match_test <template> <search> [options]\n"
+        "matchTest <template> <search> [options]\n"
         "  --angle-start <deg>   --angle-extent <deg>   --min-score <f>\n"
         "  --num-matches <n>     --num-levels <n|auto>  --subpixel <mode>\n"
         "  --optimization <mode> --contrast <auto|l,h>  --min-contrast <n>\n"
         "  --metric <mode>       --dump-level0 <file>   --repeat <n>\n"
+        "  --mask <file>         二值模板 mask（0=排除，非0=参与）\n"
         "  --angle-step <deg|auto>  --max-overlap <f>\n"
         "  --scale-min <f> --scale-max <f> --scale-step <f|auto>     (scaled)\n"
         "  --aniso-row-min <f> --aniso-row-max <f> --aniso-row-step <f|auto>\n"
         "  --aniso-col-min <f> --aniso-col-max <f> --aniso-col-step <f|auto>\n"
-        "  --ncc                     用 My NCC（create/find_ncc_model）\n"
+        "  --ncc                     用 nccMatch（create/find_ncc_model）\n"
         "  --ncc-cache               预构建搜索金字塔并复用（同一帧多次 find）\n"
         "  --selftest\n");
 }
@@ -440,6 +497,7 @@ int main(int argc, char** argv)
     std::string metric = "use_polarity";
     double cLow = 0, cHigh = 0, minContrast = 0;
     std::string dumpLevel0;
+    std::string maskPath;
     int repeat = 1;
     double angleStep = 0;   // 0 = auto（2/R_max）
     double maxOverlap = 0.5;
@@ -471,6 +529,7 @@ int main(int argc, char** argv)
         else if (k == "--metric") metric = next();
         else if (k == "--min-contrast") minContrast = atof(next().c_str());
         else if (k == "--dump-level0") dumpLevel0 = next();
+        else if (k == "--mask") maskPath = next();
         else if (k == "--repeat") repeat = std::max(1, atoi(next().c_str()));
         else if (k == "--angle-step")
         {
@@ -531,20 +590,31 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "cannot read images\n");
         return 2;
     }
+    cv::Mat maskImg;
+    if (!maskPath.empty())
+    {
+        maskImg = cv::imread(maskPath, cv::IMREAD_GRAYSCALE);
+        if (maskImg.empty())
+        {
+            std::fprintf(stderr, "cannot read mask: %s\n", maskPath.c_str());
+            return 2;
+        }
+    }
 
     try
     {
         if (nccMode)
         {
-            match::my::NccCreateParams np;
+            match::nccMatch::NccCreateParams np;
             np.numLevels = numLevels;
             np.angleStart = deg2rad(angleStart);
             np.angleExtent = deg2rad(angleExtent);
             np.angleStep = deg2rad(angleStep);
             np.metric = metric;
+            np.mask = maskImg;
 
             double t0 = nowMs();
-            match::my::NccModel nm = match::my::CreateNccModel(templ, np);
+            match::nccMatch::NccModel nm = match::nccMatch::CreateNccModel(templ, np);
             double tLearn = nowMs() - t0;
 
             std::printf("MODEL ncc levels=%d angle_start=%.9f angle_extent=%.9f "
@@ -557,7 +627,7 @@ int main(int argc, char** argv)
                 std::printf("L%zu=%d ", i, nm.levels[i].numAngle);
             std::printf(" learn=%.1fms\n", tLearn);
 
-            match::my::NccSearchCache nccCache;
+            match::nccMatch::NccSearchCache nccCache;
             double tCache = 0;
             if (nccCacheMode)
             {
@@ -566,17 +636,17 @@ int main(int argc, char** argv)
                 tCache = nowMs() - t0;
             }
 
-            std::vector<match::my::NccMatch> res;
+            std::vector<match::nccMatch::NccMatch> res;
             double tFind = 0;
             for (int rep = 0; rep < repeat; ++rep)
             {
                 t0 = nowMs();
                 if (nccCacheMode)
-                    res = match::my::FindNccModel(search, nm, deg2rad(angleStart),
+                    res = match::nccMatch::FindNccModel(search, nm, deg2rad(angleStart),
                                                       deg2rad(angleExtent), minScore, numMatches,
                                                       maxOverlap, subPixel, numLevels, nccCache);
                 else
-                    res = match::my::FindNccModel(search, nm, deg2rad(angleStart),
+                    res = match::nccMatch::FindNccModel(search, nm, deg2rad(angleStart),
                                                       deg2rad(angleExtent), minScore, numMatches,
                                                       maxOverlap, subPixel, numLevels);
                 tFind = nowMs() - t0;
@@ -584,7 +654,7 @@ int main(int argc, char** argv)
                     std::printf("TIME find[%d]=%.1fms\n", rep, tFind);
             }
             std::printf("RESULT count=%d\n", (int)res.size());
-            for (const match::my::NccMatch& m : res)
+            for (const match::nccMatch::NccMatch& m : res)
                 std::printf("MATCH %.9f %.9f %.9f %.9f\n", m.row, m.col, rad2deg(m.angle),
                             m.score);
             if (nccCacheMode)
@@ -595,12 +665,13 @@ int main(int argc, char** argv)
             return 0;
         }
 
-        match::my::CreateParams cp;
+        match::shapeMatch::CreateParams cp;
         cp.angleStart = deg2rad(angleStart);
         cp.angleExtent = deg2rad(angleExtent);
         cp.angleStep = deg2rad(angleStep);
         cp.optimization = optimization;
         cp.metric = metric;
+        cp.mask = maskImg;
         cp.contrastLow = cLow;
         cp.contrastHigh = cHigh;
         cp.minContrast = minContrast;
@@ -624,10 +695,10 @@ int main(int argc, char** argv)
                                                scaleStep > 0);
 
         double t0 = nowMs();
-        match::my::ShapeModel model =
-            anisoMode ? match::my::CreateAnisoShapeModel(templ, cp)
-                      : (scaledMode ? match::my::CreateScaledShapeModel(templ, cp)
-                                    : match::my::CreateShapeModel(templ, cp));
+        match::shapeMatch::ShapeModel model =
+            anisoMode ? match::shapeMatch::CreateAnisoShapeModel(templ, cp)
+                      : (scaledMode ? match::shapeMatch::CreateScaledShapeModel(templ, cp)
+                                    : match::shapeMatch::CreateShapeModel(templ, cp));
         double tLearn = nowMs() - t0;
 
         std::printf("MODEL levels=%d angle_start=%.9f angle_extent=%.9f angle_step=%.9f\n",
@@ -649,24 +720,24 @@ int main(int argc, char** argv)
         std::printf(" learn=%.1fms\n", tLearn);
 
         if (!dumpLevel0.empty())
-            match::my::DumpModelPoints(model, 0, dumpLevel0);
+            match::shapeMatch::DumpModelPoints(model, 0, dumpLevel0);
 
-        std::vector<match::my::Match> res;
+        std::vector<match::shapeMatch::Match> res;
         double tFind = 0;
         for (int rep = 0; rep < repeat; ++rep)
         {
             t0 = nowMs();
             if (anisoMode)
-                res = match::my::FindAnisoShapeModel(
+                res = match::shapeMatch::FindAnisoShapeModel(
                     search, model, deg2rad(angleStart), deg2rad(angleExtent), anisoRMin,
                     anisoRMax, anisoCMin, anisoCMax, minScore, numMatches, maxOverlap,
                     subPixel, numLevels, 0.9);
             else if (scaledMode)
-                res = match::my::FindScaledShapeModel(
+                res = match::shapeMatch::FindScaledShapeModel(
                     search, model, deg2rad(angleStart), deg2rad(angleExtent), scaleMin,
                     scaleMax, minScore, numMatches, maxOverlap, subPixel, numLevels, 0.9);
             else
-                res = match::my::FindShapeModel(search, model, deg2rad(angleStart),
+                res = match::shapeMatch::FindShapeModel(search, model, deg2rad(angleStart),
                                                     deg2rad(angleExtent), minScore, numMatches,
                                                     maxOverlap, subPixel, numLevels, 0.9);
             tFind = nowMs() - t0;
@@ -675,7 +746,7 @@ int main(int argc, char** argv)
         }
 
         std::printf("RESULT count=%d\n", (int)res.size());
-        for (const match::my::Match& m : res)
+        for (const match::shapeMatch::Match& m : res)
         {
             std::printf("MATCH %.9f %.9f %.9f %.9f", m.row, m.col, rad2deg(m.angle), m.score);
             if (model.anisoEnabled)

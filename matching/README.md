@@ -1,16 +1,41 @@
-# my_match —— 形状匹配的复现实现
+# matching —— 形状匹配的复现实现
 
 本目录按 `reference/halcon_shape_model_decompiled.c`（HALCON 20.11 `halcon.dll` 的
 Hex-Rays 反编译）复现了 `create_shape_model` / `find_shape_model` 的边缘方向匹配，
 与仓库里原有的 `line2Dup.cpp`（Linemod）是**两套独立算法**。
 
 ```
-my_shape.h                    形状匹配公开接口
-my_shape.cpp                  形状匹配实现（AVX2 + OpenMP）
-my_ncc.h / my_ncc.cpp     My NCC（预旋转模板 + int16/AVX2 + 局部归一化）
-my_match_test.cpp             自检 + 两种算法的对照工具（--ncc 切 NCC）
+shapeMatch.h / .cpp            形状匹配公开接口与实现（AVX2 + OpenMP）
+nccMatch.h / .cpp              NCC 匹配（预旋转模板 + int16/AVX2 + 局部归一化）
+templateMask.h / .cpp          模板 mask：二值输入、行主序 RLE、旋转/缩放/序列化
+matchTest.cpp                  自检 + 两种算法的对照工具（--ncc / --mask）
 HALCON_GAP_AND_SPEEDUP.md         与反编译的逐项对比、速度差距归因、提速清单、
                                   scaled/aniso、NCC 与 SubPixel 的实现记录
+```
+
+## 0. 模板 mask / ROI
+
+- 创建接口接收二值 `cv::Mat`（`CV_8U`，0 = 排除，非 0 = 参与）；
+- 内部与模型文件使用**行主序游程编码（RLE）**存储：`rowOffset + (start,length)`；
+- 空 mask = ROI 内全 1，行为与旧版矩形模板一致；
+- `shapeMatch`：按 mask 过滤每层特征点，查找阶段无额外成本；
+- `nccMatch`：严格 masked NCC——均值/方差/面积、系数、点积都只在 mask 内计算；
+  全 1 mask 仍走原来的矩形快速路径；
+- NMS footprint 用 mask 的包围盒，而不是整幅模板矩形（全 1 mask 退化为原行为）。
+
+MFC 测试界面（`MatchTool`）：
+
+- `Draw ROI`：在 **Src/搜索图** 上拖矩形，裁出小图作为模板；
+- `Brush`：在 Dst 模板上涂刷；`Erase` 勾选时擦除，右键涂刷恢复；
+- `Apply Mask`：用当前 mask 重建模型；
+- `Clear`：恢复全 1 mask；
+- 模板创建与匹配分离：创建模板后，换 Src 图可直接 Execute，模型不会因换搜索图而重建。
+
+命令行：
+
+```bash
+matchTest template.png search.png --ncc --mask mask.png \
+  --angle-start -180 --angle-extent 360 --min-score 0.5 --num-matches 5
 ```
 
 ## 1. 从反编译代码里能确定的（本实现照抄）
@@ -153,16 +178,16 @@ Score = (1/n) · Σ cos(φ_model_i − φ_image_i)
 ## 4. 用法
 
 ```cpp
-#include "my_match/my_shape.h"
+#include "matching/shapeMatch.h"
 
-match::my::CreateParams cp;
+match::shapeMatch::CreateParams cp;
 cp.angleStart  = match::deg2rad(-180);
 cp.angleExtent = match::deg2rad(360);
 cp.metric      = "use_polarity";
 
-match::my::ShapeModel model = match::my::CreateShapeModel(templ, cp);
+match::shapeMatch::ShapeModel model = match::shapeMatch::CreateShapeModel(templ, cp);
 
-auto res = match::my::FindShapeModel(scene, model,
+auto res = match::shapeMatch::FindShapeModel(scene, model,
                                          match::deg2rad(-30), match::deg2rad(60),
                                          /*MinScore*/ 0.5, /*NumMatches*/ 5);
 for (const auto& m : res)
@@ -170,43 +195,43 @@ for (const auto& m : res)
            m.row, m.col, match::rad2deg(m.angle), m.score);
 
 // ---- 各向同性缩放 ----
-match::my::CreateParams cp;
+match::shapeMatch::CreateParams cp;
 cp.angleStart = match::deg2rad(-180);
 cp.angleExtent = match::deg2rad(360);
 cp.scaleMin = 0.8;
 cp.scaleMax = 1.2;
 cp.scaleStep = 0.0;                     // auto = 2 / R_max
-auto sm = match::my::CreateScaledShapeModel(templ, cp);
-auto sr = match::my::FindScaledShapeModel(scene, sm, match::deg2rad(-30),
+auto sm = match::shapeMatch::CreateScaledShapeModel(templ, cp);
+auto sr = match::shapeMatch::FindScaledShapeModel(scene, sm, match::deg2rad(-30),
                                               match::deg2rad(60), 0.8, 1.2, 0.5, 5);
 printf("scale=%.4f\n", sr[0].scale);
 
 // ---- 各向异性缩放（行/列独立）----
 cp.scaleRowMin = 0.9; cp.scaleRowMax = 1.2;
 cp.scaleColMin = 0.8; cp.scaleColMax = 1.0;
-auto am = match::my::CreateAnisoShapeModel(templ, cp);
-auto ar = match::my::FindAnisoShapeModel(scene, am, match::deg2rad(-30),
+auto am = match::shapeMatch::CreateAnisoShapeModel(templ, cp);
+auto ar = match::shapeMatch::FindAnisoShapeModel(scene, am, match::deg2rad(-30),
                                              match::deg2rad(60), 0.9, 1.2, 0.8, 1.0, 0.5, 5);
 printf("scaleRow=%.4f scaleCol=%.4f\n", ar[0].scaleRow, ar[0].scaleCol);
 
-// ---- My NCC（create_ncc_model / find_ncc_model 的复现）----
-#include "my_match/my_ncc.h"
-match::my::NccCreateParams np;
+// ---- nccMatch（create_ncc_model / find_ncc_model 的复现）----
+#include "matching/nccMatch.h"
+match::nccMatch::NccCreateParams np;
 np.angleStart = match::deg2rad(-180);
 np.angleExtent = match::deg2rad(360);
 np.angleStep = 0.0;                 // auto = 2 / R_max
 np.metric = "use_polarity";
-auto nm = match::my::CreateNccModel(templ, np);
-auto nr = match::my::FindNccModel(scene, nm, match::deg2rad(-30),
+auto nm = match::nccMatch::CreateNccModel(templ, np);
+auto nr = match::nccMatch::FindNccModel(scene, nm, match::deg2rad(-30),
                                       match::deg2rad(60), 0.5, 5, 0.5,
                                       "interpolation", 0);
 printf("NCC row=%.3f col=%.3f angle=%.3f score=%.4f\n",
        nr[0].row, nr[0].col, match::rad2deg(nr[0].angle), nr[0].score);
 
 // 同一帧上多次 find（多个模型 / 多段角度）：金字塔只建一次
-match::my::NccSearchCache cache;
+match::nccMatch::NccSearchCache cache;
 cache.prepare(scene, (int)nm.levels.size());
-auto nr2 = match::my::FindNccModel(scene, nm, match::deg2rad(-30),
+auto nr2 = match::nccMatch::FindNccModel(scene, nm, match::deg2rad(-30),
                                        match::deg2rad(60), 0.5, 5, 0.5,
                                        "interpolation", 0, cache);
 ```
@@ -214,15 +239,15 @@ auto nr2 = match::my::FindNccModel(scene, nm, match::deg2rad(-30),
 命令行（与 `match_cli` 同一套参数）：
 
 ```bash
-my_match_test <模板图> <搜索图> --angle-start -30 --angle-extent 60 --min-score 0.5
-my_match_test --selftest          # 合成图自检，不需要外部图片
-my_match_test ... --repeat 5      # 同一进程内跑 5 次并逐次打印耗时（看热态性能）
+matchTest <模板图> <搜索图> --angle-start -30 --angle-extent 60 --min-score 0.5
+matchTest --selftest          # 合成图自检，不需要外部图片
+matchTest ... --repeat 5      # 同一进程内跑 5 次并逐次打印耗时（看热态性能）
 match_cli <模板图> <搜索图> --algo my
 ```
 
 ## 5. 测试
 
-### 5.1 合成图自检（`my_match_test --selftest`）
+### 5.1 合成图自检（`matchTest --selftest`）
 
 六组「已知真值」的合成图（圆 / 矩形 / 十字 × 不同尺寸与旋转），加上极性、
 对比度不变性、序列化往返三项，共 31 项断言。当前结果：
@@ -265,7 +290,7 @@ python tools/halcon_ref/compare_with_halcon.py
 ### 5.3 Dst10 / Src10（3648² 指定用例，160+ 个小圆）
 
 ```bash
-my_match_test "test/Test Images/Dst10.jpg" "test/Test Images/Src10.bmp" \
+matchTest "test/Test Images/Dst10.jpg" "test/Test Images/Src10.bmp" \
   --angle-start -30 --angle-extent 60 --min-score 0.5 --num-matches 200
 ```
 
@@ -288,14 +313,14 @@ find 约 **80–90ms**；同参数 HALCON find 约 **60–65ms**。界面如果�
 `tools/halcon_ref/HALCON_TEST_MANUAL.md` 的计时 FAQ。
 > 剩余 3 个 Hough 圆多为背景大圆/边缘假圆（最近的也差 16px 以上）。
 >
-> MFC 测试界面 `MatchTool` 的算法下拉框里选 `My Shape`，
+> MFC 测试界面 `MatchTool` 的算法下拉框里选 `shapeMatch`，
 > `NumMatches` 填 200 即可一次列出全部小圆；右侧 Shape 参数对
 > Linemod / HALCON 两种形状匹配都生效。
 
 ### 5.4 `test/test_angle`（550px 瓶盖模板 + 9 张实拍图，360° 搜索）
 
 ```bash
-my_match_test test/test_angle/model1.png test/test_angle/cap_illumination_01.png \
+matchTest test/test_angle/model1.png test/test_angle/cap_illumination_01.png \
   --angle-start -180 --angle-extent 360 --min-score 0.5 --num-matches 1
 ```
 
@@ -319,17 +344,17 @@ my_match_test test/test_angle/model1.png test/test_angle/cap_illumination_01.png
 场景生成约定与实现一致：先缩放（行/列分别），再旋转。生成脚本：
 
 ```bash
-python my_match/make_scale_test_images.py   # 输出到 test/test_scale/
+python matching/make_scale_test_images.py   # 输出到 test/test_scale/
 ```
 
 ```bash
 # 各向同性：场景 0.90，模型范围 0.7–1.1
-my_match_test test/case2/train.png test/test_scale/scene_s090.png \
+matchTest test/case2/train.png test/test_scale/scene_s090.png \
   --angle-start -30 --angle-extent 60 --scale-min 0.7 --scale-max 1.1 \
   --scale-step 0.02 --min-score 0.4 --num-matches 3
 
 # 各向异性：场景 ScaleRow=1.10, ScaleColumn=0.90
-my_match_test test/case2/train.png test/test_scale/scene_a110_090.png \
+matchTest test/case2/train.png test/test_scale/scene_a110_090.png \
   --angle-start -30 --angle-extent 60 \
   --aniso-row-min 0.8 --aniso-row-max 1.2 --aniso-row-step 0.02 \
   --aniso-col-min 0.8 --aniso-col-max 1.2 --aniso-col-step 0.02 \
@@ -356,16 +381,16 @@ scaled 搜索下会把模型抽到找不到（同一张图 plain 也找不到）
 尺度/角度唯一，避免真实场景的尺度曲面多峰：
 
 ```bash
-python my_match/make_scale_rot_test_images.py   # 输出 test/test_scale_rot/
+python matching/make_scale_rot_test_images.py   # 输出 test/test_scale_rot/
 
 # 均匀 0.90 + 30°
-my_match_test test/test_scale_rot/asym_template.png \
+matchTest test/test_scale_rot/asym_template.png \
   test/test_scale_rot/asym_s090_r30.png \
   --angle-start -60 --angle-extent 120 --scale-min 0.85 --scale-max 1.15 \
   --scale-step 0.02 --min-score 0.5 --num-matches 1
 
 # 行 1.10 / 列 0.90 + 30°
-my_match_test test/test_scale_rot/asym_template.png \
+matchTest test/test_scale_rot/asym_template.png \
   test/test_scale_rot/asym_a110_090_r30.png \
   --angle-start -60 --angle-extent 120 \
   --aniso-row-min 1.05 --aniso-row-max 1.15 --aniso-row-step 0.02 \
@@ -410,12 +435,12 @@ HALCON 启发式会误剪粗层分数低、细层才反超的真候选。
 
 ```bash
 # 螺母：尺度向上到 1.84 倍
-my_match_test test/test_scaled/model1.png test/test_scaled/rings_and_nuts.png \
+matchTest test/test_scaled/model1.png test/test_scaled/rings_and_nuts.png \
   --angle-start -180 --angle-extent 360 --scale-min 0.8 --scale-max 2.0 \
   --scale-step 0.02 --min-score 0.5 --num-matches 10
 
 # 齿轮：尺度 0.78–1.07
-my_match_test test/test_scaled/model2.png test/test_scaled/rings_and_nuts.png \
+matchTest test/test_scaled/model2.png test/test_scaled/rings_and_nuts.png \
   --angle-start -180 --angle-extent 360 --scale-min 0.6 --scale-max 1.2 \
   --scale-step 0.02 --min-score 0.5 --num-matches 10
 ```
@@ -447,7 +472,7 @@ my_match_test test/test_scaled/model2.png test/test_scaled/rings_and_nuts.png \
 #### 耗时对比（同机，`--repeat 5` 取中位数）
 
 “本实现算法内”= `SBM_DEBUG` 的 `[time] total`，不含 BGR→GRAY；“CLI find”=
-`my_match_test` 打印的 `TIME find`，含灰度转换；HALCON 的 `find` 同样是
+`matchTest` 打印的 `TIME find`，含灰度转换；HALCON 的 `find` 同样是
 纯 find（不含图像读入/灰度）。两边模型点集/优化参数可能不同，结果数量也
 略有差异（见上表）。
 
@@ -487,24 +512,24 @@ HALCON 在建模时预生成全部视角，我们按需生成，所以大模板�
    HALCON 快 1.5–2×。
 5. **大图 scaled 基本持平**：Dst10 5 个尺度时两边都在 42–49ms（算法内）。
 
-### 5.7 My NCC（`my_ncc.h/cpp`）
+### 5.7 nccMatch（`nccMatch.h/cpp`）
 
 按 `CIPMatchNCC.c` 的反编译结论实现：训练时**预生成每个角度的旋转模板**，
 查找时不旋转搜索图；金字塔每层一张角度表（步长逐层翻倍、上限 π/16）；
 粗层全角度扫分数图，细层只对候选做 3×3 位置 + ±1 角度；局部窗口均值/方差
 归一化；子像素用 3×3×3 分数曲面。
 
-MFC 测试界面里在下拉框选 **`My NCC`**：模型用自动层数/自动角度步长，
-勾选 `SubPixel` 后走 3×3×3 子像素；结果与 `My Shape` 共用同一张表格
+MFC 测试界面里在下拉框选 **`nccMatch`**：模型用自动层数/自动角度步长，
+勾选 `SubPixel` 后走 3×3×3 子像素；结果与 `shapeMatch` 共用同一张表格
 （`ScaleR/ScaleC` 恒为 1）。模板换图或切换算法时模型会按需重建。
 
 ```bash
-my_match_test test/case2/train.png test/case2/test.png --ncc \
+matchTest test/case2/train.png test/case2/test.png --ncc \
   --angle-start -30 --angle-extent 60 --min-score 0.5 --num-matches 3 \
   --subpixel interpolation
 
 # 同一帧上多次 find（多模型/多角度区间）：预构建金字塔后复用
-my_match_test test/case2/train.png test/case2/test.png --ncc-cache \
+matchTest test/case2/train.png test/case2/test.png --ncc-cache \
   --angle-start -30 --angle-extent 60 --min-score 0.5 --num-matches 3 --repeat 5
 ```
 
@@ -585,40 +610,67 @@ test_scaled（NCC 不抗尺度，只应找到 1.0× 的件）：
 
 ### 5.8 与 HALCON 的速度 / 精度总表
 
-同机、同参数中位数；`my_match_test` 的 find 含 BGR→GRAY，HALCON 的 find 不含
+同机、同参数中位数；`matchTest` 的 find 含 BGR→GRAY，HALCON 的 find 不含
 （灰度输入时差距很小）。机器负载会让绝对值有 20–50% 波动，HALCON 数字取
 §5.7 同一轮对照。
 
 | 用例 | My 实现（2026-10-25 优化后） | HALCON 20.11 | 相对速度 |
 |---|---|---|---|
-| My NCC case2 60° | 1.3ms | 3.3ms | **快 2.5×** |
-| My NCC case2 360° | 1.4ms | 6.3ms | **快 4.5×** |
-| My NCC 螺母 360° | 1.5ms | 5.3ms | **快 3.5×** |
-| My NCC 齿轮 360° | 1.8ms | 6.7ms | **快 3.7×** |
-| My Shape Dst10 0–360° / 200 候选 | 80–145ms（算法内 60ms） | 64–89ms | 慢 1.2–1.6× |
-| My Shape case2 360° | 7–10ms | 2.5–5ms | 慢 2–3× |
-| My Shape 瓶盖 360° | 13–22ms | 2–4ms | 慢 4–5× |
+| nccMatch case2 60° | 1.3ms | 3.3ms | **快 2.5×** |
+| nccMatch case2 360° | 1.4ms | 6.3ms | **快 4.5×** |
+| nccMatch 螺母 360° | 1.5ms | 5.3ms | **快 3.5×** |
+| nccMatch 齿轮 360° | 1.8ms | 6.7ms | **快 3.7×** |
+| shapeMatch Dst10 0–360° / 200 候选 | 80–145ms（算法内 60ms） | 64–89ms | 慢 1.2–1.6× |
+| shapeMatch case2 360° | 7–10ms | 2.5–5ms | 慢 2–3× |
+| shapeMatch 瓶盖 360° | 13–22ms | 2–4ms | 慢 4–5× |
 
 精度（`compare_with_halcon.py` / `compare_with_golden.py`，22/22 通过）：
 
 | 项目 | 偏差 |
 |---|---|
-| My NCC case2 主匹配 | 0.006 / 0.047px，0.002° |
-| My NCC case2 弱匹配 | 0.02–0.12px，0.01–0.48° |
-| My NCC 螺母 1.0× | 0.011px，0.6°（六角螺母角度接近对称，角度本身很平） |
-| My NCC 齿轮 1.0× | 0.010px，0.003° |
-| My Shape 普通 / scaled / aniso | 22/22：位置 <1px、角度 <1°、尺度 <0.02 |
-| My Shape 合成 F 模板 | <0.32px、<0.01°、<0.001 scale |
+| nccMatch case2 主匹配 | 0.006 / 0.047px，0.002° |
+| nccMatch case2 弱匹配 | 0.02–0.12px，0.01–0.48° |
+| nccMatch 螺母 1.0× | 0.011px，0.6°（六角螺母角度接近对称，角度本身很平） |
+| nccMatch 齿轮 1.0× | 0.010px，0.003° |
+| shapeMatch 普通 / scaled / aniso | 22/22：位置 <1px、角度 <1°、尺度 <0.02 |
+| shapeMatch 合成 F 模板 | <0.32px、<0.01°、<0.001 scale |
 
 结论：
 
-- **My NCC 在速度上全面领先 HALCON**（粗层/细层 int16 + 点积早停 + 候选压缩
+- **nccMatch 在速度上全面领先 HALCON**（粗层/细层 int16 + 点积早停 + 候选压缩
   + 紧凑模型）；
-- **My Shape 大图 360° 已接近 HALCON**（顶层 int16 把算法内从 82→60ms），
+- **shapeMatch 大图 360° 已接近 HALCON**（顶层 int16 把算法内从 82→60ms），
   小图/强纹理仍慢 2–5×，主要是 HALCON 的贪婪早停和更少的细化候选；
 - 两者精度都在结果级对照阈值内，没有系统性偏差。
 
+#### Dst5 / Src5 本实现实测
+
+Dst5.bmp（159×160）+ Src5-0.bmp（2592×1944），`MinScore=0.5`、
+`NumMatches=200`、`MaxOverlap=0.5`、`SubPixel=interpolation`，
+`--repeat 10` 中位数：
+
+| 算法 | 0° find | 360° find |
+|---|---|---|
+| shapeMatch | ~20ms | ~24–26ms |
+| nccMatch | ~3.4ms | ~6.8–7.2ms |
+
+同参数 HALCON 20.11（`NumMatches=200`、`MaxOverlap=0.5`、
+`SubPixel=interpolation`、shape `Greediness=0.9`）在同一张图上：
+
+| 算法 | 360° find |
+|---|---|
+| HALCON shape | ~9.5ms |
+| HALCON NCC | ~8.9ms |
+
+结论：这张图上 **nccMatch 略快于 HALCON NCC**；**shapeMatch 约慢 2.5×**。
+shapeMatch 的内部计时显示主要差在搜索图金字塔/梯度（padding + Sobel，
+约 13–15ms）和顶层（约 4ms），不是细化/亚像素。旧 NCC / Linemod 未改、
+也未参与本次优化。
+
+带非矩形 mask 时（椭圆 mask，NCC 严格 masked）：nccMatch 360° 约 12–13ms；
+shapeMatch 360° 约 18–19ms。
+
 ### 5.9 回归
 
-`my_match` 只新增文件，不改动 `line2Dup.cpp` / `shape_model.cpp` 的行为；
+`matching` 只新增文件，不改动 `line2Dup.cpp` / `shape_model.cpp` 的行为；
 原有 `shape_model_demo`、`ncc_model_demo`、`shape_based_matching_test` 不受影响。

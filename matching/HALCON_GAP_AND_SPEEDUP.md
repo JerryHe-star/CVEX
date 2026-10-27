@@ -1,13 +1,13 @@
 # 与 HALCON 20.11 的算法对比、差距定位与提速路线
 
-> 对象：本仓库 `my_match/`（HALCON `find_shape_model` 复现）vs `halcon.dll` 20.11。
+> 对象：本仓库 `matching/`（HALCON `find_shape_model` 复现）vs `halcon.dll` 20.11。
 > 证据来源：
 > - 反编译树 `D:\Repos\ThirdParty\rea\_work\halcon_decomp\final\source\hlib\matching\`
 >   （`IPFinishShapeModelSub.analysis.md`、`Greediness.analysis.md`、
 >   `IPMatchShapeSimilarity.analysis.md`、`IPMatchShapeWorker.analysis.md`、
 >   `SubPixelLeastSquares.analysis.md`、`ScaledAnisoMatching.analysis.md`、
 >   `MatchResultNMS.analysis.md`、`SIMD_vectorization_analysis.md`）；
-> - 本机实测：`tools/halcon_ref`（真实 HALCON，刚加了 `TIME` 输出）vs `my_match_test`。
+> - 本机实测：`tools/halcon_ref`（真实 HALCON，刚加了 `TIME` 输出）vs `matchTest`。
 > 标注：✅ 反编译直接证据 ｜ ⚠️ 推断/待验证。
 
 ---
@@ -411,7 +411,7 @@ level.numScale = n; level.scaleStep = step;
 
 | 模块 | 改动 |
 |---|---|
-| `my_shape.h` | `CreateParams` 加 6 个尺度字段 + `CreateAnisoShapeModel`；`ShapeModel` 加 6 个 double 与每层 3 个 int/step；`Match` 加 `scale/scaleRow/scaleCol` |
+| `shapeMatch.h` | `CreateParams` 加 6 个尺度字段 + `CreateAnisoShapeModel`；`ShapeModel` 加 6 个 double 与每层 3 个 int/step；`Match` 加 `scale/scaleRow/scaleCol` |
 | `CreateShapeModel` | 自动步长公式换成 acos/2/R/√2/R；逐层离散化 numAngle/numScale/numAniso；`maxRadius` 改为按轴统计 |
 | `makeView` | 支持 `(angle, scale, aniso)`：点变换 `r' = s_r·(cos·r − sin·c)`, `c' = s_c·(sin·r + cos·c)`；KPoint 的整数偏移按缩放后取整 + 双线性权重 |
 | `FindShapeModel` | 增加 scale/aniso 范围参数；范围求交；范围→索引；顶层三层循环；细化 ±1 三维；候选去重加尺度维度 |
@@ -570,7 +570,7 @@ level.numScale = n; level.scaleStep = step;
 还原；以上是按"精度档 → 多轮细化"的行为等价实现。`max_deformation` 的
 内部线性系统是否显式包含每点法向位移也未完全确认。
 
-### 8.2 `find_ncc_model`（新模块 `my_ncc.h/cpp`）
+### 8.2 `find_ncc_model`（新模块 `nccMatch.h/cpp`）
 
 反编译结论（`NCC.analysis.md`）：训练侧预生成每个离散角度的旋转模板，
 查找侧不再旋转搜索图；金字塔每层 24B 角度表（步长逐层翻倍、上限 π/16）；
@@ -592,7 +592,10 @@ level.numScale = n; level.scaleStep = step;
 - 顶层分数图不物化：滚动三行缓冲里完成缩放、极性、阈值、3×3 极大（AVX2）；
 - 非顶层 pattern 释放 float 模板，只保留 int16 系数（case2 360° 模型约
   17MB，旧版约 50MB）；
-- 结果 NMS 用旋转矩形交集/较小面积。
+- 模板 mask：创建接口收二值图，模型用行主序 RLE 存储；shapeMatch 按 mask
+  过滤每层点；nccMatch **全程严格 mask**（均值/方差/面积/系数/点积都只按
+  mask 内像素算，全 1 mask 走原矩形快速路径）；
+- 结果 NMS 用 mask 包围盒的旋转 footprint（全 1 mask 退化为原矩形）。
 
 验证（case2，−30°–60°）：主匹配与 HALCON 差 0.006/0.047px、0.002°，
 弱匹配 0.02–0.12px；`--selftest` 的合成 NCC 用例仍 < 0.01px。
@@ -622,6 +625,27 @@ test_scaled 螺母 **1.5ms**（HALCON 5.3ms）、齿轮 **1.8ms**（HALCON 6.7ms
 
 与 HALCON 的差异：不做每视角训练期自标定、AVX-512/OpenCL；其余查找路径
 已对齐，速度在本机对照中全面快于 HALCON 2.5–4.5×。
+
+### 8.3 HALCON NCC 的 mask/region（反编译核对）
+
+HALCON 的 `create_ncc_model` 没有显式 mask 参数；mask 来自模板图像的 domain
+（`reduce_domain` 后的 region）。反编译里能确认：
+
+- 每个角度视图先 `IPBImageTransform` 旋转图像，再用同一变换 `HRLRegionTransform`
+  旋转 domain region（`CIPMatchNCC.c:14448-14473`、`15265-15295`）；
+- `HRLCalcArea` 得到 region 面积；随后按 region 的 RLE runs 逐行只拷贝 mask
+  内像素，累加 `ΣI/ΣI²/area`，算出 mask 内的 `mean/invStd/invArea`
+  （`CIPMatchNCC.c:15329-15420`）；
+- 系数数组长度 = mask 面积，不是外接矩形面积；
+- region 用 `HRLMove2` + `DBStoreRegion` 存进每个角度 pattern
+  （`CIPMatchNCC.c:6909-6912`、`8255-8258`）；查找侧用 `HRLBorder/HRLMove`
+  处理有效区域（`21953`、`22662`）；模型读写带 region（`5571-5572`、
+  `59026-59028`）。
+
+因此 HALCON 的 NCC 是**粗层/细层全程严格 mask**，不是"顶层矩形近似"。
+本实现按同样语义：非全 1 mask 的粗层也按 RLE runs 做相关和归一化；全 1
+mask 才走原来的矩形快速路径。`MaxOverlap` 的具体 region 重叠公式仍未逐行
+闭环，本实现先用 mask 包围盒的旋转 footprint 近似。
 
 ## 9. 证据索引
 

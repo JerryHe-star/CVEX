@@ -1,5 +1,5 @@
-#ifndef SHAPE_BASED_MATCHING_MY_SHAPE_H
-#define SHAPE_BASED_MATCHING_MY_SHAPE_H
+#ifndef SHAPE_BASED_MATCHING_SHAPEMATCH_H
+#define SHAPE_BASED_MATCHING_SHAPEMATCH_H
 
 // 按 HALCON 20.11 的 create_shape_model / find_shape_model 反编译结果复现的
 // 边缘方向形状匹配（与 line2Dup 的 Linemod 实现是两套独立算法）。
@@ -30,6 +30,8 @@
 //
 // 角度单位：弧度。Angle 输出与 HALCON 同号（正 = 逆时针，见 .cpp 的旋转约定）。
 
+#include "templateMask.h"
+
 #include <opencv2/core.hpp>
 
 #include <string>
@@ -40,7 +42,7 @@
 #endif
 
 namespace match {
-namespace my {
+namespace shapeMatch {
 
 /// 建模参数（对应 create_shape_model 的入参）
 struct CreateParams
@@ -55,6 +57,9 @@ struct CreateParams
     double contrastHigh = 0.0;      ///< Contrast 高阈值；0 = auto
     double minContrast = 0.0;       ///< MinContrast；0 = auto
     cv::Rect roi;                   ///< 模板 ROI；空 = 整幅图像
+    /// 二值模板 mask（CV_8U，非 0 = 参与）。空 = ROI 内全 1。
+    /// 尺寸可以是整幅 templ，也可以是 ROI 尺寸；内部会裁到 ROI 并转 RLE。
+    cv::Mat mask;
 
     // ---- 缩放（CreateScaledShapeModel 使用，对应 create_scaled_shape_model）
     double scaleMin = 1.0;          ///< 最小尺度；1 = 原始大小
@@ -106,6 +111,9 @@ struct ShapeModel
 
     int templateWidth = 0;
     int templateHeight = 0;
+
+    /// 模板 mask（ROI 坐标系，level 0）；旧模型为空 = 全 1。
+    TemplateMask mask;
 
     double angleStart = 0.0;            ///< 建模时登记的角范围（弧度）
     double angleExtent = 0.0;
@@ -229,7 +237,7 @@ SBM_EXPORTS std::vector<Match> FindAnisoShapeModel(const cv::Mat& image,
 /// 调试用：把某一层的模型点写成 "row col dRow dCol" 文本
 SBM_EXPORTS void DumpModelPoints(const ShapeModel& model, int level, const std::string& path);
 
-} // namespace my
+} // namespace shapeMatch
 } // namespace match
 
-#endif // SHAPE_BASED_MATCHING_MY_SHAPE_H
+#endif // SHAPE_BASED_MATCHING_SHAPEMATCH_H

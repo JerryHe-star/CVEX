@@ -14,15 +14,15 @@ using namespace std;
 // 四套算法都在 match 命名空间下：
 //   ncc/ncc_model.h       NCC（归一化互相关，来自 Fastest_Image_Pattern_Matching）
 //   shape_model.h         形状匹配（Linemod）
-//   my_match/my_shape.h   create/find_shape_model 的复现（普通 / scaled / aniso）
-//   my_match/my_ncc.h     create/find_ncc_model 的复现
+//   matching/shapeMatch.h   create/find_shape_model 的复现（普通 / scaled / aniso）
+//   matching/nccMatch.h     create/find_ncc_model 的复现
 // 界面用下拉框在四者之间切换，结果统一成 match::NccMatch 后走同一套显示逻辑。
 #include "../ncc/ncc_types.h"
 #include "../ncc/ncc_geometry.h"
 #include "../ncc/ncc_model.h"
 #include "../shape_model.h"
-#include "../my_match/my_shape.h"
-#include "../my_match/my_ncc.h"
+#include "../matching/shapeMatch.h"
+#include "../matching/nccMatch.h"
 
 // CMatchToolDlg 對話方塊
 class CMatchToolDlg : public CDialogEx
@@ -63,7 +63,7 @@ private:
 	cv::Mat m_matSrc;
 	cv::Mat m_matDst;
 	void RefreshSrcView ();
-	void RefreshDstView ();
+	void RefreshDstView (bool bLearn = true);
 	double m_dSrcScale;
 	double m_dDstScale;
 	CPoint m_ptMouseMove;
@@ -117,7 +117,7 @@ public:
 	//輸出ROI
 	void OutputRoi (const match::NccMatch& res);
 
-	// 算法切换：0 = NCC，1 = 形状匹配（Linemod），2 = My Shape，3 = My NCC
+	// 算法切换：0 = NCC，1 = 形状匹配（Linemod），2 = shapeMatch，3 = nccMatch
 	int m_iAlgo = 0;
 	CComboBox m_cbAlgo;
 	CStatic m_stAlgo;        // "Algorithm:" 标签（与下拉框一起动态建立）
@@ -125,17 +125,17 @@ public:
 	CString m_strAlgoHint;   // 状态栏里显示当前算法
 	CString AlgoName () const;
 
-	// My Shape 模型（值对象，每次 Execute 按界面参数重建）
-	match::my::ShapeModel m_myShapeModel;
-	int m_iMyShapeLevelsUsed = 0;
-	double m_dMyShapeLearnMs = -1.0;
-	BOOL TrainMyShapeModel ();
+	// shapeMatch 模型（值对象，每次 Execute 按界面参数重建）
+	match::shapeMatch::ShapeModel m_shapeMatchModel;
+	int m_iShapeMatchLevelsUsed = 0;
+	double m_dShapeMatchLearnMs = -1.0;
+	BOOL TrainShapeMatchModel ();
 
-	// My NCC 模型（学习后复用；模板/算法变化时重建）
-	match::my::NccModel m_myNccModel;
-	int m_iMyNccLevelsUsed = 0;
-	double m_dMyNccLearnMs = -1.0;
-	BOOL TrainMyNccModel ();
+	// nccMatch 模型（学习后复用；模板/算法变化时重建）
+	match::nccMatch::NccModel m_nccMatchModel;
+	int m_iNccMatchLevelsUsed = 0;
+	double m_dNccMatchLearnMs = -1.0;
+	BOOL TrainNccMatchModel ();
 
 	// ---- Shape 建模参数（右侧新增一列，控件全部动态建立）----
 	// 这几个参数是**烘进模型里**的，改了必须重建模型才生效，
@@ -159,7 +159,7 @@ public:
 	int ReadIntEdit (UINT nID, int nDefault);
 	double ReadDoubleEdit (UINT nID, double dDefault);
 
-	// ---- Scale 搜索参数（只对 My Shape 有效）----
+	// ---- Scale 搜索参数（只对 shapeMatch 有效）----
 	// 0 = 不搜尺度，1 = 各向同性（CreateScaledShapeModel），
 	// 2 = 行/列独立（CreateAnisoShapeModel）。
 	// 这些范围同时用于建模和查找：HALCON 的 find_*_shape_model 只能查模型
@@ -206,4 +206,36 @@ public:
 	afx_msg void OnCbnSelchangeComboLan ();
 	CButton m_ckSIMD;
 	CString m_strTotalNum;
+
+	// ---- 模板 mask / ROI 编辑 ----
+	// 二值 mask，与 m_matDst 同尺寸；空 = 全 1。模型创建时转 RLE。
+	cv::Mat m_matMask;
+	bool m_bRoiMode = false;       // 下一步在 Src 上拖矩形
+	bool m_bBrushMode = false;     // 下一步在 Dst 上涂刷
+	bool m_bPainting = false;
+	CPoint m_ptRoiStart;
+	CPoint m_ptRoiEnd;
+	CButton m_grpMask;
+	CButton m_btnDrawRoi;
+	CButton m_btnMaskBrush;
+	CButton m_btnMaskApply;
+	CButton m_btnMaskClear;
+	CButton m_ckMaskErase;
+	CStatic m_stBrush;
+	CEdit m_editBrushSize;
+
+	void InitMaskControls ();
+	void UpdateMaskControls ();
+	void ResetMaskFull ();
+	void CropTemplateFromRoi (const cv::Rect& rect);
+	int BrushRadius ();
+	afx_msg void OnBnClickedDrawRoi ();
+	afx_msg void OnBnClickedMaskBrush ();
+	afx_msg void OnBnClickedMaskApply ();
+	afx_msg void OnBnClickedMaskClear ();
+
+	// OpenCV 鼠标回调转到这里（回调是自由函数，不能直接碰 private 成员）。
+	void OnSrcViewMouse (int event, int x, int y);
+	void OnDstViewMouse (int event, int x, int y);
+	void RefreshDstViewForMask () { RefreshDstView (false); }
 };

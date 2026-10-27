@@ -5,11 +5,11 @@
 HALCON 与本实现可能落在不同峰上，不适合作为尺度精度的硬性回归。这里用一个
 强不对称的 F 形 + 圆点模板，尺度和角度都有唯一解。
 
-变换约定与 my_shape 一致：先按 (ScaleRow, ScaleColumn) 缩放，再绕模板
+变换约定与 shapeMatch 一致：先按 (ScaleRow, ScaleColumn) 缩放，再绕模板
 中心旋转（HALCON 的 create_aniso_shape_model 文档顺序）。
 
 用法（在仓库根目录）：
-    python my_match/make_scale_rot_test_images.py
+    python matching/make_scale_rot_test_images.py
 
 输出到 test/test_scale_rot/（该目录在 .gitignore 里，不会入库）：
     asym_template.png                 128x128 模板
