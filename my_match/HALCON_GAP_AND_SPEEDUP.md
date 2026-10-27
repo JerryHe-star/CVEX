@@ -1,13 +1,13 @@
 # 与 HALCON 20.11 的算法对比、差距定位与提速路线
 
-> 对象：本仓库 `halcon_shape/`（HALCON `find_shape_model` 复现）vs `halcon.dll` 20.11。
+> 对象：本仓库 `my_match/`（HALCON `find_shape_model` 复现）vs `halcon.dll` 20.11。
 > 证据来源：
 > - 反编译树 `D:\Repos\ThirdParty\rea\_work\halcon_decomp\final\source\hlib\matching\`
 >   （`IPFinishShapeModelSub.analysis.md`、`Greediness.analysis.md`、
 >   `IPMatchShapeSimilarity.analysis.md`、`IPMatchShapeWorker.analysis.md`、
 >   `SubPixelLeastSquares.analysis.md`、`ScaledAnisoMatching.analysis.md`、
 >   `MatchResultNMS.analysis.md`、`SIMD_vectorization_analysis.md`）；
-> - 本机实测：`tools/halcon_ref`（真实 HALCON，刚加了 `TIME` 输出）vs `halcon_shape_test`。
+> - 本机实测：`tools/halcon_ref`（真实 HALCON，刚加了 `TIME` 输出）vs `my_match_test`。
 > 标注：✅ 反编译直接证据 ｜ ⚠️ 推断/待验证。
 
 ---
@@ -16,11 +16,15 @@
 
 1. **骨架已经对齐**：边缘点集 + 单位梯度 + 金字塔 + 8 lane 打分 + 8 点早停 +
    5×5 位置细化 + ±1 角度 + 二次曲面亚像素 + 旋转矩形 NMS，与反编译结构一一对应。
-2. **默认路径仍慢 1.5 倍**（Dst10/Src10：HALCON find 26–29ms，我们 43.5ms），
-   差距主要来自三块（见 §3）：
-   - 梯度平面用 float（106MB）+ 逐调用分配：比 HALCON 的整数梯度 + 1/|g| 查表贵约 8ms；
+2. **大图 360° 已基本追平**（Dst10/Src10，0–360°，auto，200 候选）：
+   顶层改 int16 后算法内 total **约 60ms**，HALCON **60–65ms**；界面状态栏
+   约 80–90ms（含 UI 的灰度输入/调用开销）。旧 float 顶层是 82ms。
+   剩余差距主要来自（见 §3）：
+   - 梯度平面是 float32（106MB）+ copyMakeBorder 扩边；HALCON 是 int32 双平面、
+     无 padding、模型点用整数偏移（16B/点，不做双线性）；
    - 亚像素第二级 ICP 是我们的额外成本，约 8.7ms（HALCON 只有 LSQ，6.4ms）；
-   - 贪婪阈值比 HALCON 宽松得多，细层扫描多算 2–4 倍（`numLevels=1` 时我们 2.7s vs HALCON 0.59s）。
+   - 贪婪阈值比 HALCON 宽松得多，细层扫描多算 2–4 倍（`numLevels=1` 时
+     我们 2.7s vs HALCON 0.59s）。
 3. **精度上我们并不差**：case2 主匹配 0.004px/0.003°（HALCON 基准），
    分数尺度比 HALCON 高 0.01–0.07（同一 MinScore 判定更宽松）。
 4. **功能缺口**：scaled / aniso、彩色 metric、`max_deformation`、多模型复数版。
@@ -54,7 +58,7 @@
 | 阶段 | 我们 | HALCON（反推） | 差 |
 |---|---|---|---|
 | 金字塔 | 1.4 | ~1 | — |
-| **梯度** | **18.3** | ~10（整数梯度 + LUT） | **+8** |
+| **梯度** | **18.3** | ~10（int32 双平面 + 无 padding/双线性） | **+8** |
 | 顶层扫描 | 9.8 | ~8 | +2 |
 | 跨角度 NMS | 0.6 | — | — |
 | 细化 | 3.0 | ~2 | +1 |
@@ -97,11 +101,17 @@ HALCON 的 `NumMatches=1` 比 200 快 5.5ms，说明它的结果 NMS + 输出比
 |---|---|---|
 | 金字塔滤波 | `IPCreatePyramid`（2×2 均值，⚠️ 常量推断） | `cv::pyrDown`（5 抽头高斯 + 隔点） |
 | 搜索侧 NMS | **不做**（NMS 只在建模侧） | 不做 ✅ |
-| 梯度存储 | 整数（1/|g| 表按 `(dy,dx)∈[-256,255]` 索引 → 梯度是 int16 量级） | **float32**，两个平面 |
-| 归一化 | 1/|g| **查表**，且表里把 `|g| <= MinContrast` 直接置 0（噪声屏蔽内建） | 逐点 `rsqrt(m2)` + `m2 > minContrast²` 判断 |
-| Level 0 内存 | ~53MB（int16 ×2） | **106MB**（float ×2） |
+| 梯度存储 | **int32 × 2 平面**，行连续、stride=width；打分时 `vcvtdq2ps` 转 float | **float32 × 2 平面**（字节数相同，8B/px） |
+| 归一化 | 打分内核内 `vrsqrtps`（不是查表）；MinContrast 作为幅值门限 | 逐点 `rsqrt(m2)` + `m2 > minContrast²` 判断 |
+| 模型点记录 | **16B**：`int 偏移 + float dx/dy`，整数偏移、**不做双线性** | 旧实现 32B + 4 个双线性 tap；顶层现已改 int16 整数偏移 |
+| 边界 | 有效区域用 RL + `vmaskmovps`，**不扩边** | 每层 `copyMakeBorder` 扩 `pad`（模型半径+16） |
+| Level 0 内存 | ~106MB（int32 ×2） | ~106MB（float ×2）+ padding 副本 |
 
-> 出处：`ShapeMatching.pipeline.md` §1.2、`IPFinishShapeModelSub.analysis.md` §9。
+> 出处：`IPSBMMetrics.dispatch.analysis.md` §5.3–5.5（`vcvtdq2ps ymm, [gx + ...]`、
+> 16B 点记录、8 点/块、RL 窗口）、`ShapeMatching.principles.md` §6。
+>
+> 注意：HALCON **形状匹配**的梯度是 int32 + float 打分，不是 int16 madd；
+> int16 系数 + `vpmaddwd` 是 HALCON **NCC** 的路径（见 §8.2）。
 
 ### 2.4 打分内核
 
@@ -111,7 +121,8 @@ HALCON 的 `NumMatches=1` 比 200 快 5.5ms，说明它的结果 NMS + 输出比
 | 检查粒度 | 每 8 个模型点一次 | 每 8 点一次 ✅ |
 | 组级早停 | 16 列掩码为 0 才停 | 8 lane 掩码为 0 才停 ✅ |
 | Metric | 0 有符号、1 总分取 \|·\|、2/3 逐点 \|dot\| | kSigned / kGlobal / kLocal ✅ |
-| 点积 | `fabs(dx·gx + dy·gy)`，gx/gy 已由查表归一化 | `dot·rsqrt`，float 梯度 |
+| 点积 | `dx·gx + dy·gy` 后乘 `vrsqrtps(m2)`；Metric 2/3 再取 `fabs` | `dot·rsqrt(m2)`，float 梯度 |
+| 模型点访问 | 整数偏移，一次 load；8 点/128B 块 | 旧 float 路径 4 个双线性 tap；顶层 int16 路径 1 个 `[nx,ny]` 像素对 |
 
 ### 2.5 贪婪度/早停阈值（**关键差异**）
 
@@ -197,7 +208,9 @@ thr(k) = s·n − (n−k)·(2−g)
 
 ### 3.1 速度（默认路径 +14.5ms）
 
-1. **梯度阶段 +8ms**：float32 平面（106MB）的写带宽与页错误；HALCON 用 int16 + 查表。
+1. **梯度阶段 +8ms**：float32 平面（106MB）的写带宽、copyMakeBorder 扩边与页错误；
+   HALCON 是 int32 双平面（同样 8B/px）但无 padding，模型点用整数偏移、
+   不读 4 个双线性 tap；它的“紧凑”主要在点记录和访问方式，不在像素字节数。
 2. **亚像素 +2.5ms**：ICP 与候选数（我们 314，HALCON ~150，因为我们的分数更高、候选更多）。
 3. **顶层扫描 +2ms**：早停阈值宽松；本机无 AVX-512，HALCON 也走 AVX2，所以差距主要来自剪枝。
 4. **细层扫描差距更大**（`numLevels=2`：203 vs 60ms）：同样是早停效率。
@@ -206,8 +219,10 @@ thr(k) = s·n − (n−k)·(2−g)
 ### 3.2 精度/分数
 
 - **分数尺度**：满分我们 1.0000，HALCON ~0.985；同一 MinScore 下我们多召回。
-  可能原因：HALCON 图像梯度被量化（int16 + 1/|g| 表），且它的模型点是重采样图像上
-  再提边；我们是在连续坐标上解析旋转 + 双线性梯度。⚠️ 具体量化项未逐行确认。
+  可能原因：HALCON 的模型点是在重采样图像上再提边，且打分内核用
+  `vrsqrtps` 近似归一化；我们是在连续坐标上解析旋转 + 双线性梯度。
+  HALCON 搜索侧梯度已确认是 int32（`vcvtdq2ps`），不是 int16；
+  ⚠️ 具体 MinContrast/归一化细节仍有少量未逐行确认。
 - **位置二义性**：环形件在“内圆/外圆”两个边缘上有近乎等高的极小值，
   不同角度范围会落到不同的边（差 ~3px），HALCON 同样存在。
 - **扫描顺序/平局**：我们细化按 (angle, row, col) 字典序，HALCON 按 (row, col, angle)；
@@ -227,15 +242,19 @@ thr(k) = s·n − (n−k)·(2−g)
 
 按“收益 / 风险”排序。收益为本机 Dst10 默认路径的估计值。
 
-### P0-1 梯度平面改 int16（−6~8ms）
+### P0-1 顶层 int16 归一化梯度 + madd（✅ 已实现）
 
-- 做法：`gx/gy` 存 `CV_16S`（Sobel 结果 ±1020 完全放得下）；打分内核 load 后
-  `_mm256_cvtepi16_epi32` → `_mm256_cvtepi32_ps`（每条 load 多 2 条指令）。
-- 收益：Level 0 写流量 106MB → 53MB；页错误减半。梯度阶段 18.3 → ~11ms；
-  顶层扫描可能 +5~10%（多两条转换指令，但 L2 数据量减半、cache 命中更好）。
-- 可选叠加：**1/|g| 查表归一化**（HALCON 做法）：`|g|<=MinContrast` 直接查 0，
-  内核里省掉 rsqrt 与 minContrast 比较，也天然实现噪声屏蔽。
-- 风险：中（所有内核要改）；验证：自检 + HALCON 对照 + 161 个环。
+- 做法：顶层预计算 `CV_16SC2` 交错平面 `[nx,ny]`（Q9 单位梯度，低幅值写 0）；
+  模型视图改为整数偏移 + Q9 方向；8 个候选列一次 `_mm256_madd_epi16`。
+  每个模型点只读 1 个 32-bit 像素对，不再做 4 tap 双线性。
+- 收益（Dst10 0–360°、auto、200 候选）：顶层 **42.4 → 25.4ms**，
+  算法内 total **82.3 → 60.1ms**；MFC 界面 find 约 **80–90ms**（HALCON 60–65ms）。
+- 自适应：`顶层像素数 × 视角数 ≥ 2M` 才启用；小图/窄角度自动走 float
+  双线性，避免归一化平面的固定成本。`SBM_TOPI16=0/1` 可强制 A/B。
+- 精度：顶层只影响候选排序，细化/子像素仍用 float 全精度；自检、HALCON
+  22/22、golden 22/22、合成真值 5/5、test_angle 9/9 均通过。
+- 注意：原始 `gx/gy` 平面仍是 float32，int16 只用于顶层候选扫描；
+  没有改建模侧/细化侧的梯度。
 
 ### P0-2 采用 HALCON 的贪婪阈值表（−2~3ms 默认，细层 −50%+）
 
@@ -392,7 +411,7 @@ level.numScale = n; level.scaleStep = step;
 
 | 模块 | 改动 |
 |---|---|
-| `halcon_shape.h` | `CreateParams` 加 6 个尺度字段 + `CreateAnisoShapeModel`；`ShapeModel` 加 6 个 double 与每层 3 个 int/step；`Match` 加 `scale/scaleRow/scaleCol` |
+| `my_shape.h` | `CreateParams` 加 6 个尺度字段 + `CreateAnisoShapeModel`；`ShapeModel` 加 6 个 double 与每层 3 个 int/step；`Match` 加 `scale/scaleRow/scaleCol` |
 | `CreateShapeModel` | 自动步长公式换成 acos/2/R/√2/R；逐层离散化 numAngle/numScale/numAniso；`maxRadius` 改为按轴统计 |
 | `makeView` | 支持 `(angle, scale, aniso)`：点变换 `r' = s_r·(cos·r − sin·c)`, `c' = s_c·(sin·r + cos·c)`；KPoint 的整数偏移按缩放后取整 + 双线性权重 |
 | `FindShapeModel` | 增加 scale/aniso 范围参数；范围求交；范围→索引；顶层三层循环；细化 ±1 三维；候选去重加尺度维度 |
@@ -423,13 +442,16 @@ level.numScale = n; level.scaleStep = step;
 |---|---|---|---|
 | test_angle（360°） | 250–306ms，4/9 | **16–22ms，9/9** | 7.4ms，8/9 |
 | Dst10/Src10（14 角度 / 200 候选） | 43.5ms，161 | **35–39ms，161** | 26–29ms，152 |
+| Dst10/Src10（0–360° / auto / 200 候选） | 82ms（float 顶层） | **60ms（int16 顶层）** | 60–65ms |
 | case2（40 角度） | 8ms，5/5 对照 | 7–9ms，5/5 对照 | 3.1ms |
 | 自检 / demo | PASS / 48+18 | PASS / 48+18 | — |
 
 剩余差距与未落地项：
 
-1. **梯度仍是 float32 双平面**（P0-1）：int16 需要内核每次 load 多两条转换指令，
-   对本机（无 AVX-512）是净亏还是净赚尚未实测；目前梯度仍占 Dst10 的 ~45%。
+1. **原始梯度仍是 float32 双平面**：P0-1 的顶层 int16 归一化平面已落地
+   （42→25ms），但 Sobel 仍写 float32 且做了 copyMakeBorder；梯度阶段仍占
+   Dst10 的 ~45%。下一步可把原始 Sobel 直接写 int16，或去掉 padding 改
+   RL + masked load。
 2. **大模板的 refine 仍是主要成本**（test_angle 5–7ms）：每个候选 75 次全分数
    打分，受限于点数 × 候选数；HALCON 靠更小的模型点集（其 Optimization 抽样）
    把这里压低。
@@ -548,7 +570,7 @@ level.numScale = n; level.scaleStep = step;
 还原；以上是按"精度档 → 多轮细化"的行为等价实现。`max_deformation` 的
 内部线性系统是否显式包含每点法向位移也未完全确认。
 
-### 8.2 `find_ncc_model`（新模块 `halcon_ncc.h/cpp`）
+### 8.2 `find_ncc_model`（新模块 `my_ncc.h/cpp`）
 
 反编译结论（`NCC.analysis.md`）：训练侧预生成每个离散角度的旋转模板，
 查找侧不再旋转搜索图；金字塔每层 24B 角度表（步长逐层翻倍、上限 π/16）；
@@ -560,40 +582,46 @@ level.numScale = n; level.scaleStep = step;
   量化，`qScale` 还原，`normT` 用于分母；
 - 自动角度步长 `2/R_max`（case2：1.106°，HALCON 1.102°）；自动层数
   `floor(log2(max_extent))-2`（case2：5 层，与 HALCON 一致）；
-- 查找：顶层 `matchTemplate(TM_CCORR)` + 共享 `mean/1σ`；细层用
-  AVX2 `madd_epi16` 做 16 lane 点积，局部 `ΣI/ΣI²` 与点积同一次 8U 扫描
-  内联算出（不再为每层建 12B/px 的积分图）；粗层 3×3 局部极大 +
-  位置/角度去重；细层 3×3 位置 × ±1 角度；子像素 3×3×3 二次曲面；
+- 查找：粗层在小模板/小工作量时用 **int16 全图相关**（8 个输出位置并行、
+  int32 累加），直接融合缩放/极性/阈值/3×3 极大；更大的粗层模板退回
+  `matchTemplate(TM_CCORR)` + 共享 `mean/1σ`。细层用 AVX2 `madd_epi16`
+  做 16 lane 点积，局部 `ΣI/ΣI²` 在 patch 内联扫描（不再为每层建
+  12B/px 的积分图），且 3×3 位置只算一次、3 个角度共用；
 - 点积早停：剩余系数的 Cauchy-Schwarz 上界（前缀相关做中心化修正），
   严格剪枝不超过当前 best 的窗口；
 - 顶层分数图不物化：滚动三行缓冲里完成缩放、极性、阈值、3×3 极大（AVX2）；
+- 非顶层 pattern 释放 float 模板，只保留 int16 系数（case2 360° 模型约
+  17MB，旧版约 50MB）；
 - 结果 NMS 用旋转矩形交集/较小面积。
 
 验证（case2，−30°–60°）：主匹配与 HALCON 差 0.006/0.047px、0.002°，
 弱匹配 0.02–0.12px；`--selftest` 的合成 NCC 用例仍 < 0.01px。
-性能（`--repeat 11` 中位数，本实现含 BGR→GRAY）：case2 60° **1.8ms**
-（HALCON 3.3ms）、360° **2.0ms**（HALCON 6.3ms）；test_scaled 螺母
-**2.0ms**（HALCON 5.3ms）、齿轮 **2.6ms**（HALCON 6.7ms）。搜索缓存路径
-进一步到 0.9/1.7/1.5/2.3ms。建模 12.4/28.3/12.6/21.7ms，HALCON 为
+性能（2026-10-25 优化后，`--repeat 20` 中位数，本实现含 BGR→GRAY）：
+case2 60° **1.3ms**（HALCON 3.3ms）、360° **1.4ms**（HALCON 6.3ms）；
+test_scaled 螺母 **1.5ms**（HALCON 5.3ms）、齿轮 **1.8ms**（HALCON 6.7ms）。
+搜索缓存路径进一步到 0.7/0.9ms。建模约 14/35–45/16/27ms，HALCON 为
 29.8/148.5/52.0/77.1ms。
 
 已落地的工程化提速：
 - int16 系数 + AVX2 `_mm256_madd_epi16`（16 lane），int64/分段 int32 累加；
+- 粗层 int16 全图相关（8 输出并行、int32 累加），小模板/小工作量时替代
+  OpenCV 浮点 `matchTemplate`；大模板保留浮点回退；
+- 非顶层只留 int16 系数，释放 float 模板（case2 360° 模型 50→17MB）；
 - 细层局部和在 patch 内联扫描；无早停的窗口把求和与点积融合在单次 8U 扫描；
-  只有顶层建小积分图（prep 5.4→0.5ms）；
-- 顶层融合分数图 + 阈值 + 3×3 局部极大，滚动三行，不物化整幅 float 图；
+  细化 3×3 位置的 ΣI/ΣI² 只算一次、3 个角度共用；只有顶层建小积分图；
+- 顶层融合相关/分数缩放/阈值/3×3 局部极大，滚动三行，不物化整幅 float 图；
 - NCC 点积严格早停（剩余能量上界 + 前缀中心化）；
 - 顶层按 pattern、细化/子像素按候选并行（OpenMP）；训练期 pattern 并行；
 - 候选去重 + 最优分数余量过滤 + 每位置角度名额；
 - 细化 3×3 位置（±1 量化误差足够），不是 5×5；
 - `NccSearchCache`：同一帧多次 find 复用灰度金字塔/顶层浮点图。
 
-剩余/未做：训练期每视角自标定（精度项）、OpenCL、把顶层也改成 int16
-相关（当前顶层已只占 0.5–1.5ms，收益有限）。预旋转模板有 1GB 内存上限
+剩余/未做：训练期每视角自标定（精度项，实验显示我们的旋转插值误差
+<0.005px，收益可能很小）、AVX-512 分派、OpenCL。预旋转模板有 1GB 内存上限
 （NCC 面向小模板）。
 
-与 HALCON 的差异：不做每视角训练期自标定、OpenCL；其余查找路径已对齐，
-速度在本机对照中全面快于 HALCON 1.8–3.2×。
+与 HALCON 的差异：不做每视角训练期自标定、AVX-512/OpenCL；其余查找路径
+已对齐，速度在本机对照中全面快于 HALCON 2.5–4.5×。
 
 ## 9. 证据索引
 

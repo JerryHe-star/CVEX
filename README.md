@@ -29,8 +29,8 @@ halcon match solution guide for how to select matching methods([halcon documenta
 |---|---|---|---|
 | **形状匹配**（Linemod） | `shape_model.h` | `line2Dup.*` → `match::shape` | 梯度方向量化 + 线性内存，对光照变化不敏感 |
 | **NCC** | `ncc/ncc_model.h` | `ncc/*` → `match::ncc` | 金字塔归一化互相关 + SSE2，灰度相关，精度高 |
-| **HALCON 形状匹配** | `halcon_shape/halcon_shape.h` | `halcon_shape/*` → `match::halcon` | 边缘方向点集 + 金字塔 + 预旋转视图 + AVX2（Sobel / NMS / 8 lane 打分）+ 分数曲面/ICP 两级亚像素 + scaled/aniso + SubPixel 全模式 |
-| **HALCON NCC** | `halcon_shape/halcon_ncc.h` | `halcon_shape/halcon_ncc.*` → `match::halcon` | 预旋转灰度模板 + 金字塔角度表 + int16/AVX2 点积 + 局部归一化 + 严格早停 + 3×3×3 子像素 |
+| **My Shape** | `my_match/my_shape.h` | `my_match/*` → `match::my` | 边缘方向点集 + 金字塔 + 预旋转视图 + AVX2（Sobel / NMS / 顶层 int16 madd、细化 float 8 lane）+ 分数曲面/ICP 两级亚像素 + scaled/aniso + SubPixel 全模式 |
+| **My NCC** | `my_match/my_ncc.h` | `my_match/my_ncc.*` → `match::my` | 预旋转灰度模板 + 金字塔角度表 + 粗层/细层 int16/AVX2 + 紧凑模型 + 局部归一化 + 严格早停 + 3×3×3 子像素 |
 
 NCC 内核来自 [Fastest_Image_Pattern_Matching](https://github.com/DennisLiu1993/Fastest_Image_Pattern_Matching)
 （Briechle & Hanebeck 的快速 NCC）。搬过来时只保留了算法本体 `ncc/`，
@@ -38,11 +38,11 @@ NCC 内核来自 [Fastest_Image_Pattern_Matching](https://github.com/DennisLiu19
 正是本仓库刻意避开的东西。对外接口按与形状侧相同的风格重写：`cv::Mat` /
 `std::string` / `double` / `int`，角度用弧度，错误用异常。
 
-HALCON 形状匹配是按 `halcon.dll` 20.11 的 `create_shape_model` /
-`find_shape_model` 反编译结果复现的（详见 `halcon_shape/README.md`），
-同样不依赖 Halcon SDK。
+My Shape / My NCC 是参照 `halcon.dll` 20.11 的 `create/find_shape_model`、
+`create/find_ncc_model` 反编译结果复现的（详见 `my_match/README.md`），
+同样不依赖 HALCON SDK。
 
-三套算法的算子名与参数顺序都照 Halcon，但**不用 Halcon SDK**：
+四套算法的算子名与参数顺序都照 Halcon，但**不用 Halcon SDK**：
 
 ```cpp
 using namespace match;
@@ -79,13 +79,47 @@ ClearNccModel(nccId);
 ### 测试界面（`MatchTool/`，MFC）
 
 `MatchTool/` 是带界面的测试工具（从 Fastest_Image_Pattern_Matching 搬来），
-**同一界面里用下拉框切换 NCC / 形状匹配 / HALCON 形状匹配**：载入模板与原图 →
-Learn → Execute，结果同时画在原图和表格里。切换算法只改执行路径，三套模型各自
-保留自己的句柄，不用重新建模。右侧 `Shape Model` 一列（层数/步长/对比度/抽稀/
-查找层数）对两种形状匹配都生效；`Min Reduce Area` / `SIMD` / `Debug` / 反转
-只对 NCC 有效。检测 160+ 个小圆时把 `NumMatches` 填 200 即可一次列出全部目标。
-双角度区间模式会查两次再合并，合并结果按 `MaxOverlap` 再做一次跨区间去重
-（旋转对称件在两段角度里会各报一次，不去重就会出现成对的重复框）。
+**同一界面里用下拉框切换 `NCC` / `Shape (Linemod)` / `My Shape` / `My NCC`**：
+载入模板与原图 → Learn → Execute，结果同时画在原图和表格里。切换算法只改执行
+路径，四套模型各自保留自己的句柄，不用重新建模。右侧 `Shape Model` 一列
+（层数/步长/对比度/抽稀/查找层数）只对两种 Shape 生效；`Min Reduce Area` /
+`SIMD` / `Debug` / 反转只对老 `NCC` 内核有效；`My NCC` 用自动层数/步长，
+没有额外参数。检测 160+ 个小圆时把 `NumMatches` 填 200 即可一次列出全部目标。
+`Angle(deg)` 填 **0 = auto**（HALCON 的 `2/R_max`，Dst10 约 4.8°）；填 1° 会让
+360° 搜索的顶层角度数从 ~76 涨到 360，耗时约 3 倍。
+
+**角度范围**：双区间模式默认 `[-180, 0]` + `[0, 180]`（点 Tolerance 右边的
+`↑/↓` 可切回单区间 ±Tolerance）。连续/重叠的两段会先**合并成一次查询**
+（例如默认两段合成整圈，只做一次灰度/金字塔/梯度），只有真正不连续的区间
+才查两次；合并结果再按 `MaxOverlap` 做跨区间去重。
+
+**Scale Search**（仅 My Shape）：`Scale` 下拉框选 `None` / `Scaled` /
+`Aniso`，下面 S/R/C 三组 min/max/step 同时用于建模与查找：
+- `Scaled`：各向同性，用 S 组（对应 `create_scaled_shape_model`）；
+- `Aniso`：行/列独立，用 R/C 组（对应 `create_aniso_shape_model`）；
+- 结果表新增 `ScaleR` / `ScaleC` 两列，直接取匹配结果，未缩放时是 1.0000。
+
+缩放测试图（强不对称 F 模板，尺度/角度唯一）可以这样生成：
+
+```bash
+python my_match/make_scale_rot_test_images.py
+```
+
+生成到 `test/test_scale_rot/`：
+`asym_s090_r30.png`（均匀 0.90 + 30°）、`asym_s110_r-20.png`（1.10 + −20°）、
+`asym_a110_090_r30.png`（行 1.10 / 列 0.90 + 30°）、
+`asym_a090_110_r-20.png`（行 0.90 / 列 1.10 + −20°）以及同框 4 目标的
+`asym_multi.png`。模板统一用 `asym_template.png`。
+
+界面测试步骤：模板拖到 `DstView`，场景拖到左边 `SrcView` → Algorithm 选
+`My Shape` → Scale 选 `Scaled` 或 `Aniso` 并填范围 →
+SubPixel 勾上 → Execute。例如 Scaled 填 S 0.80/1.20/0.05，应得到
+`Angle=30.000, Scale≈0.900`；Aniso 填 R 0.85/1.15/0.1、C 0.85/1.15/0.1，
+应得到 `Angle≈30, ScaleR≈1.100, ScaleC≈0.900`。用 `asym_multi.png` 时：
+- `Scaled` 模式能给出 4 条，其中两个均匀目标尺度精确（0.900 / 1.100），
+  两个不同比例目标会被近似成均匀尺度（分数较低）；
+- `Aniso` 模式 4 条全部精确：`(1.100,1.100)@−20°`、`(1.100,0.900)@15°`、
+  `(0.900,1.100)@−35°`、`(0.900,0.900)@30°`。
 
 构建需要 MFC：CMake 会自动探测，当前工具集没有 MFC 就跳过这个目标并给出提示。
 本机实测 **VS2022 Community 没装 MFC（只有 ATL），VS18 Professional 有**：
@@ -159,10 +193,32 @@ NCC 侧没有这个限制（它是逐像素相关，16×15 也能建模），所
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 ^
       -DOpenCV_DIR=<opencv>\build            :: 本仓库实测用 OpenCV 4.13 (v143)
 cmake --build build --config Release
-build\Release\shape_model_demo.exe           :: 形状侧 41 项自检
+build\Release\shape_model_demo.exe           :: Linemod 形状侧 48 项自检
 build\Release\ncc_model_demo.exe             :: NCC 侧 18 项自检
+build\Release\my_match_test.exe --selftest   :: My Shape / My NCC 合成自检
 build\Release\shape_based_matching_test.exe  :: 上游 demo 的回归对照
 :: 两个 demo 都支持 --view 出图；ncc 的还支持 --levels N --minscore X --sweep
+```
+
+### 与真实 HALCON 对照
+
+HALCON 只用于离线对照，库和界面都不链接 HALCON。完整流程、license/2036
+排查、无 license 的替代验证见：
+
+**[tools/halcon_ref/HALCON_TEST_MANUAL.md](tools/halcon_ref/HALCON_TEST_MANUAL.md)**
+
+常用命令：
+
+```bat
+:: 有 license：实时对照（22 对结果，位置<1px / 角度<1° / 尺度<0.02）
+python tools\halcon_ref\compare_with_halcon.py
+
+:: 无 license：用授权机器录好的 golden 离线对照
+python tools\halcon_ref\compare_with_golden.py
+
+:: 无 license：合成图已知真值（缩放+旋转 / 不同比例+旋转）
+python my_match\make_scale_rot_test_images.py
+python tools\halcon_ref\verify_ground_truth.py
 ```
 
 `demo_halcon_api.cpp` 覆盖：case1 的位姿与独立测得的真值比对、特征点投回图像

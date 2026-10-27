@@ -1,7 +1,7 @@
-// halcon_shape 的测试/对照工具。
+// my_match 的测试/对照工具。
 //
-//   halcon_shape_test <模板图> <搜索图> [选项]     —— 与 reference/tools/halcon_ref 同参数
-//   halcon_shape_test --selftest                   —— 合成图自检（不需要外部图片）
+//   my_match_test <模板图> <搜索图> [选项]     —— 与 reference/tools/halcon_ref 同参数
+//   my_match_test --selftest                   —— 合成图自检（不需要外部图片）
 //
 // 选项与 halcon_ref 一致，方便两边逐项对照：
 //   --angle-start <deg>  --angle-extent <deg>  --min-score <f>  --num-matches <n>
@@ -10,8 +10,8 @@
 //   --scale-min/max/step <f|auto>                    （各向同性缩放）
 //   --aniso-row-min/max/step、--aniso-col-min/max/step （各向异性缩放）
 
-#include "halcon_shape.h"
-#include "halcon_ncc.h"
+#include "my_shape.h"
+#include "my_ncc.h"
 
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -77,7 +77,7 @@ cv::Mat scaleRotate(const cv::Mat& src, double angleDeg, double scaleRow, double
     const double a = angleDeg * kPi / 180.0;
     const double ca = std::cos(a), sa = std::sin(a);
     // M = T(c) · R · S · T(-c)，矩阵作用在 (x=col, y=row) 上。
-    // 与 halcon_shape 的约定一致：row' = -sa·(sc·col) + ca·(sr·row)
+    // 与 my_shape 的约定一致：row' = -sa·(sc·col) + ca·(sr·row)
     //                              col' =  ca·(sc·col) + sa·(sr·row)
     cv::Matx33d T(1, 0, cx, 0, 1, cy, 0, 0, 1);
     cv::Matx33d Ti(1, 0, -cx, 0, 1, -cy, 0, 0, 1);
@@ -129,20 +129,20 @@ void selfTest()
             rot = templ;
         place(canvas, rot, tc.dr, tc.dc);
 
-        match::halcon::CreateParams cp;
+        match::my::CreateParams cp;
         cp.angleStart = deg2rad(-180);
         cp.angleExtent = deg2rad(360);
         cp.optimization = "none";
 
         double t0 = nowMs();
-        match::halcon::ShapeModel model = match::halcon::CreateShapeModel(templ, cp);
+        match::my::ShapeModel model = match::my::CreateShapeModel(templ, cp);
         double tLearn = nowMs() - t0;
 
         double expectedRow = tc.dr + c.y;
         double expectedCol = tc.dc + c.x;
 
         t0 = nowMs();
-        std::vector<match::halcon::Match> res = match::halcon::FindShapeModel(
+        std::vector<match::my::Match> res = match::my::FindShapeModel(
             canvas, model, deg2rad(tc.angleDeg - 5), deg2rad(10), 0.5, 1, 0.5, "least_squares", 0,
             0.9);
         double tFind = nowMs() - t0;
@@ -157,7 +157,7 @@ void selfTest()
             check(false, "找不到匹配");
             continue;
         }
-        const match::halcon::Match& m = res[0];
+        const match::my::Match& m = res[0];
         std::printf("      得到 (%.3f, %.3f) angle=%.3f° score=%.4f\n", m.row, m.col,
                     rad2deg(m.angle), m.score);
         check(std::fabs(m.row - expectedRow) < 1.0, "行误差 < 1px");
@@ -175,17 +175,17 @@ void selfTest()
         cv::bitwise_not(templ, inv);
         place(canvas, inv, 180, 180);
 
-        match::halcon::CreateParams cp;
+        match::my::CreateParams cp;
         cp.angleStart = deg2rad(-180);
         cp.angleExtent = deg2rad(360);
-        match::halcon::ShapeModel mUse = match::halcon::CreateShapeModel(templ, cp);
+        match::my::ShapeModel mUse = match::my::CreateShapeModel(templ, cp);
         cp.metric = "ignore_global_polarity";
-        match::halcon::ShapeModel mGlob = match::halcon::CreateShapeModel(templ, cp);
+        match::my::ShapeModel mGlob = match::my::CreateShapeModel(templ, cp);
 
-        std::vector<match::halcon::Match> r1 =
-            match::halcon::FindShapeModel(canvas, mUse, 0, 0, 0.5, 1, 0.5, "none", 0, 0.9);
-        std::vector<match::halcon::Match> r2 =
-            match::halcon::FindShapeModel(canvas, mGlob, 0, 0, 0.5, 1, 0.5, "none", 0, 0.9);
+        std::vector<match::my::Match> r1 =
+            match::my::FindShapeModel(canvas, mUse, 0, 0, 0.5, 1, 0.5, "none", 0, 0.9);
+        std::vector<match::my::Match> r2 =
+            match::my::FindShapeModel(canvas, mGlob, 0, 0, 0.5, 1, 0.5, "none", 0, 0.9);
         check(r1.empty() || r1[0].score < 0.5, "use_polarity 在反相图上找不到高分");
         check(!r2.empty() && r2[0].score > 0.9, "ignore_global_polarity 在反相图上仍能匹配");
         if (!r2.empty())
@@ -196,14 +196,14 @@ void selfTest()
     {
         std::printf("== 序列化 ==\n");
         cv::Mat templ = makeTemplateShape(256, "rect");
-        match::halcon::CreateParams cp;
+        match::my::CreateParams cp;
         cp.angleStart = deg2rad(-180);
         cp.angleExtent = deg2rad(360);
-        match::halcon::ShapeModel m = match::halcon::CreateShapeModel(templ, cp);
+        match::my::ShapeModel m = match::my::CreateShapeModel(templ, cp);
 
-        const std::string path = "halcon_shape_roundtrip.tmp";
+        const std::string path = "my_shape_roundtrip.tmp";
         m.save(path);
-        match::halcon::ShapeModel m2 = match::halcon::ShapeModel::load(path);
+        match::my::ShapeModel m2 = match::my::ShapeModel::load(path);
         std::remove(path.c_str());
 
         check(m2.levels.size() == m.levels.size(), "层数一致");
@@ -212,8 +212,8 @@ void selfTest()
 
         cv::Mat canvas = cv::Mat::zeros(512, 512, CV_8U);
         place(canvas, templ, 180, 180);
-        std::vector<match::halcon::Match> r =
-            match::halcon::FindShapeModel(canvas, m2, 0, 0, 0.5, 1, 0.5, "none", 0, 0.9);
+        std::vector<match::my::Match> r =
+            match::my::FindShapeModel(canvas, m2, 0, 0, 0.5, 1, 0.5, "none", 0, 0.9);
         check(!r.empty() && std::fabs(r[0].row - 307.5) < 1.0 && std::fabs(r[0].col - 307.5) < 1.0,
               "载入的模型能正常匹配");
     }
@@ -226,12 +226,12 @@ void selfTest()
         cv::Mat canvas = cv::Mat::zeros(512, 512, CV_8U);
         place(canvas, half, 160, 160);
 
-        match::halcon::CreateParams cp;
+        match::my::CreateParams cp;
         cp.angleStart = deg2rad(-180);
         cp.angleExtent = deg2rad(360);
-        match::halcon::ShapeModel m = match::halcon::CreateShapeModel(templ, cp);
-        std::vector<match::halcon::Match> r =
-            match::halcon::FindShapeModel(canvas, m, 0, 0, 0.5, 1, 0.5, "none", 0, 0.9);
+        match::my::ShapeModel m = match::my::CreateShapeModel(templ, cp);
+        std::vector<match::my::Match> r =
+            match::my::FindShapeModel(canvas, m, 0, 0, 0.5, 1, 0.5, "none", 0, 0.9);
         check(!r.empty() && r[0].score > 0.9, "对比度减半后分数仍 > 0.9");
         if (!r.empty())
             std::printf("      score=%.4f\n", r[0].score);
@@ -247,23 +247,23 @@ void selfTest()
         cv::Mat canvas = cv::Mat::zeros(512, 512, CV_8U);
         place(canvas, warped, 140, 150);
 
-        match::halcon::CreateParams cp;
+        match::my::CreateParams cp;
         cp.angleStart = deg2rad(-180);
         cp.angleExtent = deg2rad(360);
         cp.scaleMin = 0.8;
         cp.scaleMax = 1.2;
         cp.scaleStep = 0.02;
         cp.optimization = "none";
-        match::halcon::ShapeModel m = match::halcon::CreateScaledShapeModel(templ, cp);
+        match::my::ShapeModel m = match::my::CreateScaledShapeModel(templ, cp);
 
-        std::vector<match::halcon::Match> r = match::halcon::FindScaledShapeModel(
+        std::vector<match::my::Match> r = match::my::FindScaledShapeModel(
             canvas, m, deg2rad(7), deg2rad(20), 0.75, 1.25, 0.5, 1, 0.5, "least_squares", 0,
             0.9);
         if (r.empty())
             check(false, "缩放模型找不到匹配");
         else
         {
-            const match::halcon::Match& q = r[0];
+            const match::my::Match& q = r[0];
             std::printf("      得到 (%.3f, %.3f) angle=%.3f° scale=%.4f score=%.4f\n", q.row,
                         q.col, rad2deg(q.angle), q.scale, q.score);
             check(std::fabs(q.row - 267.5) < 1.0, "缩放：行误差 < 1px");
@@ -277,7 +277,7 @@ void selfTest()
         {
             cv::Mat canvas1 = cv::Mat::zeros(512, 512, CV_8U);
             place(canvas1, templ, 180, 180);
-            std::vector<match::halcon::Match> r1 = match::halcon::FindShapeModel(
+            std::vector<match::my::Match> r1 = match::my::FindShapeModel(
                 canvas1, m, 0.0, 0.0, 0.5, 1, 0.5, "least_squares", 0, 0.9);
             if (r1.empty())
                 check(false, "scaled 模型用 FindShapeModel 能找到 scale=1");
@@ -293,9 +293,9 @@ void selfTest()
         }
 
         // 序列化要保留尺度范围与逐层网格
-        const std::string path = "halcon_shape_scale_roundtrip.tmp";
+        const std::string path = "my_shape_scale_roundtrip.tmp";
         m.save(path);
-        match::halcon::ShapeModel m2 = match::halcon::ShapeModel::load(path);
+        match::my::ShapeModel m2 = match::my::ShapeModel::load(path);
         std::remove(path.c_str());
         check(std::fabs(m2.scaleMin - m.scaleMin) < 1e-9 &&
                   std::fabs(m2.scaleStep - m.scaleStep) < 1e-9 &&
@@ -312,7 +312,7 @@ void selfTest()
         cv::Mat canvas = cv::Mat::zeros(512, 512, CV_8U);
         place(canvas, warped, 150, 140);
 
-        match::halcon::CreateParams cp;
+        match::my::CreateParams cp;
         cp.angleStart = deg2rad(-180);
         cp.angleExtent = deg2rad(360);
         cp.scaleRowMin = 0.8;
@@ -322,16 +322,16 @@ void selfTest()
         cp.scaleColMax = 1.2;
         cp.scaleColStep = 0.02;
         cp.optimization = "none";
-        match::halcon::ShapeModel m = match::halcon::CreateAnisoShapeModel(templ, cp);
+        match::my::ShapeModel m = match::my::CreateAnisoShapeModel(templ, cp);
 
-        std::vector<match::halcon::Match> r = match::halcon::FindAnisoShapeModel(
+        std::vector<match::my::Match> r = match::my::FindAnisoShapeModel(
             canvas, m, deg2rad(15), deg2rad(20), 1.08, 1.22, 0.78, 0.92, 0.5, 1, 0.5,
             "least_squares", 0, 0.9);
         if (r.empty())
             check(false, "aniso 模型找不到匹配");
         else
         {
-            const match::halcon::Match& q = r[0];
+            const match::my::Match& q = r[0];
             std::printf("      得到 (%.3f, %.3f) angle=%.3f° scale=(%.4f, %.4f) score=%.4f\n",
                         q.row, q.col, rad2deg(q.angle), q.scaleRow, q.scaleCol, q.score);
             check(std::fabs(q.row - 277.5) < 1.0, "aniso：行误差 < 1px");
@@ -343,24 +343,24 @@ void selfTest()
         }
     }
 
-    // --- HALCON 风格 NCC（预旋转模板 + 金字塔）
+    // --- My NCC（预旋转模板 + 金字塔）
     {
-        std::printf("== NCC（HALCON 风格）==\n");
+        std::printf("== My NCC ==\n");
         cv::Mat templ = makeTemplateShape(128, "cross");
         const double trueAngle = 20.0;
         cv::Mat warped = scaleRotate(templ, trueAngle, 1.0, 1.0);
         cv::Mat canvas = cv::Mat::zeros(384, 384, CV_8U);
         place(canvas, warped, 100, 110);
 
-        match::halcon::NccCreateParams np;
+        match::my::NccCreateParams np;
         np.numLevels = 0;
         np.angleStart = deg2rad(-180);
         np.angleExtent = deg2rad(360);
         np.angleStep = 0.0;
         np.metric = "use_polarity";
-        match::halcon::NccModel nm = match::halcon::CreateNccModel(templ, np);
+        match::my::NccModel nm = match::my::CreateNccModel(templ, np);
 
-        std::vector<match::halcon::NccMatch> r = match::halcon::FindNccModel(
+        std::vector<match::my::NccMatch> r = match::my::FindNccModel(
             canvas, nm, deg2rad(10), deg2rad(20), 0.5, 1, 0.5, "interpolation", 0);
         if (r.empty())
             check(false, "NCC 找不到匹配");
@@ -374,18 +374,18 @@ void selfTest()
             check(r[0].score > 0.8, "NCC：分数 > 0.8");
         }
 
-        const std::string path = "halcon_ncc_roundtrip.tmp";
+        const std::string path = "my_ncc_roundtrip.tmp";
         nm.save(path);
-        match::halcon::NccModel nm2 = match::halcon::NccModel::load(path);
+        match::my::NccModel nm2 = match::my::NccModel::load(path);
         std::remove(path.c_str());
         check(nm2.levels.size() == nm.levels.size() &&
                   nm2.levels[0].numAngle == nm.levels[0].numAngle,
               "NCC 模型序列化");
 
         // 搜索缓存：同一帧上第二次 find 复用金字塔，结果必须与普通路径一致。
-        match::halcon::NccSearchCache cache;
+        match::my::NccSearchCache cache;
         cache.prepare(canvas, (int)nm.levels.size());
-        std::vector<match::halcon::NccMatch> r2 = match::halcon::FindNccModel(
+        std::vector<match::my::NccMatch> r2 = match::my::FindNccModel(
             canvas, nm, deg2rad(10), deg2rad(20), 0.5, 1, 0.5, "interpolation", 0, cache);
         bool same = r2.size() == r.size();
         if (same && !r.empty())
@@ -402,7 +402,7 @@ void selfTest()
 void usage()
 {
     std::printf(
-        "halcon_shape_test <template> <search> [options]\n"
+        "my_match_test <template> <search> [options]\n"
         "  --angle-start <deg>   --angle-extent <deg>   --min-score <f>\n"
         "  --num-matches <n>     --num-levels <n|auto>  --subpixel <mode>\n"
         "  --optimization <mode> --contrast <auto|l,h>  --min-contrast <n>\n"
@@ -411,7 +411,7 @@ void usage()
         "  --scale-min <f> --scale-max <f> --scale-step <f|auto>     (scaled)\n"
         "  --aniso-row-min <f> --aniso-row-max <f> --aniso-row-step <f|auto>\n"
         "  --aniso-col-min <f> --aniso-col-max <f> --aniso-col-step <f|auto>\n"
-        "  --ncc                     用 HALCON 风格 NCC（create/find_ncc_model）\n"
+        "  --ncc                     用 My NCC（create/find_ncc_model）\n"
         "  --ncc-cache               预构建搜索金字塔并复用（同一帧多次 find）\n"
         "  --selftest\n");
 }
@@ -536,7 +536,7 @@ int main(int argc, char** argv)
     {
         if (nccMode)
         {
-            match::halcon::NccCreateParams np;
+            match::my::NccCreateParams np;
             np.numLevels = numLevels;
             np.angleStart = deg2rad(angleStart);
             np.angleExtent = deg2rad(angleExtent);
@@ -544,7 +544,7 @@ int main(int argc, char** argv)
             np.metric = metric;
 
             double t0 = nowMs();
-            match::halcon::NccModel nm = match::halcon::CreateNccModel(templ, np);
+            match::my::NccModel nm = match::my::CreateNccModel(templ, np);
             double tLearn = nowMs() - t0;
 
             std::printf("MODEL ncc levels=%d angle_start=%.9f angle_extent=%.9f "
@@ -557,7 +557,7 @@ int main(int argc, char** argv)
                 std::printf("L%zu=%d ", i, nm.levels[i].numAngle);
             std::printf(" learn=%.1fms\n", tLearn);
 
-            match::halcon::NccSearchCache nccCache;
+            match::my::NccSearchCache nccCache;
             double tCache = 0;
             if (nccCacheMode)
             {
@@ -566,17 +566,17 @@ int main(int argc, char** argv)
                 tCache = nowMs() - t0;
             }
 
-            std::vector<match::halcon::NccMatch> res;
+            std::vector<match::my::NccMatch> res;
             double tFind = 0;
             for (int rep = 0; rep < repeat; ++rep)
             {
                 t0 = nowMs();
                 if (nccCacheMode)
-                    res = match::halcon::FindNccModel(search, nm, deg2rad(angleStart),
+                    res = match::my::FindNccModel(search, nm, deg2rad(angleStart),
                                                       deg2rad(angleExtent), minScore, numMatches,
                                                       maxOverlap, subPixel, numLevels, nccCache);
                 else
-                    res = match::halcon::FindNccModel(search, nm, deg2rad(angleStart),
+                    res = match::my::FindNccModel(search, nm, deg2rad(angleStart),
                                                       deg2rad(angleExtent), minScore, numMatches,
                                                       maxOverlap, subPixel, numLevels);
                 tFind = nowMs() - t0;
@@ -584,7 +584,7 @@ int main(int argc, char** argv)
                     std::printf("TIME find[%d]=%.1fms\n", rep, tFind);
             }
             std::printf("RESULT count=%d\n", (int)res.size());
-            for (const match::halcon::NccMatch& m : res)
+            for (const match::my::NccMatch& m : res)
                 std::printf("MATCH %.9f %.9f %.9f %.9f\n", m.row, m.col, rad2deg(m.angle),
                             m.score);
             if (nccCacheMode)
@@ -595,7 +595,7 @@ int main(int argc, char** argv)
             return 0;
         }
 
-        match::halcon::CreateParams cp;
+        match::my::CreateParams cp;
         cp.angleStart = deg2rad(angleStart);
         cp.angleExtent = deg2rad(angleExtent);
         cp.angleStep = deg2rad(angleStep);
@@ -624,10 +624,10 @@ int main(int argc, char** argv)
                                                scaleStep > 0);
 
         double t0 = nowMs();
-        match::halcon::ShapeModel model =
-            anisoMode ? match::halcon::CreateAnisoShapeModel(templ, cp)
-                      : (scaledMode ? match::halcon::CreateScaledShapeModel(templ, cp)
-                                    : match::halcon::CreateShapeModel(templ, cp));
+        match::my::ShapeModel model =
+            anisoMode ? match::my::CreateAnisoShapeModel(templ, cp)
+                      : (scaledMode ? match::my::CreateScaledShapeModel(templ, cp)
+                                    : match::my::CreateShapeModel(templ, cp));
         double tLearn = nowMs() - t0;
 
         std::printf("MODEL levels=%d angle_start=%.9f angle_extent=%.9f angle_step=%.9f\n",
@@ -649,24 +649,24 @@ int main(int argc, char** argv)
         std::printf(" learn=%.1fms\n", tLearn);
 
         if (!dumpLevel0.empty())
-            match::halcon::DumpModelPoints(model, 0, dumpLevel0);
+            match::my::DumpModelPoints(model, 0, dumpLevel0);
 
-        std::vector<match::halcon::Match> res;
+        std::vector<match::my::Match> res;
         double tFind = 0;
         for (int rep = 0; rep < repeat; ++rep)
         {
             t0 = nowMs();
             if (anisoMode)
-                res = match::halcon::FindAnisoShapeModel(
+                res = match::my::FindAnisoShapeModel(
                     search, model, deg2rad(angleStart), deg2rad(angleExtent), anisoRMin,
                     anisoRMax, anisoCMin, anisoCMax, minScore, numMatches, maxOverlap,
                     subPixel, numLevels, 0.9);
             else if (scaledMode)
-                res = match::halcon::FindScaledShapeModel(
+                res = match::my::FindScaledShapeModel(
                     search, model, deg2rad(angleStart), deg2rad(angleExtent), scaleMin,
                     scaleMax, minScore, numMatches, maxOverlap, subPixel, numLevels, 0.9);
             else
-                res = match::halcon::FindShapeModel(search, model, deg2rad(angleStart),
+                res = match::my::FindShapeModel(search, model, deg2rad(angleStart),
                                                     deg2rad(angleExtent), minScore, numMatches,
                                                     maxOverlap, subPixel, numLevels, 0.9);
             tFind = nowMs() - t0;
@@ -675,7 +675,7 @@ int main(int argc, char** argv)
         }
 
         std::printf("RESULT count=%d\n", (int)res.size());
-        for (const match::halcon::Match& m : res)
+        for (const match::my::Match& m : res)
         {
             std::printf("MATCH %.9f %.9f %.9f %.9f", m.row, m.col, rad2deg(m.angle), m.score);
             if (model.anisoEnabled)

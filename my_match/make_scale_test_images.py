@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
 """生成 scaled / aniso 回归用的已知缩放场景。
 
-与 halcon_shape 的变换约定一致：先在模型坐标系按 (ScaleRow, ScaleColumn)
+与 my_shape 的变换约定一致：先在模型坐标系按 (ScaleRow, ScaleColumn)
 缩放，再绕图像中心旋转，最后写回同样大小的画布。
 
 用法（在仓库根目录）：
-    python halcon_shape/make_scale_test_images.py
+    python my_match/make_scale_test_images.py
 
 输出到 test/test_scale/（该目录在 .gitignore 里，不会入库）。
 """
@@ -49,10 +49,17 @@ def main():
 
     case2 = cv2.imread(os.path.join(ROOT, "test", "case2", "test.png"))
     if case2 is not None:
+        # 纯缩放（旋转 0），用于把“尺度”和“角度”分开验证
         save("scene_s090.png", case2, 0.90, 0.90)
         save("scene_s110.png", case2, 1.10, 1.10)
+        # 缩放 + 旋转：均匀尺度
+        save("scene_s090_r30.png", case2, 0.90, 0.90, 30.0)
+        save("scene_s110_r-20.png", case2, 1.10, 1.10, -20.0)
+        # 不同比例 + 旋转：行/列独立
         save("scene_a110_090.png", case2, 1.10, 0.90)
         save("scene_a090_110_r10.png", case2, 0.90, 1.10, 10.0)
+        save("scene_a110_090_r30.png", case2, 1.10, 0.90, 30.0)
+        save("scene_a090_110_r-20.png", case2, 0.90, 1.10, -20.0)
     else:
         print("skip case2 scenes: test/case2/test.png not found")
 
@@ -61,6 +68,8 @@ def main():
     if cap is not None:
         save("cap_s090.png", cap, 0.90, 0.90)
         save("cap_a110_090.png", cap, 1.10, 0.90)
+        save("cap_s090_r25.png", cap, 0.90, 0.90, 25.0)
+        save("cap_a110_090_r25.png", cap, 1.10, 0.90, 25.0)
     else:
         print("skip cap scenes: test/test_angle/cap_illumination_01.png not found")
 

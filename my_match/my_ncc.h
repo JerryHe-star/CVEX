@@ -1,5 +1,5 @@
-#ifndef SHAPE_BASED_MATCHING_HALCON_NCC_H
-#define SHAPE_BASED_MATCHING_HALCON_NCC_H
+#ifndef SHAPE_BASED_MATCHING_MY_NCC_H
+#define SHAPE_BASED_MATCHING_MY_NCC_H
 
 // 按 HALCON 20.11 的 create_ncc_model / find_ncc_model 反编译结果实现的
 // 归一化互相关（NCC）模板匹配。
@@ -13,9 +13,14 @@
 // 查找路径的工程化实现：
 //   · 模板量化成 int16，用 AVX2 `_mm256_madd_epi16` 做 16 lane 点积（同 HALCON
 //     的 vpmaddwd 思路）；细化阶段用剩余能量上界做严格早停；
+//   · 粗层在模板面积 <= 240 且工作量不大时也走 int16 全图相关（8 个输出位置
+//     并行）；更大的粗层模板退回 OpenCV 浮点 matchTemplate；
+//   · 非顶层 pattern 不保留 float 模板，只存 int16 系数，模型内存约为旧版的
+//     1/3，与 HALCON 的 int16-only 存储一致；
 //   · 局部 ΣI/ΣI² 在 patch 内联扫描计算（需要早停时先求和，再带剪枝算点积），
 //     不再为每层建积分图；只有顶层建一张小积分图供全图 mean/1σ 使用；
-//   · 顶层把分数图、阈值、3×3 局部极大融合成滚动行扫描，AVX2 计算；
+//     细化时 3×3 位置的 ΣI/ΣI² 只算一次、3 个角度共用；
+//   · 顶层把相关、分数缩放、阈值、3×3 局部极大融合成滚动行扫描；
 //   · 同一帧上多次 find 可用 NccSearchCache 复用金字塔。
 //
 // 与 HALCON 的差异：
@@ -35,7 +40,7 @@
 #endif
 
 namespace match {
-namespace halcon {
+namespace my {
 
 /// 建模参数（对应 create_ncc_model）
 struct NccCreateParams
@@ -51,8 +56,8 @@ struct NccCreateParams
 /// 一个预生成旋转模板（对应 HALCON 的每角度 pattern）
 struct NccPattern
 {
-    cv::Mat templ;              ///< CV_32F；已减去均值并归一化到 ‖T‖=1
-    cv::Mat templI16;           ///< CV_16S；templ 的 int16 量化（AVX2 madd 点积用）
+    cv::Mat templ;              ///< CV_32F；仅顶层保留（浮点回退用），其余层为空
+    cv::Mat templI16;           ///< CV_16S；已减去均值/归一化后的 int16 量化（主查找路径）
     double qScale = 1.0;        ///< templ ≈ templI16 / qScale
     std::vector<double> rowEnergy; ///< 量化系数的逐行累计能量（早停上界用）
     std::vector<double> rowSum;    ///< 量化系数的逐行前缀和（中心化早停用）
@@ -113,7 +118,7 @@ struct NccSearchCache
     cv::Size sourceSize;
     int levels = 0;
     std::vector<cv::Mat> pyr;       ///< CV_8U 金字塔
-    cv::Mat topF;                   ///< 顶层 CV_32F（matchTemplate 用）
+    cv::Mat topF;                   ///< 顶层 CV_32F；仅浮点回退路径用（int16 顶层不读）
 };
 
 /// 对应 create_ncc_model
@@ -151,7 +156,7 @@ SBM_EXPORTS std::vector<NccMatch> FindNccModel(const cv::Mat& image, const NccMo
                                                int numLevels,
                                                const NccSearchCache& cache);
 
-} // namespace halcon
+} // namespace my
 } // namespace match
 
-#endif // SHAPE_BASED_MATCHING_HALCON_NCC_H
+#endif // SHAPE_BASED_MATCHING_MY_NCC_H

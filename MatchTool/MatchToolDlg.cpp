@@ -25,6 +25,8 @@
 #define SUBITEM_ANGLE 2
 #define SUBITEM_POS_X 3
 #define SUBITEM_POS_Y 4
+#define SUBITEM_SCALE_R 5
+#define SUBITEM_SCALE_C 6
 
 #define MAX_SCALE_TIMES 10
 #define MIN_SCALE_TIMES 0
@@ -97,12 +99,16 @@ CMatchToolDlg::CMatchToolDlg(CWnd* pParent /*=nullptr*/)
 	, m_dToleranceAngle (0)
 	, m_iMinReduceArea (256)
 	, m_bDebugMode (FALSE)
-	, m_dTolerance1 (40)
-	, m_dTolerance2 (60)
-	, m_dTolerance3 (-110)
-	, m_dTolerance4 (-100)
+	// 双区间默认覆盖整圈：[-180, 0] 与 [0, 180]，避免 0° 邻域被切成两段后
+	// 两边各报一次；整圈范围内由跨区间 NMS 去重。
+	, m_dTolerance1 (-180)
+	, m_dTolerance2 (0)
+	, m_dTolerance3 (0)
+	, m_dTolerance4 (180)
 	, m_iShapeLevels (0)
-	, m_dShapeStepDeg (1.0)
+	// 0 = auto（HALCON 的 2/R_max，Dst10 约 4.8°）。填 1 会让 360° 搜索的
+	// 顶层角度数从 ~76 涨到 360，耗时约 3 倍，通常没有必要。
+	, m_dShapeStepDeg (0.0)
 	, m_dShapeContrast (0.0)
 	, m_iShapeReduction (0)
 	, m_iShapeSearchLevels (0)
@@ -118,7 +124,8 @@ CMatchToolDlg::CMatchToolDlg(CWnd* pParent /*=nullptr*/)
 	m_dNewScale = 1;
 	m_bShowResult = FALSE;
 	bInitial = FALSE;
-	m_bToleranceRange = FALSE;
+	// 默认直接使用双区间 [-180,0] + [0,180]：启动后两个角度段都参与查找。
+	m_bToleranceRange = TRUE;
 }
 
 void CMatchToolDlg::DoDataExchange(CDataExchange* pDX)
@@ -170,6 +177,7 @@ BEGIN_MESSAGE_MAP(CMatchToolDlg, CDialogEx)
 	ON_BN_CLICKED (IDC_BUTTON_CHANGE_TOLERANCE_MODE, &CMatchToolDlg::OnBnClickedButtonChangeToleranceMode)
 	ON_CBN_SELCHANGE (IDC_COMBO_LAN, &CMatchToolDlg::OnCbnSelchangeComboLan)
 	ON_CBN_SELCHANGE (IDC_COMBO_ALGO, &CMatchToolDlg::OnCbnSelchangeComboAlgo)
+	ON_CBN_SELCHANGE (IDC_COMBO_SCALE_MODE, &CMatchToolDlg::OnCbnSelchangeComboScaleMode)
 END_MESSAGE_MAP()
 
 
@@ -212,6 +220,9 @@ BOOL CMatchToolDlg::OnInitDialog()
 	m_listMsg.InsertColumn (2, m_strLanAngle, LVCFMT_CENTER, 100);
 	m_listMsg.InsertColumn (3, m_strLanPosX, LVCFMT_CENTER, 110);
 	m_listMsg.InsertColumn (4, m_strLanPosY, LVCFMT_CENTER, 110);
+	// 缩放结果：由输出矩形的两条边反算，1.0000 表示未缩放。
+	m_listMsg.InsertColumn (SUBITEM_SCALE_R, L"ScaleR", LVCFMT_CENTER, 70);
+	m_listMsg.InsertColumn (SUBITEM_SCALE_C, L"ScaleC", LVCFMT_CENTER, 70);
 
 	m_listMsg.SetExtendedStyle (LVS_EX_FULLROWSELECT | LVS_EX_INFOTIP | LVS_EX_GRIDLINES);
 	m_iMessageCount = 0;
@@ -275,11 +286,14 @@ BOOL CMatchToolDlg::OnInitDialog()
 	bInitial = TRUE;
 	//字體
 	m_staticMaxPos.SetFont (&m_font);
-	//比對角度範圍設定
-	GetDlgItem (IDC_EDIT_TOLERANCE1)->EnableWindow (FALSE);
-	GetDlgItem (IDC_EDIT_TOLERANCE2)->EnableWindow (FALSE);
-	GetDlgItem (IDC_EDIT_TOLERANCE3)->EnableWindow (FALSE);
-	GetDlgItem (IDC_EDIT_TOLERANCE4)->EnableWindow (FALSE);
+	//比對角度範圍設定：默认双区间 [-180,0] + [0,180]
+	GetDlgItem (IDC_EDIT_TOLERANCE1)->EnableWindow (m_bToleranceRange);
+	GetDlgItem (IDC_EDIT_TOLERANCE2)->EnableWindow (m_bToleranceRange);
+	GetDlgItem (IDC_EDIT_TOLERANCE3)->EnableWindow (m_bToleranceRange);
+	GetDlgItem (IDC_EDIT_TOLERANCE4)->EnableWindow (m_bToleranceRange);
+	GetDlgItem (IDC_EDIT_TOLERANCE_ANGLE)->EnableWindow (!m_bToleranceRange);
+	GetDlgItem (IDC_BUTTON_CHANGE_TOLERANCE_MODE)
+		->SetWindowText (m_bToleranceRange ? L"↑" : L"↓");
 
 	//Language
 	m_cbLanSelect.AddString (L"Chinese (Tranditional)");
@@ -307,7 +321,8 @@ BOOL CMatchToolDlg::OnInitDialog()
 			this, IDC_COMBO_ALGO);
 		m_cbAlgo.AddString (L"NCC");
 		m_cbAlgo.AddString (L"Shape (Linemod)");
-		m_cbAlgo.AddString (L"HALCON Shape");
+		m_cbAlgo.AddString (L"My Shape");
+		m_cbAlgo.AddString (L"My NCC");
 		m_cbAlgo.SetCurSel (0);
 		m_cbAlgo.SetFont (&m_font);
 		m_iAlgo = 0;
@@ -319,10 +334,12 @@ BOOL CMatchToolDlg::OnInitDialog()
 	// 一推就衝出邊界。不進 m_listRect 就維持在 .rc 模板的正確位置上。
 	// 代價是拖動視窗大小時這一列不跟著跑（Algorithm 下拉框也是這樣）。
 	InitShapeParamControls ();
+	InitScaleParamControls ();
 
 	// SetCurSel 不會觸發 CBN_SELCHANGE，這裡補一次，讓起始狀態（NCC）下
-	// Shape 的參數框就是灰的，而不是等到用戶切過一次算法才變灰
+	// Shape / Scale 的參數框就是灰的，而不是等到用戶切過一次算法才變灰
 	UpdateAlgoEnabledState ();
+	UpdateScaleEnabledState ();
 	//GetDlgItem (IDC_STATIC_MAX_POS)->SetFont (&font);
 
 	return TRUE;  // 傳回 TRUE，除非您對控制項設定焦點
@@ -512,13 +529,15 @@ void CMatchToolDlg::DrawMarkCross (Mat& matDraw, int iX, int iY, int iLength, Sc
 // 形状匹配的结果换算成与 NCC 相同的结构（四角点 + 参考点），供统一显示。
 // corners 顺序：左上、右上、右下、左下（与 match::NccMatch 一致）
 static match::NccMatch BuildShapeResult (double dRow, double dCol, double dAngleDeg,
-	double dScore, int iTemplW, int iTemplH)
+	double dScore, int iTemplW, int iTemplH, double dScaleRow = 1.0, double dScaleCol = 1.0)
 {
 	match::NccMatch res;
 	res.row = dRow;
 	res.column = dCol;
 	res.angle_deg = dAngleDeg;
 	res.score = dScore;
+	res.scale_row = dScaleRow;
+	res.scale_col = dScaleCol;
 	const double dRAngle = dAngleDeg * match::ncc::kDeg2Rad;
 	res.corners[0] = match::ncc::RowColToReferenceOrigin (dRow, dCol, dAngleDeg,
 		iTemplW, iTemplH, cv::Point2d (0, 0));
@@ -529,6 +548,64 @@ static match::NccMatch BuildShapeResult (double dRow, double dCol, double dAngle
 	res.corners[3] = cv::Point2d (res.corners[0].x + iTemplH * sin (dRAngle),
 		res.corners[0].y + iTemplH * cos (dRAngle));
 	return res;
+}
+
+// 合并连续/重叠的角度区间。界面的双区间默认是 [-180,0] + [0,180]，
+// 合起来就是整圈；如果直接分两次调用，每段都会重建一次灰度/金字塔/梯度，
+// 速度几乎翻倍（实测 Dst10 200 matches：单次 360° ~72ms，两次 180° ~150ms）。
+// 这里先把能拼成一个连续区间的段拼起来，避免重复预处理。
+// 输入/输出都是 (start, extent)，弧度；extent 可为负。
+static std::vector<std::pair<double, double> > MergeAngleRanges (
+	std::vector<std::pair<double, double> > ranges)
+{
+	const double kTwoPi = 2.0 * match::ncc::kPi;
+	std::vector<std::pair<double, double> > norm;
+	norm.reserve (ranges.size ());
+	for (size_t i = 0; i < ranges.size (); ++i)
+	{
+		double start = ranges[i].first;
+		double extent = ranges[i].second;
+		if (extent < 0)
+		{
+			start += extent;
+			extent = -extent;
+		}
+		if (extent > kTwoPi)
+			extent = kTwoPi;
+		norm.push_back (std::make_pair (start, start + extent));
+	}
+	std::sort (norm.begin (), norm.end (),
+		[] (const std::pair<double, double>& a, const std::pair<double, double>& b) {
+			return a.first < b.first;
+		});
+
+	std::vector<std::pair<double, double> > merged;
+	for (size_t i = 0; i < norm.size (); ++i)
+	{
+		if (merged.empty () || norm[i].first > merged.back ().second + 1e-9)
+		{
+			merged.push_back (norm[i]);
+		}
+		else if (norm[i].second > merged.back ().second)
+		{
+			merged.back ().second = norm[i].second;
+		}
+	}
+
+	std::vector<std::pair<double, double> > out;
+	out.reserve (merged.size ());
+	for (size_t i = 0; i < merged.size (); ++i)
+	{
+		double start = merged[i].first;
+		double extent = merged[i].second - merged[i].first;
+		if (extent >= kTwoPi - 1e-9)
+		{
+			extent = kTwoPi;                 // 整圈：避免 359.999... 被当成窄区间
+			start = -match::ncc::kPi;        // 与建模范围对齐，便于角度网格复用
+		}
+		out.push_back (std::make_pair (start, extent));
+	}
+	return out;
 }
 
 // 跨角度区间合并后的重叠抑制。
@@ -596,7 +673,9 @@ CString CMatchToolDlg::AlgoName () const
 	if (m_iAlgo == 1)
 		return L"Shape (Linemod)";
 	if (m_iAlgo == 2)
-		return L"HALCON Shape";
+		return L"My Shape";
+	if (m_iAlgo == 3)
+		return L"My NCC";
 	return L"NCC";
 }
 
@@ -696,6 +775,155 @@ void CMatchToolDlg::InitShapeParamControls ()
 	m_cbShapeReduction.SetFont (&m_font);
 }
 
+// ================= Scale 搜索参数控件 =================
+// 放在 Shape Model 分组框正下方（x 仍为 672..758）。这些控件同样用成员变量
+// 动态建立、不进 m_listRect，因此不会参与 OnSize 的整体缩放。
+void CMatchToolDlg::InitScaleParamControls ()
+{
+	CRect rc;
+	rc.SetRect (672, 104, 672 + 86, 104 + 180);
+	MapDialogRect (&rc);
+	VERIFY (m_grpScale.Create (L"Scale Search",
+		BS_GROUPBOX | WS_CHILD | WS_VISIBLE, rc, this, IDC_GROUP_SCALE));
+
+	// 模式下拉框
+	CRect rcModeLabel (676, 118, 704, 126);
+	MapDialogRect (&rcModeLabel);
+	m_aScaleLabel[0].Create (L"Scale:", SS_LEFT | WS_CHILD | WS_VISIBLE, rcModeLabel, this,
+		IDC_STATIC_SCALE_MODE);
+	CRect rcMode (706, 116, 706 + 46, 116 + 100);
+	MapDialogRect (&rcMode);
+	VERIFY (m_cbScaleMode.Create (
+		CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP | WS_CHILD | WS_VISIBLE, rcMode, this,
+		IDC_COMBO_SCALE_MODE));
+	m_cbScaleMode.AddString (L"None");
+	m_cbScaleMode.AddString (L"Scaled");
+	m_cbScaleMode.AddString (L"Aniso");
+	m_cbScaleMode.SetCurSel (m_iScaleMode);
+
+	// S/R/C 各三行：min / max / step。下标顺序与 m_aScaleEdit 一致：
+	//   0..2 = S(uniform), 3..5 = R(aniso row), 6..8 = C(aniso col)
+	struct
+	{
+		UINT nLabelID, nEditID;
+		LPCWSTR lpszText;
+	} aRows[] = {
+		{ IDC_STATIC_SCALE_SMIN,  IDC_EDIT_SCALE_SMIN,  L"S min:" },
+		{ IDC_STATIC_SCALE_SMAX,  IDC_EDIT_SCALE_SMAX,  L"S max:" },
+		{ IDC_STATIC_SCALE_SSTEP, IDC_EDIT_SCALE_SSTEP, L"S step:" },
+		{ IDC_STATIC_SCALE_RMIN,  IDC_EDIT_SCALE_RMIN,  L"R min:" },
+		{ IDC_STATIC_SCALE_RMAX,  IDC_EDIT_SCALE_RMAX,  L"R max:" },
+		{ IDC_STATIC_SCALE_RSTEP, IDC_EDIT_SCALE_RSTEP, L"R step:" },
+		{ IDC_STATIC_SCALE_CMIN,  IDC_EDIT_SCALE_CMIN,  L"C min:" },
+		{ IDC_STATIC_SCALE_CMAX,  IDC_EDIT_SCALE_CMAX,  L"C max:" },
+		{ IDC_STATIC_SCALE_CSTEP, IDC_EDIT_SCALE_CSTEP, L"C step:" },
+	};
+	for (int i = 0; i < _countof (aRows); ++i)
+	{
+		const int y = 136 + i * 16;
+		CRect rcLabel (676, y + 2, 676 + 44, y + 10);
+		MapDialogRect (&rcLabel);
+		VERIFY (m_aScaleLabel[i + 1].Create (aRows[i].lpszText,
+			SS_LEFT | WS_CHILD | WS_VISIBLE, rcLabel, this, aRows[i].nLabelID));
+
+		CRect rcEdit (724, y, 724 + 28, y + 12);
+		MapDialogRect (&rcEdit);
+		VERIFY (m_aScaleEdit[i].Create (
+			ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP | WS_CHILD | WS_VISIBLE, rcEdit, this,
+			aRows[i].nEditID));
+	}
+
+	const double aDefaults[] = {
+		m_dScaleMin, m_dScaleMax, m_dScaleStep,
+		m_dScaleRowMin, m_dScaleRowMax, m_dScaleRowStep,
+		m_dScaleColMin, m_dScaleColMax, m_dScaleColStep,
+	};
+	for (int i = 0; i < _countof (m_aScaleEdit); ++i)
+	{
+		CString str;
+		str.Format (L"%g", aDefaults[i]);
+		m_aScaleEdit[i].SetWindowText (str);
+	}
+
+	m_grpScale.SetFont (&m_font);
+	m_cbScaleMode.SetFont (&m_font);
+	for (int i = 0; i < _countof (m_aScaleLabel); ++i)
+		m_aScaleLabel[i].SetFont (&m_font);
+	for (int i = 0; i < _countof (m_aScaleEdit); ++i)
+		m_aScaleEdit[i].SetFont (&m_font);
+}
+
+void CMatchToolDlg::ReadScaleParams ()
+{
+	m_iScaleMode = m_cbScaleMode.GetCurSel ();
+	if (m_iScaleMode < 0 || m_iScaleMode > 2)
+		m_iScaleMode = 0;
+
+	auto readRange = [this](UINT nMin, UINT nMax, UINT nStep, double& dMin, double& dMax,
+		double& dStep, double dDefMin, double dDefMax, double dDefStep) {
+		dMin = ReadDoubleEdit (nMin, dDefMin);
+		dMax = ReadDoubleEdit (nMax, dDefMax);
+		dStep = ReadDoubleEdit (nStep, dDefStep);
+		if (!(dMin > 0.0 && dMin <= 10.0))
+			dMin = dDefMin;
+		if (!(dMax > 0.0 && dMax <= 10.0))
+			dMax = dDefMax;
+		if (dMin > dMax)
+			std::swap (dMin, dMax);
+		if (!(dStep >= 0.0 && dStep <= 5.0))
+			dStep = dDefStep;   // 0 = auto
+	};
+
+	readRange (IDC_EDIT_SCALE_SMIN, IDC_EDIT_SCALE_SMAX, IDC_EDIT_SCALE_SSTEP,
+		m_dScaleMin, m_dScaleMax, m_dScaleStep, 0.8, 1.2, 0.1);
+	readRange (IDC_EDIT_SCALE_RMIN, IDC_EDIT_SCALE_RMAX, IDC_EDIT_SCALE_RSTEP,
+		m_dScaleRowMin, m_dScaleRowMax, m_dScaleRowStep, 0.9, 1.1, 0.1);
+	readRange (IDC_EDIT_SCALE_CMIN, IDC_EDIT_SCALE_CMAX, IDC_EDIT_SCALE_CSTEP,
+		m_dScaleColMin, m_dScaleColMax, m_dScaleColStep, 0.9, 1.1, 0.1);
+}
+
+void CMatchToolDlg::UpdateScaleEnabledState ()
+{
+	const BOOL bHalconShape = (m_iAlgo == 2);
+	if (CWnd* pWnd = GetDlgItem (IDC_GROUP_SCALE))
+		pWnd->EnableWindow (bHalconShape);
+
+	const bool bScaled = bHalconShape && m_iScaleMode == 1;
+	const bool bAniso = bHalconShape && m_iScaleMode == 2;
+	const UINT aSLabel[] = {IDC_STATIC_SCALE_SMIN, IDC_STATIC_SCALE_SMAX,
+		IDC_STATIC_SCALE_SSTEP};
+	const UINT aSEdit[] = {IDC_EDIT_SCALE_SMIN, IDC_EDIT_SCALE_SMAX, IDC_EDIT_SCALE_SSTEP};
+	const UINT aRLabel[] = {IDC_STATIC_SCALE_RMIN, IDC_STATIC_SCALE_RMAX,
+		IDC_STATIC_SCALE_RSTEP};
+	const UINT aREdit[] = {IDC_EDIT_SCALE_RMIN, IDC_EDIT_SCALE_RMAX, IDC_EDIT_SCALE_RSTEP};
+	const UINT aCLabel[] = {IDC_STATIC_SCALE_CMIN, IDC_STATIC_SCALE_CMAX,
+		IDC_STATIC_SCALE_CSTEP};
+	const UINT aCEdit[] = {IDC_EDIT_SCALE_CMIN, IDC_EDIT_SCALE_CMAX, IDC_EDIT_SCALE_CSTEP};
+	for (int i = 0; i < 3; ++i)
+	{
+		if (CWnd* pWnd = GetDlgItem (aSLabel[i]))
+			pWnd->EnableWindow (bScaled);
+		if (CWnd* pWnd = GetDlgItem (aSEdit[i]))
+			pWnd->EnableWindow (bScaled);
+		if (CWnd* pWnd = GetDlgItem (aRLabel[i]))
+			pWnd->EnableWindow (bAniso);
+		if (CWnd* pWnd = GetDlgItem (aREdit[i]))
+			pWnd->EnableWindow (bAniso);
+		if (CWnd* pWnd = GetDlgItem (aCLabel[i]))
+			pWnd->EnableWindow (bAniso);
+		if (CWnd* pWnd = GetDlgItem (aCEdit[i]))
+			pWnd->EnableWindow (bAniso);
+	}
+	if (CWnd* pWnd = GetDlgItem (IDC_COMBO_SCALE_MODE))
+		pWnd->EnableWindow (bHalconShape);
+}
+
+void CMatchToolDlg::OnCbnSelchangeComboScaleMode ()
+{
+	ReadScaleParams ();
+	UpdateScaleEnabledState ();
+}
+
 // 標籤文字從 exe 目錄下的 MatchTool.lang 讀，讀不到就用英文預設值。
 // 語言下拉框切換時 ChangeLanguage 會再呼叫一次（.lang 目前不存在，
 // 所以實際上永遠走預設值，這裡保留同樣的機制以免和其他標籤不一致）。
@@ -786,9 +1014,9 @@ BOOL CMatchToolDlg::TrainShapeModel ()
 	m_iShapeLevels = ReadIntEdit (IDC_EDIT_SHAPE_LEVELS, 0);
 	if (m_iShapeLevels < 0 || m_iShapeLevels > 5)
 		m_iShapeLevels = 0;                       // 0 = 自動
-	m_dShapeStepDeg = ReadDoubleEdit (IDC_EDIT_SHAPE_STEP, 1.0);
+	m_dShapeStepDeg = ReadDoubleEdit (IDC_EDIT_SHAPE_STEP, 0.0);
 	if (!(m_dShapeStepDeg >= 0.0 && m_dShapeStepDeg <= 180.0))
-		m_dShapeStepDeg = 1.0;
+		m_dShapeStepDeg = 0.0;                    // 0 = auto（2/R_max）
 	m_dShapeContrast = ReadDoubleEdit (IDC_EDIT_SHAPE_CONTRAST, 0.0);
 	if (!(m_dShapeContrast >= 0.0))
 		m_dShapeContrast = 0.0;                   // 0 = 自動
@@ -865,19 +1093,22 @@ BOOL CMatchToolDlg::TrainShapeModel ()
 
 // 按界面参数建立 HALCON 形状模型。与 TrainShapeModel 一样每次 Execute 重建：
 // 层数/步长/对比度/抽稀都是烘进模型的，改了必须重建。
-BOOL CMatchToolDlg::TrainHalconModel ()
+BOOL CMatchToolDlg::TrainMyShapeModel ()
 {
 	// 与 Linemod 共用右侧 Shape Model 一列的控件，参数语义一一对应：
 	//   NumLevels -> CreateParams::numLevels（0 = auto）
 	//   Step(deg) -> angleStep（0 = auto，2/R_max）
 	//   Contrast  -> contrastHigh，low = high/2（0 = auto）
 	//   Reduction -> optimization（auto/none/low/medium/high）
+	// Scale Search 一列只在 HALCON 分支使用：None/Scaled/Aniso 决定调用
+	// create_shape_model / create_scaled_shape_model / create_aniso_shape_model。
+	ReadScaleParams ();
 	m_iShapeLevels = ReadIntEdit (IDC_EDIT_SHAPE_LEVELS, 0);
 	if (m_iShapeLevels < 0 || m_iShapeLevels > 5)
 		m_iShapeLevels = 0;
-	m_dShapeStepDeg = ReadDoubleEdit (IDC_EDIT_SHAPE_STEP, 1.0);
+	m_dShapeStepDeg = ReadDoubleEdit (IDC_EDIT_SHAPE_STEP, 0.0);
 	if (!(m_dShapeStepDeg >= 0.0 && m_dShapeStepDeg <= 180.0))
-		m_dShapeStepDeg = 1.0;
+		m_dShapeStepDeg = 0.0;                    // 0 = auto（2/R_max）
 	m_dShapeContrast = ReadDoubleEdit (IDC_EDIT_SHAPE_CONTRAST, 0.0);
 	if (!(m_dShapeContrast >= 0.0))
 		m_dShapeContrast = 0.0;
@@ -892,7 +1123,7 @@ BOOL CMatchToolDlg::TrainHalconModel ()
 		"auto", "none", "point_reduction_low", "point_reduction_medium", "point_reduction_high"
 	};
 
-	match::halcon::CreateParams cp;
+	match::my::CreateParams cp;
 	cp.numLevels = m_iShapeLevels;
 	cp.angleStart = -match::ncc::kPi;
 	cp.angleExtent = 2.0 * match::ncc::kPi;
@@ -908,11 +1139,36 @@ BOOL CMatchToolDlg::TrainHalconModel ()
 		cp.contrastLow = 0.5 * m_dShapeContrast;
 	}
 
+	// 尺度范围会烘进模型（find_* 只能查创建时登记过的尺度）。
+	if (m_iScaleMode == 1)
+	{
+		cp.scaleMin = m_dScaleMin;
+		cp.scaleMax = m_dScaleMax;
+		cp.scaleStep = m_dScaleStep;
+	}
+	else if (m_iScaleMode == 2)
+	{
+		cp.scaleRowMin = m_dScaleRowMin;
+		cp.scaleRowMax = m_dScaleRowMax;
+		cp.scaleRowStep = m_dScaleRowStep;
+		cp.scaleColMin = m_dScaleColMin;
+		cp.scaleColMax = m_dScaleColMax;
+		cp.scaleColStep = m_dScaleColStep;
+	}
+
+	auto createModel = [&]() -> match::my::ShapeModel {
+		if (m_iScaleMode == 1)
+			return match::my::CreateScaledShapeModel (m_matDst, cp);
+		if (m_iScaleMode == 2)
+			return match::my::CreateAnisoShapeModel (m_matDst, cp);
+		return match::my::CreateShapeModel (m_matDst, cp);
+	};
+
 	m_strAlgoHint = L"";
 	const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now ();
 	try
 	{
-		m_halconModel = match::halcon::CreateShapeModel (m_matDst, cp);
+		m_myShapeModel = createModel ();
 	}
 	catch (const std::exception&)
 	{
@@ -930,7 +1186,7 @@ BOOL CMatchToolDlg::TrainHalconModel ()
 		{
 			cp.contrastHigh = 20.0;
 			cp.contrastLow = 10.0;
-			m_halconModel = match::halcon::CreateShapeModel (m_matDst, cp);
+			m_myShapeModel = createModel ();
 			m_strAlgoHint = L"（已自动降低对比度阈值）";
 		}
 		catch (const std::exception& e)
@@ -943,13 +1199,59 @@ BOOL CMatchToolDlg::TrainHalconModel ()
 			return FALSE;
 		}
 	}
-	m_dHalconLearnMs = std::chrono::duration<double, std::milli> (
+	m_dMyShapeLearnMs = std::chrono::duration<double, std::milli> (
 		std::chrono::steady_clock::now () - t0).count ();
-	m_iHalconLevelsUsed = (int)m_halconModel.levels.size ();
+	m_iMyShapeLevelsUsed = (int)m_myShapeModel.levels.size ();
+
+	// 状态栏上标明本次查找是普通 / 均匀缩放 / 行列独立缩放。
+	if (m_iScaleMode == 1)
+	{
+		CString strScale;
+		strScale.Format (L" [Scaled %.2f-%.2f]", m_dScaleMin, m_dScaleMax);
+		m_strAlgoHint += strScale;
+	}
+	else if (m_iScaleMode == 2)
+	{
+		CString strScale;
+		strScale.Format (L" [Aniso R %.2f-%.2f, C %.2f-%.2f]", m_dScaleRowMin,
+			m_dScaleRowMax, m_dScaleColMin, m_dScaleColMax);
+		m_strAlgoHint += strScale;
+	}
 
 	CString str;
 	str.Format (L"%d", m_iShapeLevels);
 	GetDlgItem (IDC_EDIT_SHAPE_LEVELS)->SetWindowText (str);
+	return TRUE;
+}
+
+// My NCC：建 create_ncc_model 的复现模型。参数不在界面上单独暴露，
+// 用整圈 360° + 自动角度步长/层数；模型在模板载入或切换算法时建一次。
+BOOL CMatchToolDlg::TrainMyNccModel ()
+{
+	m_strAlgoHint = L"";
+	match::my::NccCreateParams np;
+	np.numLevels = 0;
+	np.angleStart = -match::ncc::kPi;
+	np.angleExtent = 2.0 * match::ncc::kPi;
+	np.angleStep = 0.0;
+	np.metric = "use_polarity";
+
+	const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now ();
+	try
+	{
+		m_myNccModel = match::my::CreateNccModel (m_matDst, np);
+	}
+	catch (const std::exception& e)
+	{
+		CString strMsg;
+		strMsg.Format (L"My NCC 建模失败：%S\r\n\r\n模板 %dx%d。",
+			e.what (), m_matDst.cols, m_matDst.rows);
+		AfxMessageBox (strMsg);
+		return FALSE;
+	}
+	m_dMyNccLearnMs = std::chrono::duration<double, std::milli> (
+		std::chrono::steady_clock::now () - t0).count ();
+	m_iMyNccLevelsUsed = (int)m_myNccModel.levels.size ();
 	return TRUE;
 }
 
@@ -974,14 +1276,19 @@ void CMatchToolDlg::LearnPattern ()
 		}
 		else if (m_iAlgo == 2)
 		{
-			// ---- HALCON 形状匹配 ----
-			// 与 Linemod 共用右侧参数；HALCON 的核心是 halcon_shape.cpp，
+			// ---- My Shape ----
+			// 与 Linemod 共用右侧参数；核心是 my_shape.cpp，
 			// 每次 Execute 重建，改了参数立刻生效。
-			TrainHalconModel ();
+			TrainMyShapeModel ();
+		}
+		else if (m_iAlgo == 3)
+		{
+			// ---- My NCC ----
+			TrainMyNccModel ();
 		}
 		else
 		{
-			// ---- NCC ----
+			// ---- NCC（Fastest_Image_Pattern_Matching 内核）----
 			if (m_nccModel != match::kInvalidNccModelID)
 			{
 				match::ClearNccModel (m_nccModel);
@@ -1272,6 +1579,9 @@ BOOL CMatchToolDlg::Match ()
 		vecRanges.push_back (std::make_pair (-dTolRad, 2.0 * dTolRad));
 	}
 
+	// [-180,0] + [0,180] → 一次整圈查询；只有真正不连续的区间才查两次。
+	vecRanges = MergeAngleRanges (std::move (vecRanges));
+
 	const bool bSubPixel = (m_bSubPixel.GetCheck () != FALSE);
 	const bool bDebug = (m_bDebugMode != FALSE);
 	const bool bBitwiseNot = (m_ckBitwiseNot.GetCheck () != FALSE);
@@ -1290,7 +1600,11 @@ BOOL CMatchToolDlg::Match ()
 	// 每次 Execute 都重建，所以改了层数/步长/对比度立刻生效。
 	if (m_iAlgo == 1 && !TrainShapeModel ())
 		return FALSE;
-	if (m_iAlgo == 2 && !TrainHalconModel ())
+	if (m_iAlgo == 2 && !TrainMyShapeModel ())
+		return FALSE;
+	// My NCC 没有暴露会变的建模参数，模板不变就复用；模板载入/切换算法时
+	// LearnPattern 会重建。
+	if (m_iAlgo == 3 && m_myNccModel.levels.empty () && !TrainMyNccModel ())
 		return FALSE;
 	const auto tStart = std::chrono::steady_clock::now ();
 	try
@@ -1326,14 +1640,84 @@ BOOL CMatchToolDlg::Match ()
 		{
 			// ---------------- 形状匹配（HALCON 20.11 复现） ----------------
 			// 与 Linemod 分支一样，双区间就查两次再按分数合并。
+			// Scale Search 模式决定调用 find_shape_model / find_scaled_shape_model /
+			// find_aniso_shape_model；尺度范围与建模时一致。
 			for (size_t r = 0; r < vecRanges.size (); r++)
 			{
-				std::vector<match::halcon::Match> vecRes = match::halcon::FindShapeModel (
-					m_matSrc, m_halconModel,
+				std::vector<match::my::Match> vecRes;
+				if (m_iScaleMode == 1)
+				{
+					vecRes = match::my::FindScaledShapeModel (
+						m_matSrc, m_myShapeModel,
+						vecRanges[r].first, vecRanges[r].second,
+						m_dScaleMin, m_dScaleMax,
+						m_dScore, m_iMaxPos, m_dMaxOverlap,
+						bSubPixel ? "least_squares" : "none",
+						m_iShapeSearchLevels, /*Greediness*/0.9);
+				}
+				else if (m_iScaleMode == 2)
+				{
+					vecRes = match::my::FindAnisoShapeModel (
+						m_matSrc, m_myShapeModel,
+						vecRanges[r].first, vecRanges[r].second,
+						m_dScaleRowMin, m_dScaleRowMax,
+						m_dScaleColMin, m_dScaleColMax,
+						m_dScore, m_iMaxPos, m_dMaxOverlap,
+						bSubPixel ? "least_squares" : "none",
+						m_iShapeSearchLevels, /*Greediness*/0.9);
+				}
+				else
+				{
+					vecRes = match::my::FindShapeModel (
+						m_matSrc, m_myShapeModel,
+						vecRanges[r].first, vecRanges[r].second,
+						m_dScore, m_iMaxPos, m_dMaxOverlap,
+						bSubPixel ? "least_squares" : "none",
+						m_iShapeSearchLevels, /*Greediness*/0.9);
+				}
+				for (size_t i = 0; i < vecRes.size (); ++i)
+				{
+					// 画出来的矩形用缩放后的模板尺寸：行尺度作用在高度上，
+					// 列尺度作用在宽度上（HALCON 的 scaleRow/scaleCol 语义）。
+					double dW = iTemplW, dH = iTemplH;
+					double dScaleRow = 1.0, dScaleCol = 1.0;
+					if (m_iScaleMode == 1)
+					{
+						dScaleRow = dScaleCol = vecRes[i].scale;
+						dW = iTemplW * dScaleCol;
+						dH = iTemplH * dScaleRow;
+					}
+					else if (m_iScaleMode == 2)
+					{
+						dScaleRow = vecRes[i].scaleRow;
+						dScaleCol = vecRes[i].scaleCol;
+						dW = iTemplW * dScaleCol;
+						dH = iTemplH * dScaleRow;
+					}
+					m_vecSingleTargetData.push_back (BuildShapeResult (
+						vecRes[i].row, vecRes[i].col, match::rad2deg (vecRes[i].angle),
+						vecRes[i].score, (int)std::lround (dW), (int)std::lround (dH),
+						dScaleRow, dScaleCol));
+				}
+			}
+			std::stable_sort (m_vecSingleTargetData.begin (), m_vecSingleTargetData.end (),
+				[] (const match::NccMatch& a, const match::NccMatch& b) { return a.score > b.score; });
+			if (vecRanges.size () > 1)
+				SuppressOverlap (m_vecSingleTargetData, m_dMaxOverlap);
+			if (m_iMaxPos > 0 && (int)m_vecSingleTargetData.size () > m_iMaxPos)
+				m_vecSingleTargetData.resize (m_iMaxPos);
+		}
+		else if (m_iAlgo == 3)
+		{
+			// ---------------- My NCC（create/find_ncc_model 复现） ----------------
+			// 与 Shape 一样按角度区间调用；默认两段会先合并成一次整圈。
+			for (size_t r = 0; r < vecRanges.size (); r++)
+			{
+				std::vector<match::my::NccMatch> vecRes = match::my::FindNccModel (
+					m_matSrc, m_myNccModel,
 					vecRanges[r].first, vecRanges[r].second,
 					m_dScore, m_iMaxPos, m_dMaxOverlap,
-					bSubPixel ? "least_squares" : "none",
-					m_iShapeSearchLevels, /*Greediness*/0.9);
+					bSubPixel ? "interpolation" : "none", /*NumLevels*/0);
 				for (size_t i = 0; i < vecRes.size (); ++i)
 					m_vecSingleTargetData.push_back (BuildShapeResult (
 						vecRes[i].row, vecRes[i].col, match::rad2deg (vecRes[i].angle),
@@ -1390,7 +1774,12 @@ BOOL CMatchToolDlg::Match ()
 	else if (m_iAlgo == 2)
 	{
 		m_strExecureTime.Format (L"%s : %d ms  |  Lv %d, learn %d ms",
-			m_strLanExecutionTime, (int)dElapsedMs, m_iHalconLevelsUsed, (int)m_dHalconLearnMs);
+			m_strLanExecutionTime, (int)dElapsedMs, m_iMyShapeLevelsUsed, (int)m_dMyShapeLearnMs);
+	}
+	else if (m_iAlgo == 3)
+	{
+		m_strExecureTime.Format (L"%s : %d ms  |  Lv %d, learn %d ms",
+			m_strLanExecutionTime, (int)dElapsedMs, m_iMyNccLevelsUsed, (int)m_dMyNccLearnMs);
 	}
 	else
 	{
@@ -1468,6 +1857,12 @@ BOOL CMatchToolDlg::Match ()
 		m_listMsg.SetItemText (i, SUBITEM_POS_X, str);
 		str.Format (L"%.3f", resItem.row);
 		m_listMsg.SetItemText (i, SUBITEM_POS_Y, str);
+
+		// scaled/aniso 结果直接填真实尺度；NCC / Linemod 为 1。
+		str.Format (L"%.4f", resItem.scale_row);
+		m_listMsg.SetItemText (i, SUBITEM_SCALE_R, str);
+		str.Format (L"%.4f", resItem.scale_col);
+		m_listMsg.SetItemText (i, SUBITEM_SCALE_C, str);
 	}
 	m_strTotalNum.Format (L"%d", iMatchSize);
 	UpdateData (FALSE);
@@ -1615,6 +2010,23 @@ void CMatchToolDlg::LoadSrc ()
 
 void CMatchToolDlg::LoadDst ()
 {
+	// 模板变了，四套模型全部失效；当前算法由 RefreshDstView -> LearnPattern
+	// 立即重建，其它算法在切换时按"模型为空"再建，避免拿旧模板的模型去搜新图。
+	if (m_nccModel != match::kInvalidNccModelID)
+	{
+		match::ClearNccModel (m_nccModel);
+		m_nccModel = match::kInvalidNccModelID;
+	}
+	if (m_shapeModel != match::kInvalidModelID)
+	{
+		match::ClearShapeModel (m_shapeModel);
+		m_shapeModel = match::kInvalidModelID;
+	}
+	m_myShapeModel = match::my::ShapeModel ();
+	m_myNccModel = match::my::NccModel ();
+	m_iMyShapeLevelsUsed = m_iMyNccLevelsUsed = 0;
+	m_dMyShapeLearnMs = m_dMyNccLearnMs = -1.0;
+
 	CRect rectDst;
 	::GetWindowRect (GetDlgItem (IDC_STATIC_DST_VIEW)->m_hWnd, rectDst);
 	double dScaleX = rectDst.Width () / (double)m_matDst.cols;
@@ -2037,12 +2449,12 @@ void CMatchToolDlg::OnBnClickedButtonChangeToleranceMode ()
 // 只切換執行時走哪條路徑；兩套模型各自保留自己的句柄，切回來不用重新建模。
 // 注意部分參數只對一套有效：Min Reduce Area / SIMD / Debug / 反轉 只影響 NCC，
 // 形狀匹配用不到（形狀側的層數由 NumLevels 自動決定）。
-// 两套算法的参数各管各的：Shape 的层数/步长/对比度/抽稀只对 Shape 生效，
-// NCC 的 Min Reduce Area、Debug、SIMD、取反只对 NCC 生效。互相置灰，
-// 免得看到一个能输入的框、却不知道改了到底生不生效。
+// 四套算法的参数各管各的：Shape 的层数/步长/对比度/抽稀只对两种 Shape 生效；
+// Min Reduce Area / Debug / SIMD / 取反只对老 NCC 内核生效；My NCC 用自动参数。
 void CMatchToolDlg::UpdateAlgoEnabledState ()
 {
 	const BOOL bShape = (m_iAlgo == 1 || m_iAlgo == 2);
+	const BOOL bOldNcc = (m_iAlgo == 0);
 
 	const UINT aShapeOnly[] = {
 		IDC_EDIT_SHAPE_LEVELS, IDC_EDIT_SHAPE_STEP, IDC_EDIT_SHAPE_CONTRAST,
@@ -2060,8 +2472,10 @@ void CMatchToolDlg::UpdateAlgoEnabledState ()
 	for (int i = 0; i < _countof (aNccOnly); ++i)
 	{
 		if (CWnd* pWnd = GetDlgItem (aNccOnly[i]))
-			pWnd->EnableWindow (!bShape);
+			pWnd->EnableWindow (bOldNcc);
 	}
+
+	UpdateScaleEnabledState ();
 }
 
 void CMatchToolDlg::OnCbnSelchangeComboAlgo ()
@@ -2083,8 +2497,10 @@ void CMatchToolDlg::OnCbnSelchangeComboAlgo ()
 			bNeedLearn = (m_nccModel == match::kInvalidNccModelID);
 		else if (m_iAlgo == 1)
 			bNeedLearn = (m_shapeModel == match::kInvalidModelID);
+		else if (m_iAlgo == 2)
+			bNeedLearn = m_myShapeModel.levels.empty ();
 		else
-			bNeedLearn = m_halconModel.levels.empty ();
+			bNeedLearn = m_myNccModel.levels.empty ();
 		if (bNeedLearn)
 			LearnPattern ();
 	}

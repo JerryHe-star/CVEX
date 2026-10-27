@@ -50,6 +50,9 @@ struct NccMatch
     cv::Point2d corners[4];    ///< 左上、右上、右下、左下（界面画框直接用）
     bool subpixel_applied = false;
     bool pos_on_border = false;
+    // 形状匹配（scaled/aniso）结果会填这两个值；NCC 恒为 1。
+    double scale_row = 1.0;
+    double scale_col = 1.0;
 };
 
 /// 顶层粗搜候选点（仅 collect_debug 时产出，界面调试窗用）

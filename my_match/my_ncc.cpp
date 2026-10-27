@@ -8,15 +8,20 @@
 //
 // 本实现：
 //   · 训练期把模板量化为 int16，查找时用 AVX2 `_mm256_madd_epi16` 做 16 lane
-//     整数点积（与 HALCON 的 vpmaddwd 路径同构）；顶层仍用 float 相关图；
+//     整数点积（与 HALCON 的 vpmaddwd 路径同构）；
+//   · 粗层在模板面积/工作量较小时也走 int16 全图相关（8 个输出位置并行），
+//     大模板才退回 OpenCV 浮点 matchTemplate 作为回退；
+//   · 非顶层 pattern 释放 float 模板，只保留 int16 系数，模型内存约为
+//     float+int16 旧版的 1/3（与 HALCON 的 int16-only 存储一致）；
 //   · 局部和用自研的 band-parallel 积分图（OpenCV 的 integral 是串行的）；
-//   · 顶层把“分数图 + 阈值 + 3×3 局部极大”融合成一遍滚动行扫描；
-//   · 细化用逐行能量上界做点积早停（Cauchy-Schwarz，严格剪枝）；
+//   · 顶层把“相关 + 分数缩放 + 阈值 + 3×3 局部极大”融合成一遍滚动行扫描；
+//   · 细化用逐行能量上界做点积早停（Cauchy-Schwarz，严格剪枝），
+//     3×3 位置的 ΣI/ΣI² 只算一次、3 个角度共用；
 //   · 不做 HALCON 的每视角训练期自标定；精度与速度对照见 README。
 
 #define _CRT_SECURE_NO_WARNINGS
 
-#include "halcon_ncc.h"
+#include "my_ncc.h"
 
 #include <opencv2/imgproc.hpp>
 #include <opencv2/imgcodecs.hpp>
@@ -47,14 +52,26 @@
 #include <vector>
 
 namespace match {
-namespace halcon {
+namespace my {
 namespace {
 
 const double kPi = 3.14159265358979323846;
 
+/// 顶层 int16 全图相关的最大乘加量（像素×模板像素×角度数）。
+/// 超过该值说明粗层模板/搜索图较大，OpenCV 的 matchTemplate 更快，
+/// 退回浮点路径；小模板/小图则走 int16 路径，省掉 float 相关图和转换。
+const double kTopI16WorkLimit = 20.0e6;
+
 bool nccDebug()
 {
     static const bool v = std::getenv("SBM_NCC_DEBUG") != nullptr;
+    return v;
+}
+
+/// 仅用于 A/B 对照：强制顶层走 OpenCV 浮点 matchTemplate。
+bool nccForceFloatTop()
+{
+    static const bool v = std::getenv("SBM_NCC_TOP_FLOAT") != nullptr;
     return v;
 }
 
@@ -276,7 +293,7 @@ inline double rectSumD(const cv::Mat& s, int r, int c, int h, int w)
 cv::Mat toGrayNcc(const cv::Mat& src)
 {
     if (src.empty())
-        throw std::invalid_argument("halcon_ncc: empty image");
+        throw std::invalid_argument("my_ncc: empty image");
     cv::Mat img;
     if (src.channels() == 1)
         img = src;
@@ -285,7 +302,7 @@ cv::Mat toGrayNcc(const cv::Mat& src)
     else if (src.channels() == 4)
         cv::cvtColor(src, img, cv::COLOR_BGRA2GRAY);
     else
-        throw std::invalid_argument("halcon_ncc: unsupported channel count");
+        throw std::invalid_argument("my_ncc: unsupported channel count");
     if (img.depth() != CV_8U)
     {
         cv::Mat tmp;
@@ -493,7 +510,7 @@ void extractCandsTop(const cv::Mat& corr, const NormMap& nm, const NccPattern& p
     const int rows = corr.rows, cols = corr.cols;
     if (rows < 3 || cols < 3)
         return;
-    const int h = pat.templ.rows, w = pat.templ.cols;
+    const int h = pat.templI16.rows, w = pat.templI16.cols;
     std::vector<float>* bufs[3] = {&b0, &b1, &b2};
 
     for (int r = 0; r < rows; ++r)
@@ -526,6 +543,131 @@ void extractCandsTop(const cv::Mat& corr, const NormMap& nm, const NccPattern& p
         for (; c < cols; ++c)
         {
             float s = (pc[c] - pm[c] * sumT) * pi[c];
+            if (globalPolarity)
+                s = std::fabs(s);
+            po[c] = std::min(1.0f, std::max(0.0f, s));
+        }
+        if (r < 2)
+            continue;
+
+        const std::vector<float>& mid = *bufs[(r - 1) % 3];
+        const std::vector<float>& up = *bufs[(r - 2) % 3];
+        const float* pmd = mid.data();
+        const float* pup = up.data();
+        const int rr = r - 1;
+        for (int cc = 1; cc < cols - 1; ++cc)
+        {
+            const float s = pmd[cc];
+            if (s < thresh)
+                continue;
+            if (s >= pmd[cc - 1] && s >= pmd[cc + 1] && s >= pup[cc - 1] && s >= pup[cc] &&
+                s >= pup[cc + 1] && s >= po[cc - 1] && s >= po[cc] && s >= po[cc + 1])
+            {
+                Cand q;
+                q.row = rr + (h - 1) * 0.5;
+                q.col = cc + (w - 1) * 0.5;
+                q.score = s;
+                q.ai = ai;
+                q.angle = angle;
+                out.push_back(q);
+            }
+        }
+    }
+}
+
+/// 单个整数位置的 int16 点积（顶层全图扫描用）。
+/// 每行先在 int32 累加、再降到 int64，避免大模板溢出。
+inline int64_t dotI16At(const cv::Mat& img, const cv::Mat& t16, int topRow, int topCol)
+{
+    const int h = t16.rows, w = t16.cols;
+    int64_t dot = 0;
+    for (int r = 0; r < h; ++r)
+    {
+        const uchar* pi = img.ptr<uchar>(topRow + r) + topCol;
+        const short* pt = t16.ptr<short>(r);
+        int c = 0;
+#ifdef SBM_NCC_AVX2
+        __m256i acc = _mm256_setzero_si256();
+        for (; c + 16 <= w; c += 16)
+        {
+            const __m128i bytes = _mm_loadu_si128((const __m128i*)(pi + c));
+            const __m256i iv = _mm256_cvtepu8_epi16(bytes);
+            const __m256i tv = _mm256_loadu_si256((const __m256i*)(pt + c));
+            acc = _mm256_add_epi32(acc, _mm256_madd_epi16(iv, tv));
+        }
+        dot += hsum256_epi32(acc);
+#endif
+        for (; c < w; ++c)
+            dot += (int64_t)pi[c] * (int64_t)pt[c];
+    }
+    return dot;
+}
+
+/// 顶层：int16 相关 + 局部均值/方差 + 阈值 + 3×3 局部极大，一遍滚动行扫描。
+/// 与 extractCandsTop 的区别只是相关图由 OpenCV 浮点 matchTemplate 换成
+/// 整数点积（HALCON 的粗层就是 int16 路径）；分数公式与浮点路径一致。
+void extractCandsTopI16(const cv::Mat& img, const NormMap& nm, const NccPattern& pat,
+                        bool globalPolarity, float thresh, int ai, double angle,
+                        std::vector<float>& b0, std::vector<float>& b1, std::vector<float>& b2,
+                        std::vector<Cand>& out)
+{
+    const int h = pat.templI16.rows, w = pat.templI16.cols;
+    const int rows = img.rows - h + 1, cols = img.cols - w + 1;
+    if (rows < 3 || cols < 3)
+        return;
+    const double invQ = 1.0 / pat.qScale;
+    const float sumT = (float)pat.sumT;
+    std::vector<float>* bufs[3] = {&b0, &b1, &b2};
+
+    for (int r = 0; r < rows; ++r)
+    {
+        std::vector<float>& cur = *bufs[r % 3];
+        cur.resize(cols);
+        const float* pm = nm.mean.ptr<float>(r);
+        const float* pi = nm.invStd.ptr<float>(r);
+        float* po = cur.data();
+        int c = 0;
+#ifdef SBM_NCC_AVX2
+        // 8 个输出位置并行：每个输出累加 h*w 个 int16 乘积。
+        // 模板面积 <= 240 时 Σ|I*T| < 2^31，可以安全用 int32 累加；
+        // 更大的粗层模板退回逐位置 int64 路径。
+        if (h * w <= 240)
+        {
+            const __m256 vInvQ = _mm256_set1_ps((float)invQ);
+            const __m256 vSumT = _mm256_set1_ps(sumT);
+            const __m256 vZero = _mm256_setzero_ps();
+            const __m256 vOne = _mm256_set1_ps(1.0f);
+            const __m256 vSign = _mm256_set1_ps(-0.0f);
+            for (; c + 8 <= cols; c += 8)
+            {
+                __m256i acc = _mm256_setzero_si256();
+                for (int tr = 0; tr < h; ++tr)
+                {
+                    const uchar* row = img.ptr<uchar>(r + tr);
+                    const short* trow = pat.templI16.ptr<short>(tr);
+                    for (int tc = 0; tc < w; ++tc)
+                    {
+                        const __m128i bytes =
+                            _mm_loadl_epi64((const __m128i*)(row + c + tc));
+                        const __m256i iv = _mm256_cvtepu8_epi32(bytes);
+                        const __m256i tv = _mm256_set1_epi32((int)trow[tc]);
+                        acc = _mm256_add_epi32(acc, _mm256_mullo_epi32(iv, tv));
+                    }
+                }
+                __m256 s = _mm256_sub_ps(_mm256_mul_ps(_mm256_cvtepi32_ps(acc), vInvQ),
+                                         _mm256_mul_ps(_mm256_loadu_ps(pm + c), vSumT));
+                s = _mm256_mul_ps(s, _mm256_loadu_ps(pi + c));
+                if (globalPolarity)
+                    s = _mm256_andnot_ps(vSign, s);
+                s = _mm256_min_ps(vOne, _mm256_max_ps(vZero, s));
+                _mm256_storeu_ps(po + c, s);
+            }
+        }
+#endif
+        for (; c < cols; ++c)
+        {
+            const double dot = (double)dotI16At(img, pat.templI16, r, c);
+            float s = (float)((dot * invQ - (double)pm[c] * sumT) * (double)pi[c]);
             if (globalPolarity)
                 s = std::fabs(s);
             po[c] = std::min(1.0f, std::max(0.0f, s));
@@ -621,6 +763,54 @@ double nccDotGivenSums(const cv::Mat& im, const NccPattern& pat, int topRow, int
     return finalizeNcc(((double)dot / pat.qScale - meanSumT) / den, globalPolarity);
 }
 
+/// 只算 patch 的 ΣI / ΣI²；细化时 3 个角度共用同一组位置，先算一次再
+/// 分别做点积，可以把这一遍扫描从 27 次降到 9 次。
+bool nccSumsAt(const cv::Mat& im, int h, int w, int topRow, int topCol,
+               double& sum, double& var)
+{
+    if (topRow < 0 || topCol < 0 || topRow + h > im.rows || topCol + w > im.cols)
+        return false;
+    int64_t rawSum = 0, rawSq = 0;
+    for (int r = 0; r < h; ++r)
+    {
+        const uchar* pi = im.ptr<uchar>(topRow + r) + topCol;
+        int c = 0;
+#ifdef SBM_NCC_AVX2
+        const __m256i one = _mm256_set1_epi16(1);
+        __m256i accS = _mm256_setzero_si256();
+        __m256i accQ = _mm256_setzero_si256();
+        int chunk = 0;
+        for (; c + 16 <= w; c += 16)
+        {
+            const __m128i bytes = _mm_loadu_si128((const __m128i*)(pi + c));
+            const __m256i iv = _mm256_cvtepu8_epi16(bytes);
+            accS = _mm256_add_epi32(accS, _mm256_madd_epi16(iv, one));
+            accQ = _mm256_add_epi32(accQ, _mm256_madd_epi16(iv, iv));
+            if (++chunk == 16)
+            {
+                rawSum += hsum256_epi32(accS);
+                rawSq += hsum256_epi32(accQ);
+                accS = _mm256_setzero_si256();
+                accQ = _mm256_setzero_si256();
+                chunk = 0;
+            }
+        }
+        rawSum += hsum256_epi32(accS);
+        rawSq += hsum256_epi32(accQ);
+#endif
+        for (; c < w; ++c)
+        {
+            const int v = pi[c];
+            rawSum += v;
+            rawSq += (int64_t)v * v;
+        }
+    }
+    const double n = (double)h * (double)w;
+    sum = (double)rawSum;
+    var = (double)rawSq - sum * sum / n;
+    return var > 1e-12;
+}
+
 /// 整数位置的 NCC（细层 / 子像素邻域用）：
 ///   1. 第一遍 AVX2 同时算 patch 的 ΣI / ΣI²；
 ///   2. 第二遍 AVX2 madd 点积（int16 系数），并用逐行能量上界严格早停。
@@ -688,43 +878,14 @@ double nccAtIntI16(const std::vector<cv::Mat>& img, int level, const NccPattern&
     }
     else
     {
-        // ---- pass 1: 先拿 var，早停需要先知道分母 ----
-        for (int r = 0; r < h; ++r)
-        {
-            const uchar* pi = im.ptr<uchar>(topRow + r) + topCol;
-            int c = 0;
-#ifdef SBM_NCC_AVX2
-            const __m256i one = _mm256_set1_epi16(1);
-            __m256i accS = _mm256_setzero_si256();
-            __m256i accQ = _mm256_setzero_si256();
-            int chunk = 0;
-            for (; c + 16 <= w; c += 16)
-            {
-                const __m128i bytes = _mm_loadu_si128((const __m128i*)(pi + c));
-                const __m256i iv = _mm256_cvtepu8_epi16(bytes);
-                accS = _mm256_add_epi32(accS, _mm256_madd_epi16(iv, one));
-                accQ = _mm256_add_epi32(accQ, _mm256_madd_epi16(iv, iv));
-                if (++chunk == 16)
-                {
-                    rawSum += hsum256_epi32(accS);
-                    rawSq += hsum256_epi32(accQ);
-                    accS = _mm256_setzero_si256();
-                    accQ = _mm256_setzero_si256();
-                    chunk = 0;
-                }
-            }
-            rawSum += hsum256_epi32(accS);
-            rawSq += hsum256_epi32(accQ);
-#endif
-            for (; c < w; ++c)
-            {
-                const int v = pi[c];
-                rawSum += v;
-                rawSq += (int64_t)v * v;
-            }
-        }
+        // 早停需要先知道分母：先单独扫描 ΣI / ΣI²，再带剪枝做点积。
+        double sum = 0.0, var = 0.0;
+        if (!nccSumsAt(im, h, w, topRow, topCol, sum, var))
+            return 0.0;
+        return nccDotGivenSums(im, pat, topRow, topCol, sum, var, globalPolarity, pruneBelow);
     }
 
+    // 无早停：dot 已在上面与 ΣI/ΣI² 一起算完。
     const double sum = (double)rawSum;
     const double var = (double)rawSq - sum * sum / n;
     if (var <= 1e-12)
@@ -732,11 +893,6 @@ double nccAtIntI16(const std::vector<cv::Mat>& img, int level, const NccPattern&
     const double den = std::sqrt(var) * pat.normT;
     const double mean = sum / n;
     const double meanSumT = mean * pat.sumT;
-
-    if (doPrune)
-        return nccDotGivenSums(im, pat, topRow, topCol, sum, var, globalPolarity, pruneBelow);
-
-    // 无早停：dot 已在上面与 ΣI/ΣI² 一起算完。
     const double corr = (double)dot / pat.qScale;
     return finalizeNcc((corr - meanSumT) / den, globalPolarity);
 }
@@ -1019,7 +1175,7 @@ NccModel CreateNccModel(const cv::Mat& templ, const NccCreateParams& params)
         roi = cv::Rect(0, 0, gray.cols, gray.rows);
     roi &= cv::Rect(0, 0, gray.cols, gray.rows);
     if (roi.width < 8 || roi.height < 8)
-        throw std::invalid_argument("halcon_ncc: template ROI too small");
+        throw std::invalid_argument("my_ncc: template ROI too small");
 
     NccModel model;
     model.templateWidth = roi.width;
@@ -1028,7 +1184,7 @@ NccModel CreateNccModel(const cv::Mat& templ, const NccCreateParams& params)
     model.originRow = roi.y + (roi.height - 1) * 0.5;
     model.metric = params.metric;
     if (model.metric != "use_polarity" && model.metric != "ignore_global_polarity")
-        throw std::invalid_argument("halcon_ncc: unsupported metric");
+        throw std::invalid_argument("my_ncc: unsupported metric");
 
     double angleStart = params.angleStart;
     double angleExtent = params.angleExtent;
@@ -1068,7 +1224,7 @@ NccModel CreateNccModel(const cv::Mat& templ, const NccCreateParams& params)
     }
     if ((double)totalFloats * 6.0 > 1.0e9)
         throw std::runtime_error(
-            "halcon_ncc: model too large (float+int16 patterns > 1GB); reduce angle range/size");
+            "my_ncc: model too large (float+int16 patterns > 1GB); reduce angle range/size");
 
     model.levels.resize(levels);
     for (int l = 0; l < levels; ++l)
@@ -1087,6 +1243,12 @@ NccModel CreateNccModel(const cv::Mat& templ, const NccCreateParams& params)
                 lv.patterns[i] = makePattern(pyr[l], g.angle(i), 1.0);
         });
     }
+    // 除顶层外只保留 int16 系数：顶层还要给 OpenCV matchTemplate 留浮点模板
+    // 作为大工作量的回退路径；其余层释放 float 后模型内存约降到 1/3，与
+    // HALCON 的 int16-only pattern 存储一致。
+    for (int l = 0; l + 1 < levels; ++l)
+        for (NccPattern& p : model.levels[l].patterns)
+            p.templ.release();
     return model;
 }
 
@@ -1097,9 +1259,9 @@ static std::vector<NccMatch> findNccImpl(const cv::Mat& image, const NccModel& m
                                          const NccSearchCache* cache)
 {
     if (model.levels.empty())
-        throw std::invalid_argument("halcon_ncc: empty model");
+        throw std::invalid_argument("my_ncc: empty model");
     if (image.empty())
-        throw std::invalid_argument("halcon_ncc: empty search image");
+        throw std::invalid_argument("my_ncc: empty search image");
 
     int useLevels = (numLevels > 0) ? numLevels : (int)model.levels.size();
     useLevels = std::max(1, std::min(useLevels, (int)model.levels.size()));
@@ -1129,38 +1291,24 @@ static std::vector<NccMatch> findNccImpl(const cv::Mat& image, const NccModel& m
     std::vector<cv::Mat> localPyr;
     cv::Mat localTopF;
     const std::vector<cv::Mat>* pyrP = nullptr;
-    const cv::Mat* topFP = nullptr;
     double tGray = t0, tPyr = t0;
 
     if (cache)
     {
         if (cache->pyr.size() < (size_t)useLevels || cache->sourceSize != image.size())
             throw std::invalid_argument(
-                "halcon_ncc: NccSearchCache not prepared for this image size / level count");
+                "my_ncc: NccSearchCache not prepared for this image size / level count");
         pyrP = &cache->pyr;
-        if (useLevels == cache->levels)
-            topFP = &cache->topF;
-        else
-        {
-            // 用了比 prepare 更少的层：顶层不同，按需转换一次（很小）。
-            cache->pyr[useLevels - 1].convertTo(localTopF, CV_32F);
-            topFP = &localTopF;
-        }
     }
     else
     {
         gray = toGrayNcc(image);
         tGray = nowMs();
         localPyr = buildPyramidNcc(gray, useLevels);
-        // 只有顶层需要浮点图（matchTemplate）；细层用 8U + int16 点积，
-        // 局部和在点积时内联计算，不再为每层建积分图。
-        localPyr[useLevels - 1].convertTo(localTopF, CV_32F);
         tPyr = nowMs();
         pyrP = &localPyr;
-        topFP = &localTopF;
     }
     const std::vector<cv::Mat>& pyr = *pyrP;
-    const cv::Mat& topF = *topFP;
     const int top = useLevels - 1;
 
     // 顶层需要全图的局部均值/方差；只对最小的顶层建一张积分图。
@@ -1211,17 +1359,48 @@ static std::vector<NccMatch> findNccImpl(const cv::Mat& image, const NccModel& m
 
     // ---------------- 顶层：全图分数图 + 局部极大
     const NccLevel& topLevel = model.levels[top];
+    const NccPattern& topPat0 = topLevel.patterns[useIdx[top].front()];
+    const int topH = topPat0.templI16.rows, topW = topPat0.templI16.cols;
+    if (topH > pyr[top].rows || topW > pyr[top].cols)
+        return {};
+
+    // 粗层相关的两条路径：
+    //   · 小图/小模板：int16 点积（HALCON 的粗层路径），省掉浮点相关图和转换；
+    //   · 大图/大模板：OpenCV matchTemplate 通常更快，退回浮点路径。
+    // topPat0.templ 为空（旧模型只存 int16）时只能用 int16。
+    const bool topFloatOk = !topPat0.templ.empty();
+    // int16 顶层内核用 int32 累加，模板面积 <= 240 才能保证不溢出；
+    // 更大的粗层模板走 OpenCV 浮点路径（除非模型里没有 float 模板）。
+    const bool topAreaSmall = (topH * topW <= 240);
+    const double topWork = (double)(pyr[top].rows - topH + 1) *
+                           (double)(pyr[top].cols - topW + 1) *
+                           (double)topH * (double)topW * (double)useIdx[top].size();
+    bool useI16Top = !topFloatOk || (topAreaSmall && topWork <= kTopI16WorkLimit);
+    if (nccForceFloatTop() && topFloatOk)
+        useI16Top = false;
+    if (!useI16Top && cache && useLevels == cache->levels && cache->topF.empty())
+        useI16Top = true;
+
+    const cv::Mat* topFP = nullptr;
+    if (!useI16Top)
+    {
+        if (cache && useLevels == cache->levels)
+            topFP = &cache->topF;
+        else
+        {
+            // 用了比 prepare 更少的层或没有 cache：按需转换一次顶层浮点图。
+            pyr[top].convertTo(localTopF, CV_32F);
+            topFP = &localTopF;
+        }
+    }
+
     const double coarseThresh = std::max(0.25, minScore - 0.20);
     std::vector<Cand> coarse;
 
     {
-        const NccPattern& p0 = topLevel.patterns[useIdx[top].front()];
-        const int h = p0.templ.rows, w = p0.templ.cols;
-        if (h > pyr[top].rows || w > pyr[top].cols)
-            return {};
         // 顶层所有 pattern 尺寸相同：局部均值/1/σ 只算一次，所有角度共用。
-        NormMap topNorm = buildNormMap(topSum, topSq, pyr[top].rows - h + 1,
-                                       pyr[top].cols - w + 1, h, w);
+        NormMap topNorm = buildNormMap(topSum, topSq, pyr[top].rows - topH + 1,
+                                       pyr[top].cols - topW + 1, topH, topW);
 
         std::vector<std::vector<Cand>> tls;
 #ifdef _OPENMP
@@ -1243,10 +1422,18 @@ static std::vector<NccMatch> findNccImpl(const cv::Mat& image, const NccModel& m
             {
                 const int ai = useIdx[top][k];
                 const NccPattern& pat = topLevel.patterns[ai];
-                cv::Mat corr;
-                cv::matchTemplate(topF, pat.templ, corr, cv::TM_CCORR);
-                extractCandsTop(corr, topNorm, pat, globalPolarity, (float)coarseThresh, ai,
-                                pat.angle, b0, b1, b2, out);
+                if (useI16Top || pat.templ.empty())
+                {
+                    extractCandsTopI16(pyr[top], topNorm, pat, globalPolarity,
+                                       (float)coarseThresh, ai, pat.angle, b0, b1, b2, out);
+                }
+                else
+                {
+                    cv::Mat corr;
+                    cv::matchTemplate(*topFP, pat.templ, corr, cv::TM_CCORR);
+                    extractCandsTop(corr, topNorm, pat, globalPolarity, (float)coarseThresh, ai,
+                                    pat.angle, b0, b1, b2, out);
+                }
             }
         }
         for (size_t t = 0; t < tls.size(); ++t)
@@ -1310,6 +1497,21 @@ static std::vector<NccMatch> findNccImpl(const cv::Mat& image, const NccModel& m
 
             Cand best;
             best.score = -1.0;
+            // 3×3 位置只和图像有关，与角度无关：先算一次 ΣI/ΣI²，
+            // 再让 3 个角度共用，省掉 2/3 的局部和扫描。
+            double posSum[3][3] = {}, posVar[3][3] = {};
+            bool posOk[3][3] = {};
+            int posRow[3][3] = {}, posCol[3][3] = {};
+            for (int dr = -1; dr <= 1; ++dr)
+                for (int dc = -1; dc <= 1; ++dc)
+                {
+                    posRow[dr + 1][dc + 1] = (int)std::lround(cr + dr - (h - 1) * 0.5);
+                    posCol[dr + 1][dc + 1] = (int)std::lround(cc + dc - (w - 1) * 0.5);
+                    posOk[dr + 1][dc + 1] =
+                        nccSumsAt(pyr[l], h, w, posRow[dr + 1][dc + 1], posCol[dr + 1][dc + 1],
+                                  posSum[dr + 1][dc + 1], posVar[dr + 1][dc + 1]);
+                }
+
             for (int da = -1; da <= 1; ++da)
             {
                 const int ai = ai0 + da * idxStep;
@@ -1320,13 +1522,14 @@ static std::vector<NccMatch> findNccImpl(const cv::Mat& image, const NccModel& m
                 for (int dr = -1; dr <= 1; ++dr)
                     for (int dc = -1; dc <= 1; ++dc)
                     {
-                        const double row = cr + dr;
-                        const double col = cc + dc;
-                        const int topRow = (int)std::lround(row - (h - 1) * 0.5);
-                        const int topCol = (int)std::lround(col - (w - 1) * 0.5);
+                        if (!posOk[dr + 1][dc + 1])
+                            continue;
+                        const int topRow = posRow[dr + 1][dc + 1];
+                        const int topCol = posCol[dr + 1][dc + 1];
                         // 已找到 best 时，剩余项不可能超过 best 的窗口直接剪掉。
-                        const double s = nccAtIntI16(pyr, l, pat, topRow, topCol,
-                                                     globalPolarity, best.score);
+                        const double s = nccDotGivenSums(
+                            pyr[l], pat, topRow, topCol, posSum[dr + 1][dc + 1],
+                            posVar[dr + 1][dc + 1], globalPolarity, best.score);
                         if (s > best.score)
                         {
                             // 记录实际参与打分的 patch 中心：取整后可能是
@@ -1474,7 +1677,7 @@ std::vector<NccMatch> FindNccModel(const cv::Mat& image, const NccModel& model,
 void NccSearchCache::prepare(const cv::Mat& image, int numLevels)
 {
     if (image.empty())
-        throw std::invalid_argument("halcon_ncc: empty image for search cache");
+        throw std::invalid_argument("my_ncc: empty image for search cache");
     cv::Mat gray = toGrayNcc(image);
     const int maxExtent = std::max(gray.cols, gray.rows);
     const int maxLevels = std::max(1, (int)std::floor(std::log((double)maxExtent) / std::log(2.0)));
@@ -1514,11 +1717,18 @@ void rd(std::ifstream& f, T& v)
 }
 void wrMat(std::ofstream& f, const cv::Mat& m)
 {
+    if (m.empty())
+    {
+        // 非顶层 pattern 不保留 float 模板；用 -1 类型明确表示空矩阵。
+        wr(f, 0);
+        wr(f, 0);
+        wr(f, -1);
+        return;
+    }
     wr(f, m.rows);
     wr(f, m.cols);
     wr(f, m.type());
-    if (!m.empty())
-        f.write((const char*)m.data, (std::streamsize)m.total() * m.elemSize());
+    f.write((const char*)m.data, (std::streamsize)m.total() * m.elemSize());
 }
 cv::Mat rdMat(std::ifstream& f)
 {
@@ -1526,6 +1736,8 @@ cv::Mat rdMat(std::ifstream& f)
     rd(f, rows);
     rd(f, cols);
     rd(f, type);
+    if (rows <= 0 || cols <= 0 || type < 0)
+        return cv::Mat();
     cv::Mat m(rows, cols, type);
     if (!m.empty())
         f.read((char*)m.data, (std::streamsize)m.total() * m.elemSize());
@@ -1562,7 +1774,7 @@ void NccModel::save(const std::string& path) const
 {
     std::ofstream f(path.c_str(), std::ios::binary);
     if (!f)
-        throw std::runtime_error("halcon_ncc: cannot write " + path);
+        throw std::runtime_error("my_ncc: cannot write " + path);
     f.write(kNccMagic, 8);
     auto wd = [&](double v) { wr(f, v); };
     wd(originRow);
@@ -1599,13 +1811,13 @@ NccModel NccModel::load(const std::string& path)
 {
     std::ifstream f(path.c_str(), std::ios::binary);
     if (!f)
-        throw std::runtime_error("halcon_ncc: cannot read " + path);
+        throw std::runtime_error("my_ncc: cannot read " + path);
     char magic[8];
     f.read(magic, 8);
     const bool v2 = std::memcmp(magic, kNccMagic, 8) == 0;
     const bool v1 = std::memcmp(magic, kNccMagicV1, 8) == 0;
     if (!v1 && !v2)
-        throw std::runtime_error("halcon_ncc: bad model file " + path);
+        throw std::runtime_error("my_ncc: bad model file " + path);
     NccModel m;
     auto rdv = [&](double& v) { rd(f, v); };
     rdv(m.originRow);
@@ -1653,8 +1865,12 @@ NccModel NccModel::load(const std::string& path)
             }
         }
     }
+    // 与新建模型保持一致：非顶层只保留 int16，释放旧文件里的 float 模板。
+    for (size_t l = 0; l + 1 < m.levels.size(); ++l)
+        for (NccPattern& p : m.levels[l].patterns)
+            p.templ.release();
     return m;
 }
 
-} // namespace halcon
+} // namespace my
 } // namespace match

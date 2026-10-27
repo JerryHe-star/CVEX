@@ -15,11 +15,14 @@
 //     · 模型角度范围按半步向外扩（HALCON get_shape_model_params 实测行为）。
 //
 //   查找侧
-//     · 每个角度预生成"旋转视图"（整数偏移 + 双线性权重 + 单位方向），
-//       搜索时不再逐点做 sin/cos 与旋转乘法；
-//     · 顶层用 AVX2 一次并行 8 个候选列（8 lane），每 8 个模型点检查
-//       一次严格上界（sum + 剩余，再按 1-g 放宽），全部 lane 低于阈值
-//       即整组停止 —— 与 HALCON 的 16/8 列 SIMD + 8 点早停同构；
+//     · 每个角度预生成"旋转视图"：顶层是整数偏移 + Q9 方向，细化层是
+//       整数偏移 + 双线性权重 + float 方向；搜索时不再逐点做 sin/cos；
+//     · 顶层默认走 int16 内核：搜索图预存归一化单位梯度 (nx,ny) 的
+//       CV_16SC2 交错平面（4B/px），8 个候选列一次 _mm256_madd_epi16，
+//       每个模型点只读 1 个像素对；每 8 个模型点检查一次严格上界，
+//       全部 lane 低于阈值即整组停止。小图/窄角度时自动退回 float
+//       双线性内核（按顶层像素数×视角数判断），SBM_TOPI16=0/1 可强制；
+//     · 顶层之外仍是 AVX2 float 8 lane + 双线性，保证细化/子像素精度；
 //     · 搜索图每层按"模型最大半径 + 16"扩边，候选覆盖整幅图；模板贴满
 //       整图时也能匹配（case1 的整图自匹配）；
 //     · Sobel 一次遍历同时算 gx/gy：AVX2 每轮 16 像素（int16 加减后批量转
@@ -48,7 +51,7 @@
 
 #define _CRT_SECURE_NO_WARNINGS
 
-#include "halcon_shape.h"
+#include "my_shape.h"
 
 #include <opencv2/imgproc.hpp>
 #include <opencv2/imgcodecs.hpp>
@@ -78,7 +81,7 @@
 #include <vector>
 
 namespace match {
-namespace halcon {
+namespace my {
 namespace {
 
 const double kPi = 3.14159265358979323846;
@@ -159,7 +162,7 @@ SubPixelSpec parseSubPixel(const std::string& s)
             char* end = nullptr;
             const long v = std::strtol(num.c_str(), &end, 10);
             if (end == num.c_str() || *end != '\0' || v <= 0)
-                throw std::invalid_argument("halcon_shape: invalid SubPixel " + s);
+                throw std::invalid_argument("my_shape: invalid SubPixel " + s);
             r.enabled = true;
             r.leastSquares = true;
             r.accuracy = (int)std::min<long>(v, 100);
@@ -169,11 +172,11 @@ SubPixelSpec parseSubPixel(const std::string& s)
         {
             std::string num;
             if (!(iss >> num))
-                throw std::invalid_argument("halcon_shape: invalid SubPixel " + s);
+                throw std::invalid_argument("my_shape: invalid SubPixel " + s);
             char* end = nullptr;
             const long v = std::strtol(num.c_str(), &end, 10);
             if (end == num.c_str() || *end != '\0' || v < 0 || v > 32)
-                throw std::invalid_argument("halcon_shape: invalid SubPixel " + s);
+                throw std::invalid_argument("my_shape: invalid SubPixel " + s);
             r.maxDeformation = (int)v;
             // 只给形变、没给模式时，按最小二乘 + 形变处理（HALCON 推荐组合）
             if (!sawMode)
@@ -185,7 +188,7 @@ SubPixelSpec parseSubPixel(const std::string& s)
         }
         else
         {
-            throw std::invalid_argument("halcon_shape: unsupported SubPixel value " + tok);
+            throw std::invalid_argument("my_shape: unsupported SubPixel value " + tok);
         }
     }
     return r;
@@ -202,7 +205,7 @@ double nowMs()
 cv::Mat toGray(const cv::Mat& src)
 {
     if (src.empty())
-        throw std::invalid_argument("halcon_shape: empty image");
+        throw std::invalid_argument("my_shape: empty image");
     cv::Mat img;
     if (src.channels() == 1)
         img = src;
@@ -211,7 +214,7 @@ cv::Mat toGray(const cv::Mat& src)
     else if (src.channels() == 4)
         cv::cvtColor(src, img, cv::COLOR_BGRA2GRAY);
     else
-        throw std::invalid_argument("halcon_shape: unsupported channel count");
+        throw std::invalid_argument("my_shape: unsupported channel count");
 
     if (img.depth() != CV_8U)
     {
@@ -431,7 +434,7 @@ EdgeParams autoContrast(const cv::Mat& mag, double minContrastHint)
                 v.push_back(p[c]);
     }
     if (v.empty())
-        throw std::runtime_error("halcon_shape: template has no gradient");
+        throw std::runtime_error("my_shape: template has no gradient");
 
     std::nth_element(v.begin(), v.begin() + v.size() * 9 / 10, v.end());
     const float p90 = v[v.size() * 9 / 10];
@@ -972,7 +975,7 @@ ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params
         roi = cv::Rect(0, 0, gray.cols, gray.rows);
     roi &= cv::Rect(0, 0, gray.cols, gray.rows);
     if (roi.width < 8 || roi.height < 8)
-        throw std::invalid_argument("halcon_shape: template ROI too small");
+        throw std::invalid_argument("my_shape: template ROI too small");
 
     ShapeModel model;
     model.templateWidth = roi.width;
@@ -990,7 +993,7 @@ ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params
         scaleLo = params.scaleMin;
         scaleHi = params.scaleMax;
         if (scaleLo <= 0 || scaleHi <= 0)
-            throw std::invalid_argument("halcon_shape: scale range must be positive");
+            throw std::invalid_argument("my_shape: scale range must be positive");
         if (scaleHi < scaleLo)
             std::swap(scaleLo, scaleHi);
     }
@@ -1001,7 +1004,7 @@ ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params
         anisoLo = params.scaleColMin;
         anisoHi = params.scaleColMax;
         if (scaleLo <= 0 || scaleHi <= 0 || anisoLo <= 0 || anisoHi <= 0)
-            throw std::invalid_argument("halcon_shape: aniso scale range must be positive");
+            throw std::invalid_argument("my_shape: aniso scale range must be positive");
         if (scaleHi < scaleLo)
             std::swap(scaleLo, scaleHi);
         if (anisoHi < anisoLo)
@@ -1151,7 +1154,7 @@ ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params
     model.minRadius = (minR == std::numeric_limits<double>::max()) ? 0 : minR;
 
     if (model.levels[0].points.empty())
-        throw std::runtime_error("halcon_shape: no model points extracted");
+        throw std::runtime_error("my_shape: no model points extracted");
 
     // --- 每层的最大半径 / 行向、列向最大偏移（自动尺度步长用）
     const int nLevels = (int)model.levels.size();
@@ -1436,6 +1439,223 @@ View makeView(const std::vector<ModelPoint>& mp, double ang, double scaleR = 1.0
     return v;
 }
 
+enum MetricMode
+{
+    kSigned = 0,
+    kGlobal = 1,
+    kLocal = 2
+};
+
+// ---------------------------------------------------------------- int16 顶层打分
+//
+// HALCON 的搜索侧梯度是两平面 int32，粗层内核用 vcvtdq2ps 转 float 后打分；
+// 模型点记录是 16B（int 偏移 + float dx/dy），顶层**不做双线性**，直接按整数
+// 偏移取值。本实现照这个结构做 int16 版本：
+//   · 每个像素预存归一化单位梯度 (nx,ny)，Q9 量化后交错成 int16；
+//   · 每个模型点只存整数偏移 + Q9 方向 (dR,dC)；
+//   · 8 个候选列一次 _mm256_madd_epi16，时间复杂度约为原来 float 双线性的 1/4。
+// 顶层只影响候选排序，细化/子像素仍用 float 全精度打分。
+
+struct KPointI16
+{
+    int iR, iC;      ///< 相对候选位置的整数偏移
+    short dR, dC;    ///< 单位方向，Q9（±512）
+};
+
+struct ViewI16
+{
+    std::vector<KPointI16> pts;  ///< 尾部补零到 8 的倍数
+    int n = 0;                   ///< 真实点数
+};
+
+/// 与 makeView 相同的变换，但偏移取整、方向量化到 Q9。
+ViewI16 makeViewI16(const std::vector<ModelPoint>& mp, double ang, double scaleR,
+                    double scaleC)
+{
+    ViewI16 v;
+    v.n = (int)mp.size();
+    v.pts.reserve((size_t)v.n + 7);
+    const double ca = std::cos(ang), sa = std::sin(ang);
+    const bool aniso = std::fabs(scaleR - scaleC) > 1e-9;
+    const double invR = (scaleR > 1e-12) ? 1.0 / scaleR : 1.0;
+    const double invC = (scaleC > 1e-12) ? 1.0 / scaleC : 1.0;
+    for (const ModelPoint& p : mp)
+    {
+        const double sr0 = scaleR * p.row, sc0 = scaleC * p.col;
+        const double offR = -sa * sc0 + ca * sr0;
+        const double offC = ca * sc0 + sa * sr0;
+        double nr, nc;
+        if (aniso)
+        {
+            nr = -sa * (p.dCol * invC) + ca * (p.dRow * invR);
+            nc = ca * (p.dCol * invC) + sa * (p.dRow * invR);
+            const double nn = std::sqrt(nr * nr + nc * nc);
+            if (nn > 1e-12)
+            {
+                nr /= nn;
+                nc /= nn;
+            }
+        }
+        else
+        {
+            nr = -sa * p.dCol + ca * p.dRow;
+            nc = ca * p.dCol + sa * p.dRow;
+        }
+        KPointI16 kp;
+        kp.iR = (int)std::lround(offR);
+        kp.iC = (int)std::lround(offC);
+        int qr = (int)std::lround(nr * 512.0);
+        int qc = (int)std::lround(nc * 512.0);
+        kp.dR = (short)std::max(-512, std::min(512, qr));
+        kp.dC = (short)std::max(-512, std::min(512, qc));
+        v.pts.push_back(kp);
+    }
+    while (v.pts.size() % 8)
+    {
+        KPointI16 z;
+        z.iR = z.iC = 0;
+        z.dR = z.dC = 0;
+        v.pts.push_back(z);
+    }
+    return v;
+}
+
+/// 预计算归一化单位梯度：CV_16SC2，像素内 [nx, ny]，Q9。
+/// 幅值低于 MinContrast 的像素写成 (0,0)，等价于该模型点贡献 0。
+cv::Mat buildNormI16(const cv::Mat& gx, const cv::Mat& gy, float minContrast2)
+{
+    CV_Assert(gx.size() == gy.size() && gx.type() == CV_32F && gy.type() == CV_32F);
+    cv::Mat out(gx.rows, gx.cols, CV_16SC2);
+    const int rows = gx.rows, cols = gx.cols;
+#pragma omp parallel for schedule(static)
+    for (int r = 0; r < rows; ++r)
+    {
+        const float* px = gx.ptr<float>(r);
+        const float* py = gy.ptr<float>(r);
+        cv::Vec2s* po = out.ptr<cv::Vec2s>(r);
+        for (int c = 0; c < cols; ++c)
+        {
+            const float m2 = px[c] * px[c] + py[c] * py[c];
+            if (m2 <= minContrast2)
+            {
+                po[c][0] = 0;
+                po[c][1] = 0;
+                continue;
+            }
+            const float inv = 512.0f / std::sqrt(m2);
+            int nx = (int)std::lround(px[c] * inv);
+            int ny = (int)std::lround(py[c] * inv);
+            nx = std::max(-512, std::min(512, nx));
+            ny = std::max(-512, std::min(512, ny));
+            po[c][0] = (short)nx;
+            po[c][1] = (short)ny;
+        }
+    }
+    return out;
+}
+
+/// 标量 int16 打分（行尾 / 小窗口）。
+inline float scoreViewScalarI16(const ViewI16& v, const short* nrm, int stride,
+                                int rowP, int colP, int mode)
+{
+    const int n = v.n;
+    if (n <= 0)
+        return 0.f;
+    int64_t sum = 0;
+    for (int i = 0; i < n; ++i)
+    {
+        const KPointI16& p = v.pts[i];
+        const short* q = nrm + 2 * ((rowP + p.iR) * stride + (colP + p.iC));
+        // q = [nx, ny]，模型方向是 (row,col) = (dR,dC)，点积要配成
+        // dC*nx + dR*ny。
+        int dot = (int)p.dC * q[0] + (int)p.dR * q[1];
+        if (mode == kLocal)
+            dot = std::abs(dot);
+        sum += dot;
+    }
+    float s = (float)((double)sum / (262144.0 * (double)n));  // 512*512*n
+    if (mode == kGlobal)
+        s = std::fabs(s);
+    else if (mode == kSigned)
+        s = s < 0.f ? 0.f : s;
+    return s > 1.f ? 1.f : s;
+}
+
+/// AVX2：同一行 8 个候选列，按 int16 交错梯度做 madd。
+/// 早停规则与 scoreRow8 完全一致（每 8 个模型点检查一次）。
+inline void scoreRow8I16(const ViewI16& v, const short* nrm, int stride, int rowP, int c0P,
+                         int mode, float target, float greediness, float* out8)
+{
+    const int n = v.n;
+    if (n <= 0)
+    {
+        for (int q = 0; q < 8; ++q)
+            out8[q] = -1.f;
+        return;
+    }
+    const int np = (int)v.pts.size();
+    static const bool kLinearGreedy = std::getenv("SBM_GREEDY_LINEAR") != nullptr;
+    const bool noPrune = (target < 0.f);
+    const float gs = std::max(0.f, std::min(greediness, 0.99999988f));
+    const float eLine = (1.f - gs * target) / (1.f - gs);
+    const float invQ2 = 1.f / 262144.f;
+    const float invQ2n = invQ2 / (float)n;
+    const __m256 vsign = _mm256_set1_ps(-0.0f);
+    __m256i sum = _mm256_setzero_si256();
+    __m256 valid = _mm256_castsi256_ps(_mm256_set1_epi32(-1));
+
+    for (int i = 0; i < np; i += 8)
+    {
+        for (int t = 0; t < 8; ++t)
+        {
+            const KPointI16& p = v.pts[i + t];
+            const short* q = nrm + 2 * ((rowP + p.iR) * stride + (c0P + p.iC));
+            const __m256i img = _mm256_loadu_si256((const __m256i*)q);
+            // 内存里 norm 是 [nx, ny]；模型系数按 [dC, dR] 交错。
+            const uint32_t packed = (uint32_t)(uint16_t)p.dC |
+                                    ((uint32_t)(uint16_t)p.dR << 16);
+            const __m256i mdl = _mm256_set1_epi32((int)packed);
+            __m256i dot = _mm256_madd_epi16(img, mdl);
+            if (mode == kLocal)
+                dot = _mm256_abs_epi32(dot);
+            sum = _mm256_add_epi32(sum, dot);
+        }
+
+        if (!noPrune)
+        {
+            const int k = std::min(i + 8, n);
+            float thr;
+            if (kLinearGreedy)
+                thr = target * (float)n - (float)(n - k) * (2.f - gs);
+            else
+                thr = std::min((float)k * target,
+                               (float)k * eLine + (target - 1.f) * (float)n);
+            // 早停阈值是"原始点积和"的量纲（HALCON 的 thr 公式），
+            // 不是除以 n 后的平均分；这里只除 Q²。
+            __m256 cur = _mm256_mul_ps(_mm256_cvtepi32_ps(sum), _mm256_set1_ps(invQ2));
+            if (mode == kGlobal)
+                cur = _mm256_andnot_ps(vsign, cur);
+            const __m256 alive = _mm256_cmp_ps(cur, _mm256_set1_ps(thr), _CMP_GE_OQ);
+            valid = _mm256_and_ps(valid, alive);
+            if (_mm256_movemask_ps(valid) == 0)
+            {
+                for (int q = 0; q < 8; ++q)
+                    out8[q] = -1.f;
+                return;
+            }
+        }
+    }
+
+    __m256 res = _mm256_mul_ps(_mm256_cvtepi32_ps(sum), _mm256_set1_ps(invQ2n));
+    if (mode == kGlobal)
+        res = _mm256_andnot_ps(vsign, res);
+    else if (mode == kSigned)
+        res = _mm256_max_ps(res, _mm256_setzero_ps());
+    res = _mm256_min_ps(res, _mm256_set1_ps(1.f));
+    res = _mm256_blendv_ps(_mm256_set1_ps(-1.f), res, valid);
+    _mm256_storeu_ps(out8, res);
+}
+
 /// 局部边缘网格：桶只覆盖候选 ROI，避免全图 370k 个空桶
 class EdgeGrid
 {
@@ -1684,13 +1904,6 @@ inline Pose refinePose(const std::vector<ModelPoint>& pts, const EdgeGrid& grid,
     }
     return p;
 }
-
-enum MetricMode
-{
-    kSigned = 0,
-    kGlobal = 1,
-    kLocal = 2
-};
 
 inline float finalizeScore(float sum, int n, int mode)
 {
@@ -2423,14 +2636,14 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
                                       double greediness, bool anisoRequest)
 {
     if (model.levels.empty())
-        throw std::invalid_argument("halcon_shape: empty model");
+        throw std::invalid_argument("my_shape: empty model");
     if (image.empty())
-        throw std::invalid_argument("halcon_shape: empty search image");
+        throw std::invalid_argument("my_shape: empty search image");
 
     const bool useAniso = anisoRequest && model.anisoEnabled;
     if (model.anisoEnabled && !anisoRequest)
         throw std::invalid_argument(
-            "halcon_shape: aniso model must be searched with FindAnisoShapeModel");
+            "my_shape: aniso model must be searched with FindAnisoShapeModel");
 
     // ---------------- 请求范围与模型范围求交（HALCON CIPMatchShape.c:5538 / 6564）
     if (reqScaleMax < reqScaleMin)
@@ -2619,6 +2832,12 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
         const int rows = rowsP[top], cols = colsP[top];
         cv::Mat1f scoreMap(rows, cols, -1.f);
 
+        cv::Mat normTop;
+        const short* normPtr = nullptr;
+        int normStride = 0;
+        std::vector<ViewI16> viewsTop;
+        bool kTopI16 = false;
+
         // 一次性生成顶层所有 (angle, scale, aniso) 组合的视图
         std::vector<ViewKey> keys;
         keys.reserve((size_t)nCoarse * (sg[top].hi - sg[top].lo + 1) *
@@ -2632,7 +2851,38 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
                 for (int jc = cg[top].lo; jc <= cg[top].hi; ++jc)
                     keys.push_back(ViewKey{j, js, jc});
         }
-        ensureViews(top, keys);
+        // int16 路径要先把顶层梯度归一化成一平面（一次性成本），
+        // 小图/窄角度时这笔成本可能超过收益，所以按"顶层像素数 × 视角数"自适应。
+        // SBM_TOPI16=0/1 可强制 A/B；默认阈值 2M。
+        {
+            const char* e = std::getenv("SBM_TOPI16");
+            if (e != nullptr && std::strcmp(e, "0") == 0)
+                kTopI16 = false;
+            else if (e != nullptr && std::strcmp(e, "1") == 0)
+                kTopI16 = true;
+            else
+                kTopI16 = ((double)rows * (double)cols * (double)keys.size() >= 2.0e6);
+        }
+        if (kTopI16)
+        {
+            normTop = buildNormI16(gxP[top], gyP[top], minContrast2);
+            normPtr = (const short*)normTop.ptr<short>(0);
+            normStride = normTop.cols;
+            viewsTop.resize(views[top].size());
+#pragma omp parallel for schedule(static)
+            for (int k = 0; k < (int)keys.size(); ++k)
+            {
+                const ViewKey& key = keys[k];
+                const size_t idx = viewIndex(top, key.j, key.js, key.jc);
+                viewsTop[idx] = makeViewI16(model.levels[top].points,
+                                            angleStart + key.j * angleStepEff,
+                                            scaleAt(top, key.js), colAt(top, key.js, key.jc));
+            }
+        }
+        else
+        {
+            ensureViews(top, keys);
+        }
 
         for (int ai = 0; ai < nCoarse; ++ai)
         {
@@ -2643,32 +2893,61 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
             {
                 for (int jc = cg[top].lo; jc <= cg[top].hi; ++jc)
                 {
-                    const View& view = views[top][viewIndex(top, j, js, jc)];
-                    if (view.n == 0)
-                        continue;
-
-#pragma omp parallel for schedule(static)
-                    for (int r = rLo[top]; r <= rHi[top]; ++r)
+                    const size_t vidx = viewIndex(top, j, js, jc);
+                    if (kTopI16)
                     {
-                        float* rowp = scoreMap.ptr<float>(r);
-                        const int rowP = r + padP[top];
-                        int c0 = cLo[top];
-                        for (; c0 + 7 <= cHi[top]; c0 += 8)
+                        const ViewI16& view = viewsTop[vidx];
+                        if (view.n == 0)
+                            continue;
+#pragma omp parallel for schedule(static)
+                        for (int r = rLo[top]; r <= rHi[top]; ++r)
                         {
-                            float s8[8];
-                            scoreRow8(view, gxP[top].ptr<float>(0), gyP[top].ptr<float>(0),
-                                      strideP[top], rowP, c0 + padP[top], minContrast2, mode,
-                                      (float)coarseThresh, (float)greediness, s8);
-                            for (int q = 0; q < 8; ++q)
-                                rowp[c0 + q] = s8[q];
+                            float* rowp = scoreMap.ptr<float>(r);
+                            const int rowP = r + padP[top];
+                            int c0 = cLo[top];
+                            for (; c0 + 7 <= cHi[top]; c0 += 8)
+                            {
+                                float s8[8];
+                                scoreRow8I16(view, normPtr, normStride, rowP,
+                                             c0 + padP[top], mode, (float)coarseThresh,
+                                             (float)greediness, s8);
+                                for (int q = 0; q < 8; ++q)
+                                    rowp[c0 + q] = s8[q];
+                            }
+                            for (; c0 <= cHi[top]; ++c0)
+                                rowp[c0] = scoreViewScalarI16(view, normPtr, normStride,
+                                                              rowP, c0 + padP[top], mode);
                         }
-                        for (; c0 <= cHi[top]; ++c0)
+                    }
+                    else
+                    {
+                        const View& view = views[top][vidx];
+                        if (view.n == 0)
+                            continue;
+#pragma omp parallel for schedule(static)
+                        for (int r = rLo[top]; r <= rHi[top]; ++r)
                         {
-                            const float ss =
-                                scoreViewScalar(view, gxP[top].ptr<float>(0),
-                                                gyP[top].ptr<float>(0), strideP[top], rowP,
-                                                c0 + padP[top], minContrast2, mode);
-                            rowp[c0] = finalizeScore(ss, view.n, mode);
+                            float* rowp = scoreMap.ptr<float>(r);
+                            const int rowP = r + padP[top];
+                            int c0 = cLo[top];
+                            for (; c0 + 7 <= cHi[top]; c0 += 8)
+                            {
+                                float s8[8];
+                                scoreRow8(view, gxP[top].ptr<float>(0),
+                                          gyP[top].ptr<float>(0), strideP[top], rowP,
+                                          c0 + padP[top], minContrast2, mode,
+                                          (float)coarseThresh, (float)greediness, s8);
+                                for (int q = 0; q < 8; ++q)
+                                    rowp[c0 + q] = s8[q];
+                            }
+                            for (; c0 <= cHi[top]; ++c0)
+                            {
+                                const float ss =
+                                    scoreViewScalar(view, gxP[top].ptr<float>(0),
+                                                    gyP[top].ptr<float>(0), strideP[top],
+                                                    rowP, c0 + padP[top], minContrast2, mode);
+                                rowp[c0] = finalizeScore(ss, view.n, mode);
+                            }
                         }
                     }
 
@@ -3347,7 +3626,7 @@ void ShapeModel::save(const std::string& path) const
 {
     std::ofstream f(path.c_str(), std::ios::binary);
     if (!f)
-        throw std::runtime_error("halcon_shape: cannot write " + path);
+        throw std::runtime_error("my_shape: cannot write " + path);
     f.write(kMagicV2, 8);
     auto wd = [&](double v) { wr(f, v); };
     wd(originRow); wd(originCol);
@@ -3379,12 +3658,12 @@ ShapeModel ShapeModel::load(const std::string& path)
 {
     std::ifstream f(path.c_str(), std::ios::binary);
     if (!f)
-        throw std::runtime_error("halcon_shape: cannot read " + path);
+        throw std::runtime_error("my_shape: cannot read " + path);
     char magic[8];
     f.read(magic, 8);
     const bool v2 = std::memcmp(magic, kMagicV2, 8) == 0;
     if (!v2 && std::memcmp(magic, kMagicV1, 8) != 0)
-        throw std::runtime_error("halcon_shape: bad model file " + path);
+        throw std::runtime_error("my_shape: bad model file " + path);
     ShapeModel m;
     auto rdv = [&](double& v) { rd(f, v); };
     rdv(m.originRow); rdv(m.originCol);
@@ -3432,5 +3711,5 @@ ShapeModel ShapeModel::load(const std::string& path)
     return m;
 }
 
-} // namespace halcon
+} // namespace my
 } // namespace match

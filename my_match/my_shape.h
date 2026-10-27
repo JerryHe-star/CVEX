@@ -1,5 +1,5 @@
-#ifndef SHAPE_BASED_MATCHING_HALCON_SHAPE_H
-#define SHAPE_BASED_MATCHING_HALCON_SHAPE_H
+#ifndef SHAPE_BASED_MATCHING_MY_SHAPE_H
+#define SHAPE_BASED_MATCHING_MY_SHAPE_H
 
 // 按 HALCON 20.11 的 create_shape_model / find_shape_model 反编译结果复现的
 // 边缘方向形状匹配（与 line2Dup 的 Linemod 实现是两套独立算法）。
@@ -40,7 +40,7 @@
 #endif
 
 namespace match {
-namespace halcon {
+namespace my {
 
 /// 建模参数（对应 create_shape_model 的入参）
 struct CreateParams
@@ -229,7 +229,7 @@ SBM_EXPORTS std::vector<Match> FindAnisoShapeModel(const cv::Mat& image,
 /// 调试用：把某一层的模型点写成 "row col dRow dCol" 文本
 SBM_EXPORTS void DumpModelPoints(const ShapeModel& model, int level, const std::string& path);
 
-} // namespace halcon
+} // namespace my
 } // namespace match
 
-#endif // SHAPE_BASED_MATCHING_HALCON_SHAPE_H
+#endif // SHAPE_BASED_MATCHING_MY_SHAPE_H

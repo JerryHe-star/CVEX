@@ -1,7 +1,7 @@
 // 命令行匹配工具：拿一对图片跑 match 命名空间下的两套算法，打印耗时与结果。
 //
 //   match_cli <模板图> <搜索图> [选项]
-//     --algo ncc|shape|halcon|all   默认 both（ncc+shape；all 再加 halcon 复现版）
+//     --algo ncc|shape|my|all   默认 both（ncc+shape；all 再加 my 复现版）
 //     --tol <度>              ± 角度容差，默认 30
 //     --score <0~1>           MinScore，默认 0.5
 //     --maxpos <n>            最多输出几个，默认 5
@@ -11,7 +11,7 @@
 // 用来快速验证一对新图能不能匹配、耗时多少，不依赖界面。
 
 #include "shape_model.h"
-#include "halcon_shape/halcon_shape.h"
+#include "my_match/my_shape.h"
 #include "ncc/ncc_model.h"
 
 #include <opencv2/imgcodecs.hpp>
@@ -122,12 +122,12 @@ void runShape(const cv::Mat& templ, const cv::Mat& scene)
     }
 }
 
-void runHalconShape(const cv::Mat& templ, const cv::Mat& scene)
+void runMyShape(const cv::Mat& templ, const cv::Mat& scene)
 {
     std::printf("[Shape / HALCON 复现]\n");
     try
     {
-        match::halcon::CreateParams cp;
+        match::my::CreateParams cp;
         cp.numLevels = g_levels;
         cp.angleStart = match::deg2rad(g_angleStartDeg);
         cp.angleExtent = 2 * CV_PI;
@@ -138,7 +138,7 @@ void runHalconShape(const cv::Mat& templ, const cv::Mat& scene)
         cp.minContrast = g_minContrast;
 
         std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
-        const match::halcon::ShapeModel model = match::halcon::CreateShapeModel(templ, cp);
+        const match::my::ShapeModel model = match::my::CreateShapeModel(templ, cp);
         const double learn = nowMs(t0);
 
         std::printf("  %d 层金字塔, 角度步长 %.3f 度, 特征点 ",
@@ -148,7 +148,7 @@ void runHalconShape(const cv::Mat& templ, const cv::Mat& scene)
         std::printf("\n");
 
         t0 = std::chrono::steady_clock::now();
-        const std::vector<match::halcon::Match> res = match::halcon::FindShapeModel(
+        const std::vector<match::my::Match> res = match::my::FindShapeModel(
             scene, model, match::deg2rad(-g_tolDeg), match::deg2rad(2 * g_tolDeg), g_minScore,
             g_maxPos, 0.5, g_subPixel ? "least_squares" : "none", 0, 0.9);
         std::printf("  建模 %.0fms  查找 %.0fms（%zu 个结果）\n", learn, nowMs(t0), res.size());
@@ -173,7 +173,7 @@ int main(int argc, char** argv)
 {
     if (argc < 3)
     {
-        std::printf("用法：match_cli <模板图> <搜索图> [--algo ncc|shape|halcon|both|all] [--tol 度] "
+        std::printf("用法：match_cli <模板图> <搜索图> [--algo ncc|shape|my|both|all] [--tol 度] "
                     "[--score 0~1] [--maxpos n] [--levels n] [--nosubpixel]\n");
         return 1;
     }
@@ -227,7 +227,7 @@ int main(int argc, char** argv)
         runNcc(templ, scene);
     if (algo == "shape" || algo == "both" || algo == "all")
         runShape(templ, scene);
-    if (algo == "halcon" || algo == "all")
-        runHalconShape(templ, scene);
+    if (algo == "my" || algo == "all")
+        runMyShape(templ, scene);
     return 0;
 }

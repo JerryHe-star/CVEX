@@ -46,6 +46,29 @@
 #define IDC_CHECK_SIMD                  1033
 #define IDC_STATIC_NUM                  1034
 #define IDC_STATIC_NUM_SHOW             1035
+// 注意：MatchToolDlg.cpp 里还有一组**局部** ID（IDC_COMBO_ALGO=1040、
+// IDC_GROUP_SHAPE=1050..1060）。这里必须从 1061 起，避免撞号。
+#define IDC_GROUP_SCALE                 1061
+#define IDC_STATIC_SCALE_MODE           1062
+#define IDC_COMBO_SCALE_MODE            1063
+#define IDC_STATIC_SCALE_SMIN           1064
+#define IDC_EDIT_SCALE_SMIN             1065
+#define IDC_STATIC_SCALE_SMAX           1066
+#define IDC_EDIT_SCALE_SMAX             1067
+#define IDC_STATIC_SCALE_SSTEP          1068
+#define IDC_EDIT_SCALE_SSTEP            1069
+#define IDC_STATIC_SCALE_RMIN           1070
+#define IDC_EDIT_SCALE_RMIN             1071
+#define IDC_STATIC_SCALE_RMAX           1072
+#define IDC_EDIT_SCALE_RMAX             1073
+#define IDC_STATIC_SCALE_RSTEP          1074
+#define IDC_EDIT_SCALE_RSTEP            1075
+#define IDC_STATIC_SCALE_CMIN           1076
+#define IDC_EDIT_SCALE_CMIN             1077
+#define IDC_STATIC_SCALE_CMAX           1078
+#define IDC_EDIT_SCALE_CMAX             1079
+#define IDC_STATIC_SCALE_CSTEP          1080
+#define IDC_EDIT_SCALE_CSTEP            1081
 #define ID_32771                        32771
 #define ID_LOAD_SRC                     32772
 #define ID_32773                        32773
@@ -57,7 +80,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        134
 #define _APS_NEXT_COMMAND_VALUE         32775
-#define _APS_NEXT_CONTROL_VALUE         1036
+#define _APS_NEXT_CONTROL_VALUE         1082
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif

@@ -11,16 +11,18 @@ using namespace cv;
 using namespace std;
 #pragma once
 
-// 三套算法都在 match 命名空间下：
-//   ncc/ncc_model.h    NCC（归一化互相关，来自 Fastest_Image_Pattern_Matching）
-//   shape_model.h      形状匹配（Linemod）
-//   halcon_shape/halcon_shape.h  HALCON 20.11 create/find_shape_model 复现
-// 界面用下拉框在三者之间切换，结果统一成 match::NccMatch 后走同一套显示逻辑。
+// 四套算法都在 match 命名空间下：
+//   ncc/ncc_model.h       NCC（归一化互相关，来自 Fastest_Image_Pattern_Matching）
+//   shape_model.h         形状匹配（Linemod）
+//   my_match/my_shape.h   create/find_shape_model 的复现（普通 / scaled / aniso）
+//   my_match/my_ncc.h     create/find_ncc_model 的复现
+// 界面用下拉框在四者之间切换，结果统一成 match::NccMatch 后走同一套显示逻辑。
 #include "../ncc/ncc_types.h"
 #include "../ncc/ncc_geometry.h"
 #include "../ncc/ncc_model.h"
 #include "../shape_model.h"
-#include "../halcon_shape/halcon_shape.h"
+#include "../my_match/my_shape.h"
+#include "../my_match/my_ncc.h"
 
 // CMatchToolDlg 對話方塊
 class CMatchToolDlg : public CDialogEx
@@ -115,7 +117,7 @@ public:
 	//輸出ROI
 	void OutputRoi (const match::NccMatch& res);
 
-	// 算法切换：0 = NCC，1 = 形状匹配（Linemod），2 = HALCON 形状匹配
+	// 算法切换：0 = NCC，1 = 形状匹配（Linemod），2 = My Shape，3 = My NCC
 	int m_iAlgo = 0;
 	CComboBox m_cbAlgo;
 	CStatic m_stAlgo;        // "Algorithm:" 标签（与下拉框一起动态建立）
@@ -123,11 +125,17 @@ public:
 	CString m_strAlgoHint;   // 状态栏里显示当前算法
 	CString AlgoName () const;
 
-	// HALCON 形状匹配模型（值对象，每次 Execute 按界面参数重建）
-	match::halcon::ShapeModel m_halconModel;
-	int m_iHalconLevelsUsed = 0;
-	double m_dHalconLearnMs = -1.0;
-	BOOL TrainHalconModel ();
+	// My Shape 模型（值对象，每次 Execute 按界面参数重建）
+	match::my::ShapeModel m_myShapeModel;
+	int m_iMyShapeLevelsUsed = 0;
+	double m_dMyShapeLearnMs = -1.0;
+	BOOL TrainMyShapeModel ();
+
+	// My NCC 模型（学习后复用；模板/算法变化时重建）
+	match::my::NccModel m_myNccModel;
+	int m_iMyNccLevelsUsed = 0;
+	double m_dMyNccLearnMs = -1.0;
+	BOOL TrainMyNccModel ();
 
 	// ---- Shape 建模参数（右侧新增一列，控件全部动态建立）----
 	// 这几个参数是**烘进模型里**的，改了必须重建模型才生效，
@@ -150,6 +158,24 @@ public:
 	BOOL TrainShapeModel ();
 	int ReadIntEdit (UINT nID, int nDefault);
 	double ReadDoubleEdit (UINT nID, double dDefault);
+
+	// ---- Scale 搜索参数（只对 My Shape 有效）----
+	// 0 = 不搜尺度，1 = 各向同性（CreateScaledShapeModel），
+	// 2 = 行/列独立（CreateAnisoShapeModel）。
+	// 这些范围同时用于建模和查找：HALCON 的 find_*_shape_model 只能查模型
+	// 创建时登记过的尺度。
+	int m_iScaleMode = 0;
+	double m_dScaleMin = 0.8, m_dScaleMax = 1.2, m_dScaleStep = 0.1;
+	double m_dScaleRowMin = 0.9, m_dScaleRowMax = 1.1, m_dScaleRowStep = 0.1;
+	double m_dScaleColMin = 0.9, m_dScaleColMax = 1.1, m_dScaleColStep = 0.1;
+	CButton m_grpScale;              // "Scale Search" 分组框
+	CStatic m_aScaleLabel[10];       // "Scale:" + S/R/C 各 3 个标签
+	CEdit m_aScaleEdit[9];           // S/R/C 各 3 个编辑框
+	CComboBox m_cbScaleMode;         // None / Scaled / Aniso
+	void InitScaleParamControls ();
+	void ReadScaleParams ();
+	void UpdateScaleEnabledState ();
+	afx_msg void OnCbnSelchangeComboScaleMode ();
 
 	CButton m_ckBitwiseNot;
 	afx_msg void OnLvnKeydownListMsg (NMHDR *pNMHDR, LRESULT *pResult);
