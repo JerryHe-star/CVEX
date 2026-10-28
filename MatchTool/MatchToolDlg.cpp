@@ -183,6 +183,7 @@ BEGIN_MESSAGE_MAP(CMatchToolDlg, CDialogEx)
 	ON_BN_CLICKED (IDC_BTN_MASK_BRUSH, &CMatchToolDlg::OnBnClickedMaskBrush)
 	ON_BN_CLICKED (IDC_BTN_MASK_APPLY, &CMatchToolDlg::OnBnClickedMaskApply)
 	ON_BN_CLICKED (IDC_BTN_MASK_CLEAR, &CMatchToolDlg::OnBnClickedMaskClear)
+	ON_NOTIFY (TCN_SELCHANGE, IDC_TAB_PARAM, &CMatchToolDlg::OnTcnSelchangeTabParam)
 END_MESSAGE_MAP()
 
 
@@ -341,7 +342,7 @@ BOOL CMatchToolDlg::OnInitDialog()
 	// 代價是拖動視窗大小時這一列不跟著跑（Algorithm 下拉框也是這樣）。
 	InitShapeParamControls ();
 	InitScaleParamControls ();
-	InitMaskControls ();
+	InitParamTabs ();
 
 	// SetCurSel 不會觸發 CBN_SELCHANGE，這裡補一次，讓起始狀態（NCC）下
 	// Shape / Scale 的參數框就是灰的，而不是等到用戶切過一次算法才變灰
@@ -878,47 +879,243 @@ void CMatchToolDlg::InitScaleParamControls ()
 		m_aScaleEdit[i].SetFont (&m_font);
 }
 
-void CMatchToolDlg::InitMaskControls ()
+void CMatchToolDlg::InitParamTabs ()
 {
-	// 动态建在 Execute 按钮下方、列表框上方（资源是 UTF-16，避免改 .rc）。
-	// 用对话框单位定位：x=445..549、y=125..195 正好在 Execute(y<=123) 与
-	// 列表框(y>=200) 之间。
-	CRect rcGroup (445, 125, 549, 195);
-	MapDialogRect (&rcGroup);
-	m_grpMask.Create (L"Template Mask", WS_CHILD | WS_VISIBLE | BS_GROUPBOX,
-		rcGroup, this, IDC_GROUP_MASK);
-	m_grpMask.SetFont (&m_font);
+	// 右侧参数区改成四页 Tab：Basic / Shape / Scale / Mask。
+	// Basic：Language / Algorithm + Parameter Setting + Debug/SIMD/SubPixel；
+	// Shape / Scale / Mask：原来的三组参数。
+	// 所有控件仍是对话框的子窗口，Tab 只负责切换显示；这样不必改 .rc/语言资源。
+	m_pageBasic.clear ();
+	m_pageShape.clear ();
+	m_pageScale.clear ();
+	m_pageMask.clear ();
 
-	const int left = rcGroup.left;
-	const int top = rcGroup.top;
-	const int width = rcGroup.Width ();
-	const int x = left + 4;
-	const int bw = (width - 12) / 2;
-	int y = top + 12;
+	CRect rcTab (555, 0, 690, 195);
+	MapDialogRect (&rcTab);
+	VERIFY (m_tabParam.Create (
+		WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_TABSTOP | TCS_HOTTRACK,
+		rcTab, this, IDC_TAB_PARAM));
+	m_tabParam.SetFont (&m_font);
+	m_tabParam.InsertItem (0, L"Basic");
+	m_tabParam.InsertItem (1, L"Shape");
+	m_tabParam.InsertItem (2, L"Scale");
+	m_tabParam.InsertItem (3, L"Mask");
+	m_tabParam.SetCurSel (0);
+	// 已有控件是 Tab 的兄弟窗口，把 Tab 放到底层，控件才能显示在页面之上。
+	m_tabParam.SetWindowPos (&CWnd::wndBottom, 0, 0, 0, 0,
+		SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+
+	CRect rcPage;
+	m_tabParam.GetClientRect (&rcPage);
+	m_tabParam.AdjustRect (FALSE, &rcPage);
+	m_tabParam.ClientToScreen (&rcPage);
+	ScreenToClient (&rcPage);
+
+	const int padX = 6;
+	const int padY = 6;
+	auto addPage = [](std::vector<HWND>& page, CWnd* p) {
+		if (p != nullptr && p->GetSafeHwnd () != nullptr)
+			page.push_back (p->GetSafeHwnd ());
+	};
+
+	// ---- Basic 页：Language / Algorithm ----
+	int basicY = rcPage.top + 4;
+	CWnd* pLanLabel = GetDlgItem (IDC_STATIC_LANGUAGE);
+	const int labelW = 78;
+	const int comboW = std::max (120, rcPage.Width () - 2 * padX - labelW - 2);
+	if (pLanLabel != nullptr)
+	{
+		pLanLabel->MoveWindow (rcPage.left + padX, basicY + 3, labelW, 16);
+		addPage (m_pageBasic, pLanLabel);
+	}
+	m_cbLanSelect.MoveWindow (rcPage.left + padX + labelW + 2, basicY, comboW, 22);
+	m_cbLanSelect.SendMessage (CB_SETMINVISIBLE, 10, 0);
+	addPage (m_pageBasic, &m_cbLanSelect);
+	basicY += 28;
+	m_stAlgo.MoveWindow (rcPage.left + padX, basicY + 3, labelW, 16);
+	addPage (m_pageBasic, &m_stAlgo);
+	m_cbAlgo.MoveWindow (rcPage.left + padX + labelW + 2, basicY, comboW, 22);
+	m_cbAlgo.SendMessage (CB_SETMINVISIBLE, 10, 0);
+	addPage (m_pageBasic, &m_cbAlgo);
+
+	// ---- Basic 页：Parameter Setting 整组平移 ----
+	// 原组在 x555..672/y0..124；按原像素布局整体搬到 Language/Algorithm 下方。
+	CRect rcParam (555, 0, 672, 124);
+	if (CWnd* pParamGroup = GetDlgItem (IDC_GROUP_PARAMS))
+	{
+		pParamGroup->GetWindowRect (&rcParam);
+		ScreenToClient (&rcParam);
+	}
+	else
+		MapDialogRect (&rcParam);
+	const int paramDx = rcPage.left + padX - rcParam.left;
+	const int paramTop = rcPage.top + 56;
+	const double paramF = std::min (1.0,
+		(double)(rcPage.Height () - (paramTop - rcPage.top) - 32) /
+			std::max (1, rcParam.Height ()));
+	auto moveParam = [&](CWnd* p) {
+		if (p == nullptr || p->GetSafeHwnd () == nullptr)
+			return;
+		CRect r;
+		p->GetWindowRect (&r);
+		ScreenToClient (&r);
+		const int newY = paramTop + (int)((r.top - rcParam.top) * paramF + 0.5);
+		const int newH = std::max (16, (int)(r.Height () * paramF + 0.5));
+		p->MoveWindow (r.left + paramDx, newY, r.Width (), newH);
+		addPage (m_pageBasic, p);
+	};
+	moveParam (GetDlgItem (IDC_GROUP_PARAMS));
+	const UINT aParamIds[] = {
+		IDC_STATIC_MAX_POS, IDC_STATIC_MAX_OVERLAP, IDC_STATIC_SCORE,
+		IDC_STATIC_TOLERANCE_ANGLE, IDC_STATIC_MIN_REDUCE_AREA,
+		IDC_EDIT_MAX_POS, IDC_EDIT_MAX_OVERLAP, IDC_EDIT_SCORE,
+		IDC_EDIT_TOLERANCE_ANGLE, IDC_EDIT_MIN_REDUCE_AREA,
+		IDC_BUTTON_CHANGE_TOLERANCE_MODE,
+		IDC_EDIT_TOLERANCE1, IDC_EDIT_TOLERANCE2,
+		IDC_EDIT_TOLERANCE3, IDC_EDIT_TOLERANCE4,
+	};
+	for (UINT id : aParamIds)
+		moveParam (GetDlgItem (id));
+	// Tolerance 的 "~" 分隔符也是 IDC_STATIC（重号），按文本识别后一起移动。
+	for (CWnd* p = GetWindow (GW_CHILD); p != nullptr; p = p->GetNextWindow ())
+	{
+		wchar_t cls[32] = {0};
+		::GetClassNameW (p->GetSafeHwnd (), cls, _countof (cls));
+		CString txt;
+		p->GetWindowText (txt);
+		if (wcscmp (cls, L"Static") == 0 && txt == L"~")
+			moveParam (p);
+	}
+
+	// ---- Basic 页：Debug / SIMD / SubPixel 放到页底部 ----
+	const int dbgY = rcPage.bottom - 28;
+	struct { UINT id; int x; int w; } aDbg[] = {
+		{ IDC_CHECK_DEBUG,     0,   70 },
+		{ IDC_CHECK_SIMD,      80,  60 },
+		{ IDC_CHECK_SUBPIXEL,  150, 90 },
+	};
+	for (int i = 0; i < _countof (aDbg); ++i)
+	{
+		if (CWnd* p = GetDlgItem (aDbg[i].id))
+		{
+			p->MoveWindow (rcPage.left + padX + aDbg[i].x, dbgY, aDbg[i].w, 20);
+			addPage (m_pageBasic, p);
+		}
+	}
+
+	// ---- Shape 页：整组平移 ----
+	CRect rcShape (672, 0, 758, 100);
+	m_grpShape.GetWindowRect (&rcShape);
+	ScreenToClient (&rcShape);
+	const int shapeDx = rcPage.left + padX - rcShape.left;
+	const int shapeDy = rcPage.top + padY - rcShape.top;
+	auto moveShape = [&](CWnd* p) {
+		if (p == nullptr || p->GetSafeHwnd () == nullptr)
+			return;
+		CRect r;
+		p->GetWindowRect (&r);
+		ScreenToClient (&r);
+		p->MoveWindow (r.left + shapeDx, r.top + shapeDy, r.Width (), r.Height ());
+		addPage (m_pageShape, p);
+	};
+	moveShape (&m_grpShape);
+	for (int i = 0; i < _countof (m_aShapeLabel); ++i)
+		moveShape (&m_aShapeLabel[i]);
+	for (int i = 0; i < _countof (m_aShapeEdit); ++i)
+		moveShape (&m_aShapeEdit[i]);
+	moveShape (&m_cbShapeReduction);
+
+	// ---- Scale 页：整组平移；内容高度不够时按比例压缩纵向间距 ----
+	CRect rcScale (672, 104, 758, 284);
+	m_grpScale.GetWindowRect (&rcScale);
+	ScreenToClient (&rcScale);
+	const int scaleDx = rcPage.left + padX - rcScale.left;
+	const double scaleF = std::min (1.0, (double)(rcPage.Height () - 2 * padY) /
+		std::max (1, rcScale.Height ()));
+	auto moveScale = [&](CWnd* p) {
+		if (p == nullptr || p->GetSafeHwnd () == nullptr)
+			return;
+		CRect r;
+		p->GetWindowRect (&r);
+		ScreenToClient (&r);
+		const int newY = rcPage.top + padY +
+			(int)((r.top - rcScale.top) * scaleF + 0.5);
+		const int newH = std::max (16, (int)(r.Height () * scaleF + 0.5));
+		p->MoveWindow (r.left + scaleDx, newY, r.Width (), newH);
+		addPage (m_pageScale, p);
+	};
+	moveScale (&m_grpScale);
+	for (int i = 0; i < _countof (m_aScaleLabel); ++i)
+		moveScale (&m_aScaleLabel[i]);
+	for (int i = 0; i < _countof (m_aScaleEdit); ++i)
+		moveScale (&m_aScaleEdit[i]);
+	moveScale (&m_cbScaleMode);
+
+	// ---- Mask 页：三行 ----
+	const int mx = rcPage.left + padX;
+	const int my0 = rcPage.top + padY;
+	const int mw = rcPage.Width () - 2 * padX;
+	const int mh = rcPage.Height () - 2 * padY;
+	const int rowH = std::max (24, std::min (40, mh / 3));
+	const int btnH = std::max (16, std::min (28, rowH - 4));
+	const int halfW = (mw - 4) / 2;
+	int my = my0;
 	m_btnDrawRoi.Create (L"Draw ROI", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-		CRect (x, y, x + bw, y + 16), this, IDC_BTN_DRAW_ROI);
+		CRect (mx, my, mx + halfW, my + btnH), this, IDC_BTN_DRAW_ROI);
 	m_btnMaskBrush.Create (L"Brush", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-		CRect (x + bw + 4, y, x + 2 * bw + 4, y + 16), this, IDC_BTN_MASK_BRUSH);
-	y += 20;
+		CRect (mx + halfW + 4, my, mx + mw, my + btnH), this, IDC_BTN_MASK_BRUSH);
+	my += rowH;
 	m_btnMaskApply.Create (L"Apply Mask", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-		CRect (x, y, x + bw, y + 16), this, IDC_BTN_MASK_APPLY);
+		CRect (mx, my, mx + halfW, my + btnH), this, IDC_BTN_MASK_APPLY);
 	m_btnMaskClear.Create (L"Clear", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-		CRect (x + bw + 4, y, x + 2 * bw + 4, y + 16), this, IDC_BTN_MASK_CLEAR);
-	y += 20;
+		CRect (mx + halfW + 4, my, mx + mw, my + btnH), this, IDC_BTN_MASK_CLEAR);
+	my += rowH;
+	const int eraseW = 66;
+	const int editW = 44;
 	m_ckMaskErase.Create (L"Erase", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-		CRect (x, y, x + bw, y + 14), this, IDC_CHECK_MASK_ERASE);
+		CRect (mx, my + 2, mx + eraseW, my + 18), this, IDC_CHECK_MASK_ERASE);
 	m_ckMaskErase.SetCheck (BST_CHECKED);
-	m_stBrush.Create (L"px", WS_CHILD | WS_VISIBLE | SS_LEFT,
-		CRect (x + bw + 4, y + 2, x + bw + 22, y + 14), this, IDC_STATIC_BRUSH);
 	m_editBrushSize.Create (WS_CHILD | WS_VISIBLE | WS_BORDER | ES_NUMBER | ES_AUTOHSCROLL,
-		CRect (x + bw + 22, y, x + 2 * bw + 4, y + 14), this, IDC_EDIT_BRUSH_SIZE);
+		CRect (mx + eraseW + 4, my, mx + eraseW + 4 + editW, my + btnH),
+		this, IDC_EDIT_BRUSH_SIZE);
 	m_editBrushSize.SetWindowText (L"8");
+	m_stBrush.Create (L"px", WS_CHILD | WS_VISIBLE | SS_LEFT,
+		CRect (mx + eraseW + 4 + editW + 2, my + 2,
+			mx + eraseW + 4 + editW + 26, my + 18), this, IDC_STATIC_BRUSH);
 
-	CWnd* ctrls[] = { &m_btnDrawRoi, &m_btnMaskBrush, &m_btnMaskApply, &m_btnMaskClear,
+	CWnd* maskCtrls[] = { &m_btnDrawRoi, &m_btnMaskBrush, &m_btnMaskApply, &m_btnMaskClear,
 		&m_ckMaskErase, &m_stBrush, &m_editBrushSize };
-	for (CWnd* p : ctrls)
+	for (CWnd* p : maskCtrls)
+	{
 		p->SetFont (&m_font);
+		addPage (m_pageMask, p);
+	}
+
+	ShowParamPage (0);
+}
+
+void CMatchToolDlg::ShowParamPage (int page)
+{
+	if (!m_tabParam.GetSafeHwnd ())
+		return;
+	if (page < 0 || page > 3)
+		page = 0;
+	std::vector<HWND>* pages[4] = { &m_pageBasic, &m_pageShape, &m_pageScale, &m_pageMask };
+	for (int i = 0; i < 4; ++i)
+		for (HWND h : *pages[i])
+			if (h != nullptr && ::IsWindow (h))
+				::ShowWindow (h, (i == page) ? SW_SHOW : SW_HIDE);
+	m_tabParam.SetCurSel (page);
 	UpdateMaskControls ();
+}
+
+void CMatchToolDlg::OnTcnSelchangeTabParam (NMHDR* pNMHDR, LRESULT* pResult)
+{
+	if (m_tabParam.GetSafeHwnd ())
+		ShowParamPage (m_tabParam.GetCurSel ());
+	if (pResult != nullptr)
+		*pResult = 0;
+	(void)pNMHDR;
 }
 
 void CMatchToolDlg::UpdateMaskControls ()
@@ -967,6 +1164,7 @@ void CMatchToolDlg::OnBnClickedDrawRoi ()
 		AfxMessageBox (L"请先载入源图（Source）");
 		return;
 	}
+	UpdateRoiRubber (nullptr);
 	m_bRoiMode = true;
 	m_bBrushMode = false;
 	m_strAlgoHint = L"ROI: drag a rectangle on the Source image";
@@ -1034,12 +1232,48 @@ void CMatchToolDlg::CropTemplateFromRoi (const cv::Rect& rectIn)
 	UpdateMaskControls ();
 }
 
+void CMatchToolDlg::UpdateRoiRubber (const CRect* rc)
+{
+	HWND hWnd = (HWND)cvGetWindowHandle ("SrcView");
+	if (!hWnd)
+		return;
+	CWnd* pWnd = CWnd::FromHandle (hWnd);
+	CDC* pDC = pWnd ? pWnd->GetDC () : nullptr;
+	if (!pDC)
+		return;
+	// DrawFocusRect 是 XOR：同一个矩形画两次就恢复原像素。
+	// 先擦掉上一帧，再画当前帧，避免鼠标移动时叠出很多个框。
+	if (m_bRoiRubber)
+		pDC->DrawFocusRect (&m_rcRoiRubber);
+	if (rc != nullptr)
+	{
+		pDC->DrawFocusRect (rc);
+		m_rcRoiRubber = *rc;
+		m_bRoiRubber = true;
+	}
+	else
+	{
+		m_bRoiRubber = false;
+	}
+	pWnd->ReleaseDC (pDC);
+}
+
 void CMatchToolDlg::OnSrcViewMouse (int event, int x, int y)
 {
 	if (!m_bRoiMode)
 		return;
+	if (event == cv::EVENT_MOUSEMOVE && m_bPainting &&
+		(::GetKeyState (VK_LBUTTON) & 0x8000) == 0)
+	{
+		// 在窗口外松开左键时收不到 LBUTTONUP，这里兜底擦掉橡皮筋。
+		UpdateRoiRubber (nullptr);
+		m_bPainting = false;
+		return;
+	}
 	if (event == cv::EVENT_LBUTTONDOWN)
 	{
+		// 开始新的一笔之前先擦掉可能残留的旧框。
+		UpdateRoiRubber (nullptr);
 		m_ptRoiStart = CPoint (x, y);
 		m_ptRoiEnd = m_ptRoiStart;
 		m_bPainting = true;
@@ -1048,26 +1282,18 @@ void CMatchToolDlg::OnSrcViewMouse (int event, int x, int y)
 	{
 		m_ptRoiEnd = CPoint (x, y);
 		// OpenCV 没有“按窗口名画矩形”的重载，直接在同窗的 GDI DC 上画橡皮筋。
-		HWND hWnd = (HWND)cvGetWindowHandle ("SrcView");
-		if (hWnd)
-		{
-			CWnd* pWnd = CWnd::FromHandle (hWnd);
-			CDC* pDC = pWnd->GetDC ();
-			if (pDC)
-			{
-				CRect rc (std::min (m_ptRoiStart.x, m_ptRoiEnd.x),
-					std::min (m_ptRoiStart.y, m_ptRoiEnd.y),
-					std::max (m_ptRoiStart.x, m_ptRoiEnd.x),
-					std::max (m_ptRoiStart.y, m_ptRoiEnd.y));
-				pDC->Draw3dRect (rc, RGB (255, 0, 0), RGB (255, 0, 0));
-				pWnd->ReleaseDC (pDC);
-			}
-		}
+		CRect rc (std::min (m_ptRoiStart.x, m_ptRoiEnd.x),
+			std::min (m_ptRoiStart.y, m_ptRoiEnd.y),
+			std::max (m_ptRoiStart.x, m_ptRoiEnd.x),
+			std::max (m_ptRoiStart.y, m_ptRoiEnd.y));
+		if (!m_bRoiRubber || rc != m_rcRoiRubber)
+			UpdateRoiRubber (&rc);
 	}
 	else if (event == cv::EVENT_LBUTTONUP && m_bPainting)
 	{
 		m_ptRoiEnd = CPoint (x, y);
 		m_bPainting = false;
+		UpdateRoiRubber (nullptr);      // 抬起后擦掉橡皮筋，再刷新图像
 		const int x0 = std::min (m_ptRoiStart.x, m_ptRoiEnd.x);
 		const int y0 = std::min (m_ptRoiStart.y, m_ptRoiEnd.y);
 		const int x1 = std::max (m_ptRoiStart.x, m_ptRoiEnd.x);
@@ -2772,6 +2998,14 @@ void CMatchToolDlg::OnCbnSelchangeComboAlgo ()
 	m_statusBar.SetPaneText (0, CString (L"Algorithm: ") + AlgoName ());
 	m_bShowResult = FALSE;
 	UpdateAlgoEnabledState ();
+	if (m_tabParam.GetSafeHwnd ())
+	{
+		// 非 mask 算法时自动回到 Basic 页，避免停在已置灰的 Mask 页。
+		int page = m_tabParam.GetCurSel ();
+		if (m_iAlgo != 2 && m_iAlgo != 3 && page == 3)
+			page = 0;
+		ShowParamPage (page);
+	}
 
 	// 模型是在载入模板图时建的（LearnPattern），切换算法不会建。
 	// 这里就地补建一次，否则切过去以后 Execute 会因为"没有模型"直接返回，

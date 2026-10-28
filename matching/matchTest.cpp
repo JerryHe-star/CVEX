@@ -203,6 +203,7 @@ void selfTest()
         match::shapeMatch::ShapeModel m = match::shapeMatch::CreateShapeModel(templ, cp);
 
         const std::string path = "shapeMatch_roundtrip.tmp";
+        m.lowestLevel = 2;
         m.save(path);
         match::shapeMatch::ShapeModel m2 = match::shapeMatch::ShapeModel::load(path);
         std::remove(path.c_str());
@@ -210,6 +211,8 @@ void selfTest()
         check(m2.levels.size() == m.levels.size(), "层数一致");
         check(m2.levels[0].points.size() == m.levels[0].points.size(), "第 0 层点数一致");
         check(std::fabs(m2.maxRadius - m.maxRadius) < 1e-9, "maxRadius 一致");
+        check(m2.lowestLevel == 2, "lowestLevel 一致");
+        m2.lowestLevel = 1;
 
         cv::Mat canvas = cv::Mat::zeros(512, 512, CV_8U);
         place(canvas, templ, 180, 180);
@@ -217,6 +220,24 @@ void selfTest()
             match::shapeMatch::FindShapeModel(canvas, m2, 0, 0, 0.5, 1, 0.5, "none", 0, 0.9);
         check(!r.empty() && std::fabs(r[0].row - 307.5) < 1.0 && std::fabs(r[0].col - 307.5) < 1.0,
               "载入的模型能正常匹配");
+    }
+
+    // --- lowest pyramid level：从粗层直接输出，坐标要换回原图
+    {
+        cv::Mat templ = makeTemplateShape(256, "rect");
+        match::shapeMatch::CreateParams cp;
+        cp.angleStart = deg2rad(-180);
+        cp.angleExtent = deg2rad(360);
+        match::shapeMatch::ShapeModel m = match::shapeMatch::CreateShapeModel(templ, cp);
+        m.lowestLevel = 2;
+
+        cv::Mat canvas = cv::Mat::zeros(512, 512, CV_8U);
+        place(canvas, templ, 180, 180);
+        std::vector<match::shapeMatch::Match> r =
+            match::shapeMatch::FindShapeModel(canvas, m, 0, 0, 0.5, 1, 0.5, "none", 0, 0.9);
+        check(!r.empty() && std::fabs(r[0].row - 307.5) < 1.5 &&
+                  std::fabs(r[0].col - 307.5) < 1.5,
+              "lowestLevel=2 的坐标换算正确");
     }
 
     // --- 分数尺度不变性（对比度减半）

@@ -77,6 +77,7 @@
 #define IDC_CHECK_MASK_ERASE            1087
 #define IDC_EDIT_BRUSH_SIZE             1088
 #define IDC_STATIC_BRUSH                1089
+#define IDC_TAB_PARAM                   1090
 #define ID_32771                        32771
 #define ID_LOAD_SRC                     32772
 #define ID_32773                        32773

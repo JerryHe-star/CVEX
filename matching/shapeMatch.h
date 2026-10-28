@@ -27,6 +27,9 @@
 //        anisoRowStep = √2 / R_row,  anisoColStep = √2 / R_col
 //      逐层步长随金字塔翻倍，每层离散化 numScale / numAniso。
 //   7. 不做 deformation。
+//   8. 已实现 adapt_shape_model_high_noise 的 lowest_level 估计；噪声用
+//      Immerkær 快速估计（HALCON 内部为 Foerstner），层间边缘长度比值与
+//      判定公式按反编译结果实现。
 //
 // 角度单位：弧度。Angle 输出与 HALCON 同号（正 = 逆时针，见 .cpp 的旋转约定）。
 
@@ -112,6 +115,11 @@ struct ShapeModel
     int templateWidth = 0;
     int templateHeight = 0;
 
+    /// 最低可用金字塔层（1-based，与 HALCON 的 model+0x0C 对应）。
+    /// 1 = 原始分辨率；2 = 1/2；3 = 1/4。Find* 默认只细化到这一层，
+    /// 由 AdaptShapeModelHighNoise 根据样例搜索图的噪声自动设置。
+    int lowestLevel = 1;
+
     /// 模板 mask（ROI 坐标系，level 0）；旧模型为空 = 全 1。
     TemplateMask mask;
 
@@ -154,6 +162,31 @@ SBM_EXPORTS ShapeModel CreateScaledShapeModel(const cv::Mat& templ,
 SBM_EXPORTS ShapeModel CreateAnisoShapeModel(const cv::Mat& templ,
                                              const CreateParams& params);
 
+/// AdaptShapeModelHighNoise 的返回值（对应 HALCON 的 ResultDict）。
+struct AdaptHighNoiseResult
+{
+    int lowestLevel = 1;       ///< 估计出的最低层（1-based）
+    double noiseSigma = 0.0;   ///< 样例图噪声估计（Immerkær）
+    double lengthRatio0 = 1.0; ///< 第 2 层 / 第 1 层的边缘总长度比
+    double lengthRatio1 = 1.0; ///< 第 3 层 / 第 2 层的边缘总长度比
+};
+
+/**
+ * 对应 adapt_shape_model_high_noise。
+ *
+ * 根据样例搜索图估计模型可用的最低金字塔层，并写回 model.lowestLevel；
+ * 之后 FindShapeModel / FindScaledShapeModel / FindAnisoShapeModel 默认
+ * 只细化到该层。GenParam 支持 "all" 和 "lowest_level"，当前两者等价。
+ *
+ * @param sampleImage 样例搜索图（CV_8U，可多通道）
+ * @param model       模型（会被修改）
+ * @param roi         样例图中包含模型和背景的 ROI；空 = 整幅图
+ * @param genParam    "all" 或 "lowest_level"
+ */
+SBM_EXPORTS AdaptHighNoiseResult AdaptShapeModelHighNoise(
+    const cv::Mat& sampleImage, ShapeModel& model, const cv::Rect& roi = cv::Rect(),
+    const std::string& genParam = "all");
+
 /// 对应 find_shape_model 的结果
 struct Match
 {
@@ -183,6 +216,7 @@ struct Match
  *                    例："least_squares,max_deformation 2"
  * @param numLevels   使用的金字塔层数；0 = 用模型的全部层
  * @param greediness  0~1
+ * @param lowestLevel 最低层（1-based）；0 = 用 model.lowestLevel
  */
 SBM_EXPORTS std::vector<Match> FindShapeModel(const cv::Mat& image,
                                               const ShapeModel& model,
@@ -193,7 +227,8 @@ SBM_EXPORTS std::vector<Match> FindShapeModel(const cv::Mat& image,
                                               double maxOverlap = 0.5,
                                               const std::string& subPixel = "least_squares",
                                               int numLevels = 0,
-                                              double greediness = 0.9);
+                                              double greediness = 0.9,
+                                              int lowestLevel = 0);
 
 /**
  * 对应 find_scaled_shape_model（各向同性缩放）。
@@ -212,7 +247,8 @@ SBM_EXPORTS std::vector<Match> FindScaledShapeModel(const cv::Mat& image,
                                                     double maxOverlap = 0.5,
                                                     const std::string& subPixel = "least_squares",
                                                     int numLevels = 0,
-                                                    double greediness = 0.9);
+                                                    double greediness = 0.9,
+                                                    int lowestLevel = 0);
 
 /**
  * 对应 find_aniso_shape_model（行/列独立缩放）。
@@ -232,7 +268,8 @@ SBM_EXPORTS std::vector<Match> FindAnisoShapeModel(const cv::Mat& image,
                                                    double maxOverlap = 0.5,
                                                    const std::string& subPixel = "least_squares",
                                                    int numLevels = 0,
-                                                   double greediness = 0.9);
+                                                   double greediness = 0.9,
+                                                   int lowestLevel = 0);
 
 /// 调试用：把某一层的模型点写成 "row col dRow dCol" 文本
 SBM_EXPORTS void DumpModelPoints(const ShapeModel& model, int level, const std::string& path);

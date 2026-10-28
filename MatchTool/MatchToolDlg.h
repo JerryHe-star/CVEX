@@ -215,7 +215,10 @@ public:
 	bool m_bPainting = false;
 	CPoint m_ptRoiStart;
 	CPoint m_ptRoiEnd;
-	CButton m_grpMask;
+	CRect m_rcRoiRubber;         // 当前 GDI 橡皮筋框（XOR 绘制）
+	bool m_bRoiRubber = false;
+	CTabCtrl m_tabParam;         // Basic / Shape / Scale / Mask 参数分页
+	std::vector<HWND> m_pageBasic, m_pageShape, m_pageScale, m_pageMask;
 	CButton m_btnDrawRoi;
 	CButton m_btnMaskBrush;
 	CButton m_btnMaskApply;
@@ -224,8 +227,10 @@ public:
 	CStatic m_stBrush;
 	CEdit m_editBrushSize;
 
-	void InitMaskControls ();
+	void InitParamTabs ();
+	void ShowParamPage (int page);
 	void UpdateMaskControls ();
+	afx_msg void OnTcnSelchangeTabParam (NMHDR* pNMHDR, LRESULT* pResult);
 	void ResetMaskFull ();
 	void CropTemplateFromRoi (const cv::Rect& rect);
 	int BrushRadius ();
@@ -237,5 +242,6 @@ public:
 	// OpenCV 鼠标回调转到这里（回调是自由函数，不能直接碰 private 成员）。
 	void OnSrcViewMouse (int event, int x, int y);
 	void OnDstViewMouse (int event, int x, int y);
+	void UpdateRoiRubber (const CRect* rc);
 	void RefreshDstViewForMask () { RefreshDstView (false); }
 };

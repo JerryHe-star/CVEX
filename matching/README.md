@@ -29,6 +29,9 @@ MFC 测试界面（`MatchTool`）：
 - `Brush`：在 Dst 模板上涂刷；`Erase` 勾选时擦除，右键涂刷恢复；
 - `Apply Mask`：用当前 mask 重建模型；
 - `Clear`：恢复全 1 mask；
+- 右侧参数区改成 **Basic / Shape / Scale / Mask** 四页 Tab：
+  Basic 放 Language/Algorithm 和 Parameter Setting，Shape/Scale 放各自建模参数，
+  Mask 放 ROI/涂刷按钮，避免原来的分组框互相压住；
 - 模板创建与匹配分离：创建模板后，换 Src 图可直接 Execute，模型不会因换搜索图而重建。
 
 命令行：
@@ -101,6 +104,147 @@ Score = (1/n) · Σ cos(φ_model_i − φ_image_i)
 | `ignore_global_polarity` | `|Σcos| / n` |
 | `ignore_local_polarity` | `Σ|cos| / n` |
 
+### 2.1 搜索侧 NMS 的四个阶段
+
+搜索阶段不是一次 NMS，而是逐层收紧的四步：
+
+1. **顶层 scoreMap 的 3×3 局部极大**
+   对每个 `(角度, 行尺度, 列尺度)` 组合生成顶层分数图，逐像素与 8 邻域比较，
+   `>=` 保留平台值，并过滤掉低于粗层阈值 `coarseThresh` 的点。
+   此时只保证“位置局部最大”，不同角度/尺度之间尚未去重。
+   [shapeMatch.cpp:3243-3295](../shape_based_matching/matching/shapeMatch.cpp#L3243-L3295)
+
+2. **跨角度/尺度候选 NMS**
+   所有视角的候选按分数降序排序，用 2px 网格查周围 3×3 格；位置差 ≤1.5px、
+   角度索引差 ≤`1.5×strideAng`、尺度差 ≤`1.5×该层步长` 的候选只留高分者。
+   之后用 `pickByPosition()` 按 4px 空间格轮转发名额：每个位置先拿最高分假设，
+   再拿第二高，避免宽角度时少数目标吃光候选。
+   [shapeMatch.cpp:3319-3369](../shape_based_matching/matching/shapeMatch.cpp#L3319-L3369)
+
+3. **每层细化后的 NMS**
+   每往下一层，重新产生候选并去重：位置差 ≤2px、角度差 ≤`1.5×该层角度步长`、
+   尺度差 ≤`1.5×该层尺度步长`；再按 4px 网格轮转截断。
+   [shapeMatch.cpp:3500-3529](../shape_based_matching/matching/shapeMatch.cpp#L3500-L3529)
+
+4. **最终结果 NMS**
+   用旋转矩形计算交集面积 / 较小矩形面积；超过 `MaxOverlap` 时抑制低分候选，
+   最后按 `NumMatches` 截断。
+   [shapeMatch.cpp:3833-3862](../shape_based_matching/matching/shapeMatch.cpp#L3833-L3862)
+
+建模侧另有一套“4 方向量化 NMS + 双阈值滞后 + MinContrast 过滤”，
+负责把边缘带压成一条脊线，属于模型点提取，不是搜索候选 NMS。
+[shapeMatch.cpp:610-714](../shape_based_matching/matching/shapeMatch.cpp#L610-L714)
+
+### 2.2 `makeView`：旋转模型点，不旋转搜索图
+
+查找时搜索图始终不旋转。`makeView` 对每个模型点先按 `(scaleR, scaleC)` 缩放，
+再按角度旋转，得到相对候选中心的偏移：
+
+```
+offsetR = -sin(a)·col·scaleC + cos(a)·row·scaleR
+offsetC =  cos(a)·col·scaleC + sin(a)·row·scaleR
+```
+
+法向按 `A^{-T}`（`A = R·S`）变换并重新单位化。连续偏移被拆成整数偏移
+`iR/iC` + 双线性权重 `w00..w11`，见
+[shapeMatch.cpp:1633-1688](../shape_based_matching/matching/shapeMatch.cpp#L1633-L1688)。
+
+顶层还有 `makeViewI16`：偏移四舍五入成整数，法向量化到 Q9（±512），
+打分用整数 `madd`，不做双线性；它只用于选候选，最终分数仍走 float 路径。
+[shapeMatch.cpp:1720-1769](../shape_based_matching/matching/shapeMatch.cpp#L1720-L1769)
+
+`ensureViews()` 按需生成并缓存当前层、当前角度/尺度组合的视图，
+所以搜索图只需建一次金字塔和梯度，所有角度共用同一份梯度平面。
+[shapeMatch.cpp:3050-3087](../shape_based_matching/matching/shapeMatch.cpp#L3050-L3087)
+
+### 2.3 “第 0 层 + 亚像素”的两级
+
+代码中的“第 0 层 + 亚像素”是最后一大阶段：先回到最低可用层
+（普通模型是 level 0，做 `lowestLevel` 自适应后是 `lowest0`）重新打全分数，
+再做两级亚像素。
+
+**第一级：分数曲面拟合**
+
+对候选取 3×3 位置 × 角度 ±1 档 × 行/列尺度 ±1 档：普通模型 27 个分数，
+scaled 81 个，aniso 243 个。拟合二次曲面，解出
+`Δrow/Δcol/Δangle/Δscale`；矩阵奇异或偏移过大时退回逐轴三点抛物线。
+最后用连续位姿重新打分，分数不下降才接受。
+[shapeMatch.cpp:3540-3710](../shape_based_matching/matching/shapeMatch.cpp#L3540-L3710)
+
+**第二级：局部点到线 ICP**
+
+只对 `SubPixel='least_squares'` 及更高档位执行。对 Top-K 候选：
+
+1. 在候选附近裁 ROI，重新提取亚像素边缘（位置 + 法向）；
+2. 每个模型点找最近边缘点；
+3. 用“模型点到该边缘切线的距离”做残差；
+4. 解 `(dRow, dCol, dAngle[, dScaleR, dScaleC])` 的加权最小二乘；
+5. 最多 15 次迭代，收敛即停；
+6. 新位姿重新打分，分数不下降超过 0.003 才接受。
+
+[shapeMatch.cpp:2026-2140](../shape_based_matching/matching/shapeMatch.cpp#L2026-L2140)、
+[shapeMatch.cpp:3721-3813](../shape_based_matching/matching/shapeMatch.cpp#L3721-L3813)
+
+HALCON 只有第一级分数曲面 LSQ；第二级 ICP 是本实现为实拍件/弱纹理增加的精度步骤，
+也是亚像素阶段的主要额外成本。
+
+### 2.4 亚像素耗时：与 HALCON 的差别和优化方向
+
+旧基准（同机，具体数字随图像/候选数变化）：
+
+| 项 | HALCON | 本实现 |
+|---|---|---|
+| 第一级 | 27/81/243 个分数 + 二次曲面 LSQ | 相同思路 |
+| 第二级 | 无 | 点到线 ICP |
+| 实测 | ~6.4ms / ~150 候选 | ~8.9ms / ~314 候选（其中 ICP ~8.7ms） |
+
+差距主要不是解方程，而是：
+
+- 每个候选都重新 `extractImageEdgesROI`：Sobel、NMS、滞后、亚像素边缘；
+- 候选数更多（0–360°、scaled/aniso 时成倍增加）；
+- `refinePose` 每次遍历该层全部模型点，最多 15 轮；
+- 开启尺度时方程从 3 维变 4/5 维。
+
+按收益排序的优化手段：
+
+1. **不需要 ICP 时关掉**：`SubPixel='interpolation'` 只做第一级，
+   `'none'` 完全不做亚像素；这是最直接的速度档位。
+2. **整帧边缘图复用**：最低层只建一次边缘/距离图，所有候选查同一张图，
+   避免每候选重复 Sobel/NMS/滞后；或直接用已有的 `gxP/gyP` 建 mask。
+3. **削减 ICP 候选**：已有 4px 位置聚类，但还可每个位置只 ICP 最高分假设、
+   只 ICP 低置信度候选、降低 `NumMatches` 或加强 NMS。
+4. **降低单次 ICP 成本**：模型点抽样、减少迭代/收敛阈值、固定尺度时
+   `scaleParams=0`、避免不必要的 `max_deformation`。
+5. **大模板自动跳过**：`roiAreaIcp > 150000` 时不做 ICP
+   [shapeMatch.cpp:3739-3744](../shape_based_matching/matching/shapeMatch.cpp#L3739-L3744)。
+
+### 2.5 分数比 HALCON 低时，先查什么
+
+相似度公式两边一致，都是 `Σ metric(cos)/n`，所以不存在固定的“我们低一个系数”。
+本仓库的对比里也出现过相反情况：某些干净场景我们满分 1.0000、HALCON 约 0.985
+（见 §3 第 3 条）。如果实拍场景里我们的分数系统性偏低，按影响排序检查：
+
+1. **模型点集不同（最常见）**：HALCON 若用 `create_*_shape_model_xld`，模型点来自
+   干净 XLD 轮廓；我们从模板图像提边，背景纹理/弱边/噪声都会进入模型。
+   HALCON 还有 45° 方向过滤（`|gx·gmag|<=0.8 && |gy·gmag|<=0.8`），我们没有。
+   模板 ROI、mask、Contrast 都会改变点集。
+2. **搜索梯度方向不同**：HALCON 内部导数滤波器 + int32 梯度 + 自己的金字塔；
+   我们是 `pyrDown` + Sobel 3×3。噪声/模糊图上 Sobel 方向误差更大，平均余弦更低。
+3. **MinContrast 口径**：低于 `minContrast2` 的模型点贡献 0，但分母仍是 `n`；
+   我们只有一套来自第 0 层的 `minContrastUsed`，粗层弱边可能被大量置 0。
+4. **角度/尺度离散误差**：`SubPixel='none'` 时输出停在离散格点；
+   用 `'interpolation'/'least_squares'` 可看出分数是否回升。
+5. **候选管理**：最高分候选可能在 NMS/`pickByPosition` 阶段被同位置的其他假设
+   压掉，最终输出的是次高分。
+
+排查手段（不改代码）：
+
+- `SBM_DUMP=<file>`：导出最终 NMS 前的全部 `finalPoses`，看原始最高分；
+- `SBM_DEBUG=1`：看每层 refine 的候选数和最高分；
+- 对比 `SubPixel='none'` 与 `'least_squares'`；
+- 收紧模板 ROI、加 mask、提高 Contrast，看背景/弱纹理点的影响；
+- 用 `DumpModelPoints` 对比模型点数与分布。
+
 ## 3. 与 HALCON 的差异
 
 1. **梯度算子**：HALCON 的内部导数算子不可见。本实现用「金字塔层上直接
@@ -116,6 +260,8 @@ Score = (1/n) · Σ cos(φ_model_i − φ_image_i)
 3. **分数尺度**：模型方向来自亚像素位置插值的 Sobel，已比早期版本更接近
    HALCON；但在**弧线边缘**上满分仍略高（1.0000 vs HALCON 约 0.985），
    弱匹配的分数也高约 0.03。同一 `MinScore` 下判定会略宽松。
+   这不是固定偏移：换到实拍件、弱纹理或 HALCON 用 XLD 建模型的场景，分数也可能
+   偏低；原因与排查见 §2.5。
 4. **Greediness**：从 2026-10 起照 HALCON 的阈值表实现（`Greediness.analysis.md`
    已确证）：`g'=min(g,0.99999988)`、`e=(1-g'·s)/(1-g')`、
    `thr(k)=min(k·s, k·e+(s-1)·n)`，每 8 点查一次。旧公式
@@ -133,7 +279,7 @@ Score = (1/n) · Σ cos(φ_model_i − φ_image_i)
      因此形变件的分数会升高（与 HALCON 文档一致）。
      例：`"least_squares,max_deformation 2"`。
    第一级 3×3×3 分数曲面仍是所有 least-squares 模式的基础；大模板
-   （ROI > 15 万像素）跳过 ICP。
+   （ROI > 15 万像素）跳过 ICP。两级流程与耗时分析见 §2.3、§2.4。
 6. **scaled / aniso**：已实现（2026-10-23）。变换顺序与 HALCON 文档一致——
    先在模型坐标系按 `(ScaleRow, ScaleColumn)` 缩放，再旋转；法向按 `R·S⁻¹`
    变换。自动步长用反编译公式 `2/R`、`√2/R_row`、`√2/R_col`，逐层翻倍；
@@ -154,8 +300,9 @@ Score = (1/n) · Σ cos(φ_model_i − φ_image_i)
    「几百个角度 × 上万点」，光 `makeView` 就要 200ms。改为顶层只建粗角度网格、
    每层只建候选用到的 `j±idxStep`（第 0 层是 `j` 与 `j±1`）。
 10. **速度**：全流程 SIMD：
-   - 梯度：`sobelBoth` AVX2 16 像素/轮（int16 运算），第 0 层用非临时存储
-     跳过写分配（106MB 平面，省掉 RFO 的一半流量）；
+   - 梯度：搜索侧 `sobelPadded` 只在原图求导（不再 `copyMakeBorder` 复制
+     整幅图），内部直接写 padded 平面；AVX2 16 像素/轮（int16 运算），
+     第 0 层用非临时存储跳过写分配；梯度平面按线程缓存复用；
    - 打分：AVX2 8 列 + FMA + 8 点早停 + 预旋转视图；
    - 细化 / 子像素：5 个相邻列、3 个相邻列合并成一次 8 lane 打分
      （75 次标量 → 15 次向量调用）；
@@ -193,6 +340,18 @@ auto res = match::shapeMatch::FindShapeModel(scene, model,
 for (const auto& m : res)
     printf("Row=%.3f Col=%.3f Angle=%.3f deg Score=%.4f\n",
            m.row, m.col, match::rad2deg(m.angle), m.score);
+
+// ---- 高噪声图像：估计最低金字塔层（对应 adapt_shape_model_high_noise）----
+// sampleRoi 应包含一个目标和周围背景；roi 为空表示整幅图。
+match::shapeMatch::AdaptHighNoiseResult adapt =
+    match::shapeMatch::AdaptShapeModelHighNoise(sampleScene, model, sampleRoi, "all");
+printf("noise=%.3f r0=%.3f r1=%.3f lowest=%d\n", adapt.noiseSigma,
+       adapt.lengthRatio0, adapt.lengthRatio1, adapt.lowestLevel);
+// 之后 Find* 默认只细化到 model.lowestLevel；也可以在最后一个参数显式覆盖：
+auto resCoarse = match::shapeMatch::FindShapeModel(
+    scene, model, match::deg2rad(-30), match::deg2rad(60), 0.5, 5, 0.5,
+    "least_squares", /*numLevels*/ 0, /*greediness*/ 0.9, /*lowestLevel*/ 0);
+// lowestLevel = 0 表示用模型估计值；1 = 强制回到原图。
 
 // ---- 各向同性缩放 ----
 match::shapeMatch::CreateParams cp;
@@ -245,12 +404,38 @@ matchTest ... --repeat 5      # 同一进程内跑 5 次并逐次打印耗时（
 match_cli <模板图> <搜索图> --algo my
 ```
 
+### 4.1 高噪声自适应（`AdaptShapeModelHighNoise`）
+
+对应 HALCON 20.11 的 `adapt_shape_model_high_noise`：
+
+1. 在样例搜索图 ROI 上用 Immerkær 估计噪声 sigma；`sigma < 2.0` 不调整，
+   `lowestLevel` 保持 1（HALCON 内部用 Foerstner，示例图两者都远高于阈值）。
+2. `sigma >= 2.0` 时最多建 3 层金字塔，每层用 Canny(1,1,1) + 轮廓长度
+   统计边缘总长度 `L1/L2/L3`，计算 `r0 = L2/L1`、`r1 = L3/L2`。
+3. 按反编译公式选择最低层：
+
+   ```text
+   lowest = 1
+   if (!(r1 <= r0 || r0 >= 0.5)) lowest = 2
+   if (r0 > r1 && r1 < 0.5)      lowest = 3
+   lowest = min(lowest, 模型层数)
+   ```
+
+4. 结果写回 `model.lowestLevel`（1-based）；后续 `FindShapeModel` /
+   `FindScaledShapeModel` / `FindAnisoShapeModel` 默认只细化到该层，输出
+   坐标再乘回 `2^(lowest-1)` 转成原图坐标。`lowestLevel` 会随 V4 模型
+   文件保存/加载；旧 V1–V3 文件加载后默认为 1。
+
+与 HALCON 的差异：HALCON 用 `IPEdgesSubPix` 的 XLD 轮廓长度，并且有
+「最长轮廓缩短 1% 就提前退出」的保护；本实现用 OpenCV 轮廓，噪声连通域
+会把最长轮廓放大，因此只复现层间总长度比值，不复现该提前退出条件。
+
 ## 5. 测试
 
 ### 5.1 合成图自检（`matchTest --selftest`）
 
 六组「已知真值」的合成图（圆 / 矩形 / 十字 × 不同尺寸与旋转），加上极性、
-对比度不变性、序列化往返三项，共 31 项断言。当前结果：
+对比度不变性、序列化往返三项，共 33 项断言。当前结果：
 
 ```
 circle 256 rot=+0   → (327.500, 367.500,  -0.000°) score 1.0000
@@ -651,7 +836,7 @@ Dst5.bmp（159×160）+ Src5-0.bmp（2592×1944），`MinScore=0.5`、
 
 | 算法 | 0° find | 360° find |
 |---|---|---|
-| shapeMatch | ~20ms | ~24–26ms |
+| shapeMatch | ~11ms | ~15ms（算法内约 11–13ms） |
 | nccMatch | ~3.4ms | ~6.8–7.2ms |
 
 同参数 HALCON 20.11（`NumMatches=200`、`MaxOverlap=0.5`、
@@ -662,10 +847,22 @@ Dst5.bmp（159×160）+ Src5-0.bmp（2592×1944），`MinScore=0.5`、
 | HALCON shape | ~9.5ms |
 | HALCON NCC | ~8.9ms |
 
-结论：这张图上 **nccMatch 略快于 HALCON NCC**；**shapeMatch 约慢 2.5×**。
-shapeMatch 的内部计时显示主要差在搜索图金字塔/梯度（padding + Sobel，
-约 13–15ms）和顶层（约 4ms），不是细化/亚像素。旧 NCC / Linemod 未改、
-也未参与本次优化。
+结论：这张图上 **nccMatch 略快于 HALCON NCC**；**shapeMatch 已基本持平**
+（算法内 1.0–1.3×，优化前约 2.5×）。shapeMatch 的内部计时
+（`--repeat 20` 中位）：`pyr 0.7 · grad 5.8 · top 3.3 · refine 1.1 ·
+sub 0.1 · total 11.2ms`。剩余差距主要在梯度（float32 双平面 + padded
+平面，5–7ms）；顶层已改为隔行粗扫（`SBM_TOP_ROWSTEP=2`），由下一层
+5×5 细化覆盖。旧 NCC / Linemod 未改、也未参与本次优化。
+
+shapeMatch 本轮新增的工程开关：
+
+- `SBM_NO_CACHE=1`：关闭线程本地梯度平面复用（默认开启，省 50–70MB
+  分配/触页；连续查找同一尺寸图像时收益最大）；
+- `SBM_COARSE_LEGACY=1`：粗层目标分数切回旧的 `minScore-0.15`（默认用
+  反编译的 HALCON 公式 `minScore·(0.9+0.1·minScore)^(NumLevels-1)`）；
+- `SBM_TOP_ROWSTEP=1`：顶层恢复逐行扫描（默认 2；只在 `NumLevels=1`
+  时自动退回 1）；
+- `SBM_NO_NT=1`：关闭第 0 层梯度的非临时存储。
 
 带非矩形 mask 时（椭圆 mask，NCC 严格 masked）：nccMatch 360° 约 12–13ms；
 shapeMatch 360° 约 18–19ms。

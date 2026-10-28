@@ -16,15 +16,17 @@
 
 1. **骨架已经对齐**：边缘点集 + 单位梯度 + 金字塔 + 8 lane 打分 + 8 点早停 +
    5×5 位置细化 + ±1 角度 + 二次曲面亚像素 + 旋转矩形 NMS，与反编译结构一一对应。
-2. **大图 360° 已基本追平**（Dst10/Src10，0–360°，auto，200 候选）：
-   顶层改 int16 后算法内 total **约 60ms**，HALCON **60–65ms**；界面状态栏
-   约 80–90ms（含 UI 的灰度输入/调用开销）。旧 float 顶层是 82ms。
+2. **大图 360° 已反超**（Dst10/Src10，0–360°，auto，200 候选，interpolation）：
+   2026-10-27 的 `sobelPadded` + 梯度缓存 + 顶层隔行后算法内 total
+   **约 45ms**，HALCON **67ms**；界面状态栏约 60ms（含 UI 的灰度输入）。
+   优化前我们约 60ms，HALCON 60–65ms。
    剩余差距主要来自（见 §3）：
-   - 梯度平面是 float32（106MB）+ copyMakeBorder 扩边；HALCON 是 int32 双平面、
-     无 padding、模型点用整数偏移（16B/点，不做双线性）；
+   - 搜索侧梯度已改为 `sobelPadded`（原图直接求导 + 边缘梯度复制，不再
+     `copyMakeBorder`），并按线程缓存梯度平面；仍是 float32 双平面，
+     HALCON 是 int32 双平面 + RL/`vmaskmovps`、模型点 16B 整数偏移；
    - 亚像素第二级 ICP 是我们的额外成本，约 8.7ms（HALCON 只有 LSQ，6.4ms）；
-   - 贪婪阈值比 HALCON 宽松得多，细层扫描多算 2–4 倍（`numLevels=1` 时
-     我们 2.7s vs HALCON 0.59s）。
+   - 粗层目标分数已按反编译公式；细层仍用 `g=0` 保守早停以避免误剪，
+     比 HALCON 的 `g=0.9` 多算一些（`numLevels=1` 时仍慢约 1.7×）。
 3. **精度上我们并不差**：case2 主匹配 0.004px/0.003°（HALCON 基准），
    分数尺度比 HALCON 高 0.01–0.07（同一 MinScore 判定更宽松）。
 4. **功能缺口**：scaled / aniso、彩色 metric、`max_deformation`、多模型复数版。
@@ -104,8 +106,8 @@ HALCON 的 `NumMatches=1` 比 200 快 5.5ms，说明它的结果 NMS + 输出比
 | 梯度存储 | **int32 × 2 平面**，行连续、stride=width；打分时 `vcvtdq2ps` 转 float | **float32 × 2 平面**（字节数相同，8B/px） |
 | 归一化 | 打分内核内 `vrsqrtps`（不是查表）；MinContrast 作为幅值门限 | 逐点 `rsqrt(m2)` + `m2 > minContrast²` 判断 |
 | 模型点记录 | **16B**：`int 偏移 + float dx/dy`，整数偏移、**不做双线性** | 旧实现 32B + 4 个双线性 tap；顶层现已改 int16 整数偏移 |
-| 边界 | 有效区域用 RL + `vmaskmovps`，**不扩边** | 每层 `copyMakeBorder` 扩 `pad`（模型半径+16） |
-| Level 0 内存 | ~106MB（int32 ×2） | ~106MB（float ×2）+ padding 副本 |
+| 边界 | 有效区域用 RL + `vmaskmovps`，**不扩边** | 保留 `pad`（模型半径+16）的 padded 平面，但不再 `copyMakeBorder`：原图直接求导，边缘梯度复制进 padding |
+| Level 0 内存 | ~106MB（int32 ×2） | ~106MB（float ×2 padded 平面，线程缓存复用） |
 
 > 出处：`IPSBMMetrics.dispatch.analysis.md` §5.3–5.5（`vcvtdq2ps ymm, [gx + ...]`、
 > 16B 点记录、8 点/块、RL 窗口）、`ShapeMatching.principles.md` §6。
@@ -178,7 +180,19 @@ thr(k) = s·n − (n−k)·(2−g)
 | 实测成本 | 6.4ms（~150 候选） | 8.9ms（~314 候选；其中 ICP 8.7） |
 
 > ICP 是我们精度与 HALCON 对齐的关键（case2 0.004px），但它是纯增量成本。
-> 若改成“先按位置聚类、每个位置只 ICP 最优假设”，可减半。
+> 代码已有 4px 位置聚类（`firstAtPos`），但宽角度/多尺度时位置数仍可能 300+。
+
+**慢在哪**：每个候选都重新 `extractImageEdgesROI`（Sobel + NMS + 滞后 +
+亚像素边缘），再跑 `refinePose`（最多 15 轮 × 全部模型点）；缩放时方程从
+3 维变 4/5 维。HALCON 没有这一步，只用分数面 LSQ。
+
+**可优化**（按收益）：
+
+1. `SubPixel='interpolation'` 关掉第二级，或 `'none'` 连第一级也关掉；
+2. 最低层整帧建一次边缘图/距离变换，所有候选复用，避免每候选重复提边；
+3. 每个位置只 ICP 最高分假设；只 ICP 低置信度候选；降低 `NumMatches`/加强 NMS；
+4. ICP 模型点抽样、减少迭代、固定尺度时不解尺度；
+5. `roiAreaIcp > 150000` 的大模板已经自动跳过 ICP。
 
 ### 2.9 结果 NMS
 
@@ -206,23 +220,41 @@ thr(k) = s·n − (n−k)·(2−g)
 
 ## 3. 差距归因
 
-### 3.1 速度（默认路径 +14.5ms）
+### 3.1 速度（Dst10 默认路径；Dst5 见 §5.8）
 
-1. **梯度阶段 +8ms**：float32 平面（106MB）的写带宽、copyMakeBorder 扩边与页错误；
-   HALCON 是 int32 双平面（同样 8B/px）但无 padding，模型点用整数偏移、
-   不读 4 个双线性 tap；它的“紧凑”主要在点记录和访问方式，不在像素字节数。
+1. **梯度阶段**：2026-10-27 起搜索侧不再 `copyMakeBorder`，改为原图直接
+   求导 + 边缘梯度复制 + 线程缓存。Dst5 L0 梯度从约 8ms 降到 4–5ms，
+   全层梯度从 13–15ms 降到 6–7ms。剩余差距是 float32 双平面写带宽、
+   HALCON 的 int32/归一化梯度 + RL/`vmaskmovps` 无 padding。
 2. **亚像素 +2.5ms**：ICP 与候选数（我们 314，HALCON ~150，因为我们的分数更高、候选更多）。
-3. **顶层扫描 +2ms**：早停阈值宽松；本机无 AVX-512，HALCON 也走 AVX2，所以差距主要来自剪枝。
-4. **细层扫描差距更大**（`numLevels=2`：203 vs 60ms）：同样是早停效率。
+3. **顶层扫描**：粗层目标分数已改成 HALCON 的
+   `minScore·(0.9+0.1·minScore)^(NumLevels-1)`；顶层默认隔行扫描
+   （`SBM_TOP_ROWSTEP=2`），由下一层 5×5 细化覆盖 1 个粗层像素的偏差。
+   Dst5 top 从约 6.5ms 降到 3–4ms；剩余是逐像素扫 scoreMap，HALCON 在
+   RL 行段上推进并在内核里做归一化/阈值。
+4. **细层扫描差距更大**（`numLevels=2`：203 vs 60ms）：我们用 `g=0` 保守
+   早停避免误剪，HALCON 用 `g=0.9`，细层多算。
 5. 我们在结果 NMS/输出上反而比 HALCON 快 ~4ms（精确几何 + 简单存储）。
 
 ### 3.2 精度/分数
 
-- **分数尺度**：满分我们 1.0000，HALCON ~0.985；同一 MinScore 下我们多召回。
-  可能原因：HALCON 的模型点是在重采样图像上再提边，且打分内核用
-  `vrsqrtps` 近似归一化；我们是在连续坐标上解析旋转 + 双线性梯度。
-  HALCON 搜索侧梯度已确认是 int32（`vcvtdq2ps`），不是 int16；
-  ⚠️ 具体 MinContrast/归一化细节仍有少量未逐行确认。
+- **分数尺度不是固定偏移**：干净/弧线场景满分我们 1.0000、HALCON ~0.985；
+  但实拍件、弱纹理或 HALCON 用 XLD 建模型时，我们的分数也可能偏低。
+  两边公式都是 `Σ metric(cos)/n`，差异来自输入而不是系数：
+  - **模型点集**：HALCON 的 XLD 模型点更干净，还有 45° 方向过滤
+    （`|gx·gmag|<=0.8 && |gy·gmag|<=0.8`）；我们从模板图像提边，
+    背景纹理/弱边/噪声会进入模型。auto Contrast 的点集也不同。
+  - **搜索梯度**：HALCON 内部导数滤波器 + int32 梯度 + 自己的金字塔；
+    我们 `pyrDown` + Sobel 3×3，噪声/模糊图上方向误差更大。
+  - **MinContrast 口径**：低于 `minContrast2` 的点贡献 0 但分母仍是 `n`；
+    我们只有一套来自第 0 层的门限，粗层弱边可能被大量置 0。
+  - **离散位姿**：`SubPixel='none'` 时输出停在离散角度/尺度格点。
+  - **候选管理**：最高分候选可能在 NMS/位置轮转阶段被同位置假设压掉。
+  - **排查**：`SBM_DUMP` 看最终 NMS 前最高分；`SBM_DEBUG=1` 看逐层候选；
+    对比 `interpolation`/`least_squares`；收紧 ROI/mask/Contrast；
+    `DumpModelPoints` 对比点数。详见 `matching/README.md` §2.5。
+  HALCON 搜索侧梯度是 int32（`vcvtdq2ps`），不是 int16；
+  ⚠️ MinContrast/归一化细节仍有少量未逐行确认。
 - **位置二义性**：环形件在“内圆/外圆”两个边缘上有近乎等高的极小值，
   不同角度范围会落到不同的边（差 ~3px），HALCON 同样存在。
 - **扫描顺序/平局**：我们细化按 (angle, row, col) 字典序，HALCON 按 (row, col, angle)；
@@ -230,11 +262,14 @@ thr(k) = s·n − (n−k)·(2−g)
 
 ### 3.3 功能缺失
 
-- scaled / aniso shape model（创建 + 查找 + 4/5 元亚像素 + Scale 输出）
 - 彩色 metric（`ignore_color_polarity`）
 - `max_deformation`
 - 复数版 `find_shape_models`（多模型一次查找，跨模型 NMS）
 - XLD 创建路径
+
+已补齐：`adapt_shape_model_high_noise` 的 `lowest_level` 估计（2026-10-28，
+`AdaptShapeModelHighNoise` + `ShapeModel::lowestLevel`；噪声用 Immerkær，
+HALCON 内部为 Foerstner）。
 
 ---
 
@@ -271,11 +306,12 @@ thr(k) = s·n − (n−k)·(2−g)
 - 收益：314 → ~161 次 ICP，8.7 → ~4.5ms。
 - 风险：低（对称件/多角度假设时，非最优假设本来也会被 NMS 抑制）。
 
-### P1-4 梯度缓冲区跨调用复用（−2~4ms，首次/冷调用更明显）
+### P1-4 梯度缓冲区跨调用复用（✅ 2026-10-27 已实现）
 
 - 做法：`thread_local` 缓存每层 `gx/gy` 的 `cv::Mat`，按尺寸 `create`（同尺寸不重分配）。
-- 收益：省掉 106MB 的 `VirtualAlloc`/首次触碰页错误。
-- 风险：低；代价是每线程常驻 ~140MB（可加 `SBM_NO_CACHE` 关闭）。
+- 收益：省掉 50–70MB（Dst5 四层）的 `VirtualAlloc`/首次触碰页错误；
+  Dst5 360° 中位 total **20.3 → 11–13ms**（`--repeat 20`，含阈值与顶层隔行）。
+- 风险：低；代价是每线程常驻 ~70MB（`SBM_NO_CACHE=1` 关闭）。
 
 ### P1-5 BGR→GRAY 用 AVX2 自己写（−5ms，仅彩色输入）
 
@@ -448,11 +484,12 @@ level.numScale = n; level.scaleStep = step;
 
 剩余差距与未落地项：
 
-1. **原始梯度仍是 float32 双平面**：P0-1 的顶层 int16 归一化平面已落地
-   （42→25ms），但 Sobel 仍写 float32 且做了 copyMakeBorder；梯度阶段仍占
-   Dst10 的 ~45%。下一步可把原始 Sobel 直接写 int16，或去掉 padding 改
-   RL + masked load。
-2. **大模板的 refine 仍是主要成本**（test_angle 5–7ms）：每个候选 75 次全分数
+1. **原始梯度仍是 float32 双平面**：2026-10-27 已去掉整幅 `copyMakeBorder`
+   并按线程缓存梯度平面；Dst5 梯度从 13–15ms 降到 6–7ms。下一步可把原始
+   Sobel 直接写 int16，或彻底去掉 padded 平面改 RL + masked load。
+2. **顶层仍是扫完整 scoreMap（隔行）**：Dst5 top 约 3–4ms；HALCON 在 RL
+   行段上推进并在内核里做归一化/阈值。融合局部极大或 RL 跳过是下一项大收益。
+3. **大模板的 refine 仍是主要成本**（test_angle 5–7ms）：每个候选 75 次全分数
    打分，受限于点数 × 候选数；HALCON 靠更小的模型点集（其 Optimization 抽样）
    把这里压低。
 3. **结果 NMS 我们比 HALCON 快**（1.4 vs 5.5ms），不需要动。
@@ -529,7 +566,10 @@ level.numScale = n; level.scaleStep = step;
 建模：大模板我们快 5–7×（瓶盖 35 vs 215–310ms、test_angle 30 vs 205ms），
 因为 HALCON 建模时预生成全部视角、我们按需生成；代价是首查时把视角生成
 算进去。plain 路径的 1.5–3× 差距主要来自 float32 双平面梯度（Dst10 约
-20ms，占一半；小图约 7ms）。aniso 因视角数增长更快，HALCON 反而更慢。
+20ms，占一半；小图约 7ms）。2026-10-27 的 `sobelPadded` + 梯度缓存 +
+顶层隔行落地后，Dst5 360° 中位 total 从约 20ms 降到 11–13ms（梯度 5–7ms）；
+Dst10 0–360° 从约 60ms 降到 ~45ms（HALCON 67ms）。aniso 因视角数增长更快，
+HALCON 反而更慢。
 
 **细化早停**：把 `scoreRow8` 的 `target` 从“不剪枝”改成 `MinScore`、
 `greediness=0`。g=0 时阈值退化为严格下界（剩余每个点最多贡献 1），不会
