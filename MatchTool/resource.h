@@ -78,6 +78,11 @@
 #define IDC_EDIT_BRUSH_SIZE             1088
 #define IDC_STATIC_BRUSH                1089
 #define IDC_TAB_PARAM                   1090
+#define IDC_GROUP_SEARCH                1091
+#define IDC_STATIC_SUBPIXEL             1092
+#define IDC_COMBO_SUBPIXEL              1093
+#define IDC_STATIC_METRIC               1094
+#define IDC_COMBO_METRIC                1095
 #define ID_32771                        32771
 #define ID_LOAD_SRC                     32772
 #define ID_32773                        32773
@@ -89,7 +94,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        134
 #define _APS_NEXT_COMMAND_VALUE         32775
-#define _APS_NEXT_CONTROL_VALUE         1082
+#define _APS_NEXT_CONTROL_VALUE         1096
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif

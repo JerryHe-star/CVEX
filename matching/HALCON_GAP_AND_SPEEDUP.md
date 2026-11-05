@@ -80,10 +80,10 @@ HALCON 的 `NumMatches=1` 比 200 快 5.5ms，说明它的结果 NMS + 输出比
 |---|---|---|---|
 | NMS | 4 方向量化 `|gx|,|gy|,|gx±gy|·724/1024`，`>=` 保留 | 相同 ✅ | — |
 | 亚像素 | 3×3 幅值二次拟合，沿梯度方向；`|t*|>1.5` 放弃 | 相同 ✅ | — |
-| 方向过滤 | 只保留 `|gx·gmag|<=0.8 && |gy·gmag|<=0.8` 的点（排除 45° 模糊方向） | 无此过滤 | 我们的点集可能多出方向不明确的点 |
-| 点缩减 | **等间隔 stride 抽样**（1/2/3/4） | **网格 cell 取幅值最大**（1/2/3/4） | 点数相近，选点分布不同 |
-| 每层点数（54px 环） | 未知（轮廓 358 点，匹配点数未输出） | L0=144 / L1=51 / L2=15 | — |
-| 层裁剪 | 任一视角点数 < 4 → 丢弃该层 | 无 | 极端小模板时 HALCON 更稳 |
+| 方向过滤 | `|gx·gmag|<=0.8 && |gy·gmag|<=0.8` 只作用于 `+0x48` 全分辨率点表；`+0x40` 匹配点由细化后的 XLD 轮廓生成，循环里只排除零梯度 | 无此过滤 | 不是匹配点差异的直接原因 |
+| 点缩减 | auto 由 `IPCheckShapeModelParams` 按细化轮廓区域的**面积**选档：≤1400→stride 1、≤2100→2、≤2800→3、else 4（IPMatchShape.c:36829-36848）；显式 none/low/med/high = 1/2/3/4 | 已按该规则实现（L0 先 stride 1 提取、按细化像素数选档），但默认关闭，仅 `SBM_AUTO_OPT_AREA=1` 启用：实测 bigModel1 685→1、bigModel2（HALCON 对比度）723→1、case2 608→1、印刷瓶盖 22306→4，与 `determine_shape_model_params` 完全一致；问题在 contrast 还是 p90 时，bigModel2 面积 46465→stride 4，会继续放大小模板误差 | 90° 镜像峰已由“稠密模型整圈细化下限 64”修复（case2 360° 真 0° 0.9991，见 §2.6）；全量 221 案例套件上默认开启仍会让 pcb_focus 部分亚像素变差（最多 ~2.7px）、Dst4 少 2 个匹配，总 recall −0.55pp，所以先保留为实验开关 |
+| 每层点数（54px 环） | 未知（轮廓 358 点，匹配点数未输出） | 新路径 L0≈1142（Dst5） | — |
+| 层裁剪 | 任一视角点数 < 4 → 丢弃该层 | 点数 < 8 丢弃 | 极端小模板时 HALCON 更稳 |
 
 > 反编译出处：`ShapeMatching.principles.md` §3.1、`IPFinishShapeModelSub.analysis.md` §7。
 
@@ -113,7 +113,8 @@ HALCON 的 `NumMatches=1` 比 200 快 5.5ms，说明它的结果 NMS + 输出比
 > 16B 点记录、8 点/块、RL 窗口）、`ShapeMatching.principles.md` §6。
 >
 > 注意：HALCON **形状匹配**的梯度是 int32 + float 打分，不是 int16 madd；
-> int16 系数 + `vpmaddwd` 是 HALCON **NCC** 的路径（见 §8.2）。
+> HALCON **NCC** 存的是 byte 模板值（1 B/像素），查找时
+> `vpmovzxbw + vpmaddwd`（见 §8.2）。
 
 ### 2.4 打分内核
 
@@ -158,8 +159,17 @@ thr(k) = s·n − (n−k)·(2−g)
 | 项 | HALCON | 我们 |
 |---|---|---|
 | 候选表 | `HMatchInfoList`（136B/条），每层插入、按分数排序 | `std::vector<Pose>` + 排序 |
-| 上限 | 未在反编译中看到显式“全局名额” | `candCap=max(800,8N)`、`refineCap=max(600,4N)`，超限按位置轮转 |
+| 上限 | 未在反编译中看到显式“全局名额” | `candCap=max(800,8N)`；细化下限 `ptsL0≤600 → 600`，稠密模型 → 16（整圈 >180° 时为 64），超限按位置轮转 |
 | 角度分段 | 查询范围按 2π 分成 1–3 段与模型范围求交 | 单一线性网格（我们不做环形回绕） |
+
+> **稠密模型的角度候选预算（2026-11-05 修复）**：`ptsL0 > 600` 时细化下限
+> 固定为 16，会把同一位置的多角度假设全剪掉。case2 用 HALCON 的
+> `Optimization=none`（608 点）做 360° 搜索时，0° 与 270° 在粗层同分，
+> 16 个名额只留下 270°，最终 0.95 的镜像峰压过真位姿。改为
+> “稠密模型 + 角度范围 >180° → 64”后，真 0° 以 0.9991 排在首位，
+> find 仍约 10ms（test_angle 550px 瓶盖不变慢）。0°/窄角度搜索保持 16，
+> 避免 pcb_focus 这类单目标场景因多留候选而改变亚像素结果。
+> `SBM_REFINE_FLOOR` 可强制覆盖做 A/B。
 
 ### 2.7 细化
 
@@ -192,7 +202,8 @@ thr(k) = s·n − (n−k)·(2−g)
 2. 最低层整帧建一次边缘图/距离变换，所有候选复用，避免每候选重复提边；
 3. 每个位置只 ICP 最高分假设；只 ICP 低置信度候选；降低 `NumMatches`/加强 NMS；
 4. ICP 模型点抽样、减少迭代、固定尺度时不解尺度；
-5. `roiAreaIcp > 150000` 的大模板已经自动跳过 ICP。
+5. 大模板默认仍跳过 ICP（`roiAreaIcp > 150000`）；取消门限会让 test_angle
+   的 find 从 6ms 涨到 23–30ms。`SBM_ICP_BIG=1` 仅对需要的大模板开启。
 
 ### 2.9 结果 NMS
 
@@ -210,13 +221,66 @@ thr(k) = s·n − (n−k)·(2−g)
 | ScaleStep | `2/√R²`（非 aniso） | 未实现 |
 | AnisoStep | `√2/√rowR²`、`√2/√colR²` | 未实现 |
 | NumLevels | `IPEstimateShapeModelLevels`：距离变换 + 椭圆轴估计“最细结构能保留几层” | `floor(log2(max_extent)) − 2` |
-| Contrast | 阈值稳定性扫描：`score = 2 − 对称差面积/max(面积)`，取 0.9 平台 + 0.99 回溯 | `high=0.35·P90(|∇|)`, `low=high/2` |
-| MinContrast | `round(2.5·‖max(σ_c,1)‖₂)`（噪声 RMS） | `low/4` |
+| Contrast | 阈值稳定性扫描：3×3 膨胀区域、`score = 2 − 对称差面积/max(面积)`，取 0.9 平台 + 0.99 回溯 | 默认仍用 `0.35·P90`、`low=high/2`；Otsu 为实验分支（`SBM_AUTO_CONTRAST=otsu`），曾改善 1105 但使 test_angle 分数从 0.894–0.998 掉到 0.640–0.858，已不作为默认 |
+| MinContrast | `round(2.5·‖max(σ_c,1)‖₂)`（噪声 RMS），并 clamp 到 contrastLow | `min(round(2.5σ), contrastLow)`（默认）；旧 `low/4` 为 `SBM_MINCONTRAST_LEGACY=1` |
 
 > 自动 AngleStep 的差异极小（R=24 时 acos 给 0.08271，2/R 给 0.08368，差 1.2%）。
 > 自动 Contrast/MinContrast 与 NumLevels 的差异是**分数尺度与召回差异的主要来源**。
 
 ---
+
+### 2.11 模型点提取 HALCON 化（2026-10-28，默认）
+
+旧路径：NMS 点 + `reducePoints()` 网格取最大 + `3000 >> level` 点数上限。
+新路径默认改为：
+
+```
+GaussianBlur(sigma=0.9) → Sobel + 4 方向 NMS + 双阈值滞后
+→ Zhang-Suen 细化（对应 IPThinning）
+→ findContours → 按 optimizationCell() 的 stride 等间隔抽样
+→ 像素中心 +0.5，方向取 Sobel 单位方向
+```
+
+> 2026-11-05 实验（已回退）：把 L0 改成全轮廓后，用 HALCON 515 点轮廓复算的
+> bigModel1 顶部误匹配从 0.924 降到 0.878（HALCON 0.885），MinScore=0.9
+> 不再出框；但 `determine_shape_model_params` 表明 HALCON 对印刷瓶盖选的
+> 是 `point_reduction_high`，一刀切全轮廓会拖慢并改变 test_angle 结果。
+> 因此默认回到 stride 抽样，待按 area 规则实现 auto 档位。
+
+代码：[shapeMatch.cpp:894-992](../shape_based_matching/matching/shapeMatch.cpp#L894-L992)、
+[shapeMatch.cpp:1290-1425](../shape_based_matching/matching/shapeMatch.cpp#L1290-L1425)。
+
+> 2026-10-28 修复：`toGray()` 对单通道模板返回浅拷贝，早期代码
+> `cv::Mat edgeGray = gray; GaussianBlur(gray, edgeGray, ...)` 会原地模糊
+> 调用者的模板；连续 Execute 时模型阈值/点数逐次变化。现在 `edgeGray`
+> 为空 Mat，由 OpenCV 重新分配，连续建模结果稳定。
+
+Dst5/Src5（8 张旋转图，`-180..180°`，`NumMatches=200`，repeat 9 中位数）：
+
+| 指标 | 旧路径 | 新路径 | HALCON |
+|---|---:|---:|---:|
+| score 中位数 | 0.761 | 0.957 | 0.992 |
+| `least_squares` find | 22.6ms | 20.75ms | 8.8ms |
+| ICP | 6.9ms | 5.2ms | 无 |
+
+`test/test_angle`：新路径 9/9 找到、score 0.894–0.998；旧路径 9/9、0.84–0.99；
+HALCON 8/9、0.69–0.92。
+
+平滑尺度试验：0.8 → Dst5-90 0.929；0.9 → 0.950；1.0 → 0.960 但 test_angle
+03/07/09 全找不到；1.2 → 0.977 但同样丢 3 张。默认取 **0.9**。
+
+仍保留的差异：
+
+- auto Contrast 仍是 `P90 × 0.35` 近似，没有实现 HALCON 的阈值稳定性扫描；
+  Otsu 仅作实验分支（会改变 test_angle 结果）。
+- auto Optimization 还没按反编译的 area 规则（≤1400/≤2100/≤2800）选
+  stride，仍是固定 `optimizationCell()`；
+- 自动 MinContrast = `min(round(2.5 × 噪声 RMS), contrastLow)` 已设为默认，
+  与 Contrast 解耦；旧 `low/4` 行为保留为 `SBM_MINCONTRAST_LEGACY=1`。
+  Src5-315 默认仍找到正确角度（-36.13°，0.9966）；
+- HALCON 匹配点来自细化后的 XLD 轮廓 + `gr/gc` 属性，本实现用 OpenCV
+  轮廓 + Sobel 单位方向 + 自己的亚像素/ICP 补偿；
+- 旧路径保留为 `SBM_MODEL_LEGACY=1`，仅用于 A/B。
 
 ## 3. 差距归因
 
@@ -238,12 +302,16 @@ thr(k) = s·n − (n−k)·(2−g)
 
 ### 3.2 精度/分数
 
-- **分数尺度不是固定偏移**：干净/弧线场景满分我们 1.0000、HALCON ~0.985；
-  但实拍件、弱纹理或 HALCON 用 XLD 建模型时，我们的分数也可能偏低。
-  两边公式都是 `Σ metric(cos)/n`，差异来自输入而不是系数：
+- **分数尺度不是固定偏移**：模板自匹配几乎一致（bigModel1 ours 0.99954 /
+  HALCON 0.99960；bigModel2 0.99935 / 0.99876）。差异集中在弱匹配、旋转
+  或插值模糊的场景：我们双线性采样梯度场，HALCON 在整数像素 RL 边缘上按
+  方向/距离判定，弱匹配可差 +0.003…+0.035；实拍旋转件上我们反而可能低
+  0.02–0.04。加全局 scale 会同时破坏另一类场景，因此不做分数校准。
+  两边公式都是 `Σ metric(cos)/n`，差异来自输入/位姿而不是系数：
   - **模型点集**：HALCON 的 XLD 模型点更干净，还有 45° 方向过滤
     （`|gx·gmag|<=0.8 && |gy·gmag|<=0.8`）；我们从模板图像提边，
-    背景纹理/弱边/噪声会进入模型。auto Contrast 的点集也不同。
+    背景纹理/弱边/噪声可能进入模型。2026-11-05 起 auto Contrast 改为
+    Otsu，已明显减少这类点（1105 托盘案例分数与 HALCON 对齐）。
   - **搜索梯度**：HALCON 内部导数滤波器 + int32 梯度 + 自己的金字塔；
     我们 `pyrDown` + Sobel 3×3，噪声/模糊图上方向误差更大。
   - **MinContrast 口径**：低于 `minContrast2` 的点贡献 0 但分母仍是 `n`；
@@ -495,6 +563,24 @@ level.numScale = n; level.scaleStep = step;
 3. **结果 NMS 我们比 HALCON 快**（1.4 vs 5.5ms），不需要动。
 4. scaled / aniso 已在 2026-10-23 落地（见 §7），不再是缺口。
 
+### 6.1 平面可变形匹配带来的 shapeMatch 扩展（2026-11-01）
+
+- `FindAnisoShapeModelCoarse` 增加 `angleStepOverride` /
+  `scaleRStepOverride` / `scaleCStepOverride` / `topRowStep`，对应
+  HALCON find 的未公开 `angle_step`/`scale_*_step`；
+- `coarseOnly` 路径的顶层尺度默认按 2 抽稀（`SBM_COARSE_SCALE_STRIDE`
+  覆盖）：平面可变形匹配的 part DLT 能吸收半步尺度误差，车门
+  20/20 与分数不变、耗时约 −20%；
+- 两个 TU 启动时 `omp_set_dynamic(0)`：动态线程数会改变逐点求和的
+  合并顺序，使同一输入的结果不可复现（实测 0.9647/0.9702 漂移）。
+- **模型点去重**（2026-11-01）：`findContours(RETR_LIST)` 对 1 px 细线
+  返回内/外双轮廓，同一像素被计两次。`extractEdgesHalcon` 现在按像素
+  去重（保留幅值最大者），模型点约减半（车门 L0 1433→822，HALCON
+  824；发动机 1245→759，HALCON 774），自检的小模板 mask 用例由 FAIL
+  变 PASS，test_angle 仍 9/9。注意 §2.11 的 Dst5/`test_angle` 基准和
+  点数是在去重前测的；去重后模型更小，理论上前景分数与耗时都会变化，
+  需要重跑那组基准再更新数字。
+
 ---
 
 ## 7. scaled / aniso 已落地（2026-10-23）
@@ -614,57 +700,100 @@ HALCON 反而更慢。
 
 反编译结论（`NCC.analysis.md`）：训练侧预生成每个离散角度的旋转模板，
 查找侧不再旋转搜索图；金字塔每层 24B 角度表（步长逐层翻倍、上限 π/16）；
-粗层全角度、细层 ±1 角度 + 局部位置；局部窗口归一化；子像素 3×3×3。
+粗层全角度、细层 ±1 角度 + 候选周围 ±2 位置；局部窗口归一化；子像素 3×3×3。
 
 本实现：
-- 模型：每层 `{模板, numAngle, angleStep, patterns[]}`；pattern 同时存
-  CV_32F（顶层 matchTemplate 用）和 CV_16S（细层点积用），按 `max|T|→32767`
-  量化，`qScale` 还原，`normT` 用于分母；
+- 模型：每层 `{模板, numAngle, angleStep, patterns[]}`；pattern 存
+  **CV_8S int8 系数**（全 mask 为稠密 h×w，部分 mask 只按 mask runs 紧凑存
+  `coeff/coeffRowOffset`），按 `max|T|→127` 量化，`qScale` 还原，`normT`
+  用于分母；只有顶层全 mask 额外保留 CV_32F 供 `matchTemplate` 回退；
 - 自动角度步长 `2/R_max`（case2：1.106°，HALCON 1.102°）；自动层数
-  `floor(log2(max_extent))-2`（case2：5 层，与 HALCON 一致）；
-- 查找：粗层在小模板/小工作量时用 **int16 全图相关**（8 个输出位置并行、
+  `floor(log2(min_extent))-2`（按短边；case2 5 层、Dst6 6 层，与 HALCON 一致）；
+- 查找：粗层在小模板/小工作量时用 **int8 全图相关**（8 个输出位置并行、
   int32 累加），直接融合缩放/极性/阈值/3×3 极大；更大的粗层模板退回
-  `matchTemplate(TM_CCORR)` + 共享 `mean/1σ`。细层用 AVX2 `madd_epi16`
-  做 16 lane 点积，局部 `ΣI/ΣI²` 在 patch 内联扫描（不再为每层建
-  12B/px 的积分图），且 3×3 位置只算一次、3 个角度共用；
+  `matchTemplate(TM_CCORR)` + 共享 `mean/1σ`。细层把 int8 用
+  `vpmovsxbw` 展开成 int16，再用 AVX2 `madd_epi16` 做 16 lane 点积
+  （HALCON 对 byte 模板是 `vpmovzxbw + vpmaddwd`），局部 `ΣI/ΣI²` 在
+  patch 内联扫描（不再为每层建 12B/px 的积分图），且位置窗口的 ΣI/ΣI²
+  只算一次、3 个角度共用；
 - 点积早停：剩余系数的 Cauchy-Schwarz 上界（前缀相关做中心化修正），
   严格剪枝不超过当前 best 的窗口；
 - 顶层分数图不物化：滚动三行缓冲里完成缩放、极性、阈值、3×3 极大（AVX2）；
-- 非顶层 pattern 释放 float 模板，只保留 int16 系数（case2 360° 模型约
-  17MB，旧版约 50MB）；
+- 非顶层 pattern 释放 float 模板，只保留 int8 系数；全 mask 1 B/像素，
+  部分 mask 只按 mask 像素存（case2 360° 模型约 9.5MB，旧版约 50MB）；
 - 模板 mask：创建接口收二值图，模型用行主序 RLE 存储；shapeMatch 按 mask
   过滤每层点；nccMatch **全程严格 mask**（均值/方差/面积/系数/点积都只按
   mask 内像素算，全 1 mask 走原矩形快速路径）；
-- 结果 NMS 用 mask 包围盒的旋转 footprint（全 1 mask 退化为原矩形）。
+- 结果 NMS 用 mask 的最小外接旋转矩形（`maskObb`，与
+  `smallest_rectangle2` 一致；全 1 mask 用模板矩形）。
 
 验证（case2，−30°–60°）：主匹配与 HALCON 差 0.006/0.047px、0.002°，
 弱匹配 0.02–0.12px；`--selftest` 的合成 NCC 用例仍 < 0.01px。
-性能（2026-10-25 优化后，`--repeat 20` 中位数，本实现含 BGR→GRAY）：
-case2 60° **1.3ms**（HALCON 3.3ms）、360° **1.4ms**（HALCON 6.3ms）；
-test_scaled 螺母 **1.5ms**（HALCON 5.3ms）、齿轮 **1.8ms**（HALCON 6.7ms）。
-搜索缓存路径进一步到 0.7/0.9ms。建模约 14/35–45/16/27ms，HALCON 为
+性能（2026-10-29，`--repeat 20` 中位数，本实现含 BGR→GRAY）：
+case2 60° **1.3–1.4ms**（HALCON 3.3ms）、360° **1.7ms**（HALCON 6.3ms）；
+test_scaled 螺母 **1.5ms**、齿轮 **1.8ms**（5×5 前数据；HALCON 5.3/6.7ms）。
+搜索缓存路径约 1.6–1.7ms。建模约 14/35–45/16/27ms，HALCON 为
 29.8/148.5/52.0/77.1ms。
 
+大模板（Dst6 848×446，360° auto，Src6 3000×4096）：
+
+| 指标 | HALCON 20.11 | 本实现（2026-10-29） |
+|---|---|---|
+| 建模 | 13.8–38.5s / 约 702MB | 1.70–1.90s / 峰值约 705MB（估算 617MB） |
+| 查找 | 141.3ms | 39–42ms（每层 5×5 细化后） |
+| 主匹配 | 1101.114, 1008.481, −0.012°, 0.9968 | 1101.064, 1008.416, −0.004°, 0.9954 |
+
+旧版用固定 1GB 上限（按 4B float + 2B int16 × 所有角度）把 Dst6 估成
+3.7GB 而拒绝创建；HALCON 的 byte 模板每个角度只存 1 B/region 像素，
+所以能建。现在改为 int8 + 按 mask 像素紧凑存储 + 非顶层立即释放 float，
+并删除固定上限；需要诊断时用 `SBM_NCC_MODEL_MAX_MB`。同模板加 300×300
+稀疏 mask，模型估算 617→117MB、进程峰值约 209MB。另修复了模板与搜索图同尺寸时顶层
+3×3 邻域不足返回空的问题（Dst6 自匹配现在 score=1.0）。
+
+低方差白背景（WX60-1 铁丝，400×220 轮廓段，5472×3648 整图）：修复前
+自动 6 层会在白底产生多个 score=1.0 的假匹配；HALCON 同一模板只给真实
+位置 1.0 和 917.435,3333.784 的 0.6679。根因是 `sumT/normT` 取自 float
+模板而点积用 int8 系数、顶层漏除量化范数、自动层数按长边导致顶层过小。
+现在改为量化统计量、顶层 float 用独立 `sumTF`、按短边取层数，并把 0°
+对齐到角度网格；修复后 0°/360° 的位置、角度、分数均与 HALCON 对齐。
+
 已落地的工程化提速：
-- int16 系数 + AVX2 `_mm256_madd_epi16`（16 lane），int64/分段 int32 累加；
-- 粗层 int16 全图相关（8 输出并行、int32 累加），小模板/小工作量时替代
+- int8 系数 + AVX2 `vpmovsxbw` 展开 + `_mm256_madd_epi16`（16 lane），
+  int64/分段 int32 累加；模型 1 B/像素；
+- 粗层 int8 全图相关（8 输出并行、int32 累加），小模板/小工作量时替代
   OpenCV 浮点 `matchTemplate`；大模板保留浮点回退；
-- 非顶层只留 int16 系数，释放 float 模板（case2 360° 模型 50→17MB）；
+- 非顶层只留 int8 系数，释放 float 模板；部分 mask 按 runs 紧凑存
+  （case2 360° 模型 50→9.5MB，Dst6 848×446 360° 估算 617MB）；
 - 细层局部和在 patch 内联扫描；无早停的窗口把求和与点积融合在单次 8U 扫描；
-  细化 3×3 位置的 ΣI/ΣI² 只算一次、3 个角度共用；只有顶层建小积分图；
+  细化位置窗口的 ΣI/ΣI² 只算一次、3 个角度共用；只有顶层建小积分图；
 - 顶层融合相关/分数缩放/阈值/3×3 局部极大，滚动三行，不物化整幅 float 图；
 - NCC 点积严格早停（剩余能量上界 + 前缀中心化）；
 - 顶层按 pattern、细化/子像素按候选并行（OpenMP）；训练期 pattern 并行；
 - 候选去重 + 最优分数余量过滤 + 每位置角度名额；
-- 细化 3×3 位置（±1 量化误差足够），不是 5×5；
+- 细化：每层 5×5（HALCON `sub_182342720` 的 ±2 位置 + 层内 ±1 角度）；
+  粗层中心取整 + 半像素偏移的误差可达 1.5 个细层像素，3×3 不够；
 - `NccSearchCache`：同一帧多次 find 复用灰度金字塔/顶层浮点图。
 
+2026-10-29 又对齐了四处查找语义：
+
+1. **整圈角度环绕**：`sub_18236B9A0` 把请求角度按 2π 映射到 pattern，
+   索引 `-1 → count-1`、`count → 0`。旧实现只做线性求交，`0..360°`
+   在 `[-180°,180°]` 模型上只搜半边，`170°..190°` 请求漏掉 185°。
+2. **细化 ±2**：3×3 在粗层中心取整 + 半像素偏移误差达 1.5px 时够不到峰；
+   每层 5×5 后，185° 非对称件从 (149.478,180.500)/−175.673° 修正到
+   (149.500,179.513)/−175.030°；case2 弱匹配 3 的角度也从 1.765° 修正到
+   1.567°（HALCON 1.568°）。
+3. **NMS footprint**：稀疏 mask 改用 `maskObb`（最小外接旋转矩形），
+   与 HALCON 的 `smallest_rectangle2` 语义一致。
+4. **子像素边界保护**：参考点离最低层边界 <2px 时跳过 3×3×3，避免越界
+   样本的 0 分把二次曲面拉偏（HALCON 文档明确该行为）。
+
 剩余/未做：训练期每视角自标定（精度项，实验显示我们的旋转插值误差
-<0.005px，收益可能很小）、AVX-512 分派、OpenCL。预旋转模板有 1GB 内存上限
-（NCC 面向小模板）。
+<0.005px，收益可能很小）、AVX-512 分派、OpenCL。预旋转模板不再有固定
+1GB 上限，按实际存储估算并由分配器决定；`SBM_NCC_MODEL_MAX_MB` 可主动限制。
 
 与 HALCON 的差异：不做每视角训练期自标定、AVX-512/OpenCL；其余查找路径
-已对齐，速度在本机对照中全面快于 HALCON 2.5–4.5×。
+已对齐，速度在本机对照中快于 HALCON 约 2.4–3.6×。
 
 ### 8.3 HALCON NCC 的 mask/region（反编译核对）
 
@@ -684,8 +813,10 @@ HALCON 的 `create_ncc_model` 没有显式 mask 参数；mask 来自模板图像
 
 因此 HALCON 的 NCC 是**粗层/细层全程严格 mask**，不是"顶层矩形近似"。
 本实现按同样语义：非全 1 mask 的粗层也按 RLE runs 做相关和归一化；全 1
-mask 才走原来的矩形快速路径。`MaxOverlap` 的具体 region 重叠公式仍未逐行
-闭环，本实现先用 mask 包围盒的旋转 footprint 近似。
+mask 才走原来的矩形快速路径。2026-10-28 起模型系数也按 mask runs 紧凑
+存放（`coeff/coeffRowOffset`），模型大小与 HALCON 一样是 mask 面积 ×
+角度数 × 1 B，而不是 ROI 外接矩形。`MaxOverlap` 的具体 region 重叠公式
+仍未逐行闭环，本实现先用 mask 包围盒的旋转 footprint 近似。
 
 ## 9. 证据索引
 

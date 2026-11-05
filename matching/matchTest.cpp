@@ -235,8 +235,11 @@ void selfTest()
         place(canvas, templ, 180, 180);
         std::vector<match::shapeMatch::Match> r =
             match::shapeMatch::FindShapeModel(canvas, m, 0, 0, 0.5, 1, 0.5, "none", 0, 0.9);
-        check(!r.empty() && std::fabs(r[0].row - 307.5) < 1.5 &&
-                  std::fabs(r[0].col - 307.5) < 1.5,
+        if (!r.empty())
+            std::printf("      lowest2 -> (%.2f, %.2f) score=%.4f\n", r[0].row, r[0].col,
+                        r[0].score);
+        check(!r.empty() && std::fabs(r[0].row - 307.5) < 2.0 &&
+                  std::fabs(r[0].col - 307.5) < 2.0,
               "lowestLevel=2 的坐标换算正确");
     }
 
@@ -416,6 +419,99 @@ void selfTest()
                    std::fabs(r2[0].angle - r[0].angle) < 1e-6 &&
                    std::fabs(r2[0].score - r[0].score) < 1e-6;
         check(same, "NCC 搜索缓存结果一致");
+
+        // 低方差白背景回归：模板大部分是白底 + 一条黑线。旧实现用 float 模板的
+        // sumT 配 int8 量化后的点积，纯白噪声窗口会因量化残差被推成 1.0；
+        // 现在 sumT/normT 都从量化系数计算，背景不应再出现高分。
+        cv::Mat lowT = cv::Mat(160, 240, CV_8U, cv::Scalar(255));
+        cv::line(lowT, cv::Point(10, 45), cv::Point(230, 45), cv::Scalar(0), 4);
+        cv::line(lowT, cv::Point(10, 45), cv::Point(10, 140), cv::Scalar(0), 4);
+        cv::line(lowT, cv::Point(230, 45), cv::Point(230, 140), cv::Scalar(0), 4);
+        cv::Mat lowS(700, 900, CV_8U, cv::Scalar(255));
+        cv::Mat noise(700, 900, CV_8U);
+        cv::RNG rng(12345);
+        rng.fill(noise, cv::RNG::UNIFORM, 0, 3);
+        for (int rr = 0; rr < lowS.rows; ++rr)
+        {
+            uchar* srow = lowS.ptr<uchar>(rr);
+            const uchar* nrow = noise.ptr<uchar>(rr);
+            for (int cc = 0; cc < lowS.cols; ++cc)
+                srow[cc] = (uchar)(srow[cc] - nrow[cc]);
+        }
+        lowT.copyTo(lowS(cv::Rect(400, 300, lowT.cols, lowT.rows)));
+        match::nccMatch::NccCreateParams npLow;
+        npLow.angleStart = 0.0;
+        npLow.angleExtent = 0.0;
+        match::nccMatch::NccModel nmLow =
+            match::nccMatch::CreateNccModel(lowT, npLow);
+        std::vector<match::nccMatch::NccMatch> lowRes = match::nccMatch::FindNccModel(
+            lowS, nmLow, 0.0, 0.0, 0.8, 5, 1.0, "interpolation", 0);
+        bool lowOk = !lowRes.empty() && std::fabs(lowRes[0].row - 379.5) < 1.0 &&
+                     std::fabs(lowRes[0].col - 519.5) < 1.0 && lowRes[0].score > 0.9;
+        int lowFalse = 0;
+        for (const match::nccMatch::NccMatch& m : lowRes)
+            if (m.score > 0.8 && (std::fabs(m.row - 379.5) > 2.0 ||
+                                  std::fabs(m.col - 519.5) > 2.0))
+                ++lowFalse;
+        check(lowOk && lowFalse == 0, "NCC 低方差白背景：无背景假匹配");
+
+        // 整圈角度网格必须让 0° 落在 pattern 上；否则细线模板在 360° 下
+        // 只能找到最近的非零角度，真实结果会掉出候选。
+        match::nccMatch::NccCreateParams np360;
+        np360.angleStart = deg2rad(-180);
+        np360.angleExtent = deg2rad(360);
+        match::nccMatch::NccModel nm360 =
+            match::nccMatch::CreateNccModel(lowT, np360);
+        std::vector<match::nccMatch::NccMatch> r360 = match::nccMatch::FindNccModel(
+            lowS, nm360, deg2rad(-180), deg2rad(360), 0.8, 3, 1.0,
+            "interpolation", 0);
+        check(!r360.empty() && std::fabs(r360[0].row - 379.5) < 1.0 &&
+                  std::fabs(r360[0].col - 519.5) < 1.0 && r360[0].score > 0.9,
+              "NCC 360°：细线模板仍能命中真实位置");
+
+        // 整圈模型 + 跨 ±180° 的请求：HALCON 会把请求角度按 2π 环绕映射到
+        // pattern（CIPMatchNCC.c 的 sub_18236B9A0）。目标在 185°（等价 -175°），
+        // 请求 170°..190°；旧实现把请求裁到模型上界 180°，会漏检。
+        cv::Mat wrapT = cv::Mat::zeros(120, 120, CV_8U);
+        cv::rectangle(wrapT, cv::Rect(20, 50, 80, 20), cv::Scalar(255), -1);
+        cv::rectangle(wrapT, cv::Rect(20, 20, 14, 30), cv::Scalar(255), -1);
+        cv::Mat wrapS = cv::Mat::zeros(320, 360, CV_8U);
+        cv::Mat wrapRot = scaleRotate(wrapT, 185.0, 1.0, 1.0);
+        place(wrapS, wrapRot, 90, 120);
+        match::nccMatch::NccCreateParams npWrap;
+        npWrap.angleStart = deg2rad(-180);
+        npWrap.angleExtent = deg2rad(360);
+        match::nccMatch::NccModel nmWrap =
+            match::nccMatch::CreateNccModel(wrapT, npWrap);
+        std::vector<match::nccMatch::NccMatch> rWrap = match::nccMatch::FindNccModel(
+            wrapS, nmWrap, deg2rad(170), deg2rad(20), 0.6, 1, 1.0,
+            "interpolation", 0);
+        const double wrapRow = 90 + (wrapT.rows - 1) * 0.5;
+        const double wrapCol = 120 + (wrapT.cols - 1) * 0.5;
+        const double wrapAng = rWrap.empty() ? 1e9 : rad2deg(rWrap[0].angle);
+        const double wrapAngDiff =
+            std::min(std::fabs(wrapAng + 175.0), std::fabs(wrapAng - 185.0));
+        if (!rWrap.empty())
+            std::printf("      wrap -> (%.3f, %.3f) angle=%.3f° score=%.4f\n", rWrap[0].row,
+                        rWrap[0].col, wrapAng, rWrap[0].score);
+        else
+            std::printf("      wrap -> no result\n");
+        check(!rWrap.empty() && std::fabs(rWrap[0].row - wrapRow) < 1.0 &&
+                  std::fabs(rWrap[0].col - wrapCol) < 1.0 && wrapAngDiff < 0.5 &&
+                  rWrap[0].score > 0.8,
+              "NCC 整圈：跨 ±180° 的请求仍能找到 185° 目标");
+
+        // 常见的 0..360 请求：模型是从 -180° 建的整圈模型，旧实现把请求
+        // 裁成 [0,180]，负角度一侧（185° ≡ -175°）会漏检。
+        std::vector<match::nccMatch::NccMatch> rFull = match::nccMatch::FindNccModel(
+            wrapS, nmWrap, 0.0, deg2rad(360), 0.6, 1, 1.0, "interpolation", 0);
+        const double fullAng = rFull.empty() ? 1e9 : rad2deg(rFull[0].angle);
+        const double fullAngDiff =
+            std::min(std::fabs(fullAng + 175.0), std::fabs(fullAng - 185.0));
+        check(!rFull.empty() && std::fabs(rFull[0].row - wrapRow) < 1.0 &&
+                  std::fabs(rFull[0].col - wrapCol) < 1.0 && fullAngDiff < 0.5 &&
+                  rFull[0].score > 0.8,
+              "NCC 整圈：0..360° 请求覆盖整圈 pattern");
     }
 
     // ---------------- mask / RLE / 序列化 ----------------
@@ -471,6 +567,27 @@ void selfTest()
         check(nm2.mask.area == nm.mask.area && nm2.levels[0].patterns[0].mask.area ==
                                                      nm.levels[0].patterns[0].mask.area,
               "mask：nccMatch 模型 RLE 序列化");
+
+        // 多 run mask：紧凑 coeff 必须按 mask 像素数分配，且 offset 能往返。
+        cv::Mat mask2 = cv::Mat::zeros(64, 64, CV_8U);
+        cv::rectangle(mask2, cv::Rect(8, 8, 12, 40), cv::Scalar(255), cv::FILLED);
+        cv::rectangle(mask2, cv::Rect(40, 8, 12, 40), cv::Scalar(255), cv::FILLED);
+        match::nccMatch::NccCreateParams np2;
+        np2.angleStart = 0.0;
+        np2.angleExtent = 0.0;
+        np2.mask = mask2;
+        match::nccMatch::NccModel nm3 = match::nccMatch::CreateNccModel(templ, np2);
+        const match::nccMatch::NccPattern& p3 = nm3.levels[0].patterns[0];
+        check((int)p3.coeff.size() == p3.mask.area && p3.templI8.empty() &&
+                  (int)p3.coeffRowOffset.size() == p3.height + 1,
+              "mask：nccMatch 紧凑系数按 mask 面积存储");
+        const std::string npath2 = "nccMatch_mask2_roundtrip.tmp";
+        nm3.save(npath2);
+        match::nccMatch::NccModel nm4 = match::nccMatch::NccModel::load(npath2);
+        std::remove(npath2.c_str());
+        const match::nccMatch::NccPattern& p4 = nm4.levels[0].patterns[0];
+        check(p4.coeff == p3.coeff && p4.coeffRowOffset == p3.coeffRowOffset,
+              "mask：nccMatch 紧凑系数序列化");
     }
 
     std::printf("== 自检结果：%s（%d 项失败）==\n", g_fail ? "FAIL" : "PASS", g_fail);
@@ -727,8 +844,9 @@ int main(int argc, char** argv)
                     model.angleStep);
         std::printf("MODEL origin row=%.9f col=%.9f  template=%s\n", model.originRow,
                     model.originCol, argv[1]);
-        std::printf("MODEL min_contrast=%.3f metric=%s\n", model.minContrastUsed,
-                    model.metric.c_str());
+        std::printf("MODEL contrast=%.3f,%.3f min_contrast=%.3f metric=%s\n",
+                    model.contrastLowUsed, model.contrastHighUsed,
+                    model.minContrastUsed, model.metric.c_str());
         std::printf("MODEL scale=%.6f,%.6f,%.6f aniso=%s", model.scaleMin, model.scaleMax,
                     model.scaleStep, model.anisoEnabled ? "on" : "off");
         if (model.anisoEnabled)

@@ -144,17 +144,27 @@ public:
 	int m_iShapeLevels;          // 金字塔层数，0 = 自动
 	double m_dShapeStepDeg;      // 角度步长（度），0 = 自动
 	double m_dShapeContrast;     // Contrast，0 = 自动
+	double m_dShapeMinContrast;  // MinContrast，0 = 自动（HALCON: 2.5×噪声）
 	int m_iShapeReduction;       // 抽稀档位：0=auto 1=none 2=low 3=medium 4=high
 	int m_iShapeSearchLevels;    // 查找时用的金字塔层数，0 = 全部
 	CButton m_grpShape;              // "Shape Model" 分组框
-	CStatic m_aShapeLabel[5];        // 5 个参数标签
-	CEdit m_aShapeEdit[4];           // 4 个编辑框
+	CStatic m_aShapeLabel[6];        // 6 个参数标签
+	CEdit m_aShapeEdit[5];           // 5 个编辑框
 	CComboBox m_cbShapeReduction;    // Reduction 下拉框
+	CButton m_grpSearch;             // "Search" 分组框（SubPixel / Metric）
+	CStatic m_stSubPixel;            // SubPixel 标签
+	CStatic m_stMetric;              // Metric 标签
+	CComboBox m_cbSubPixel;          // none / interpolation / least_squares...
+	CComboBox m_cbMetric;            // use_polarity / ignore_global/local
+	CFont m_fontCombo;               // 下拉框用的小字号（放得下 least_squares_very_high）
+	CString SubPixelMode () const;   // 当前下拉框对应的 HALCON 字符串
+	CString MetricMode () const;
 	int m_iShapeLevelsUsed;      // 上次建模实际用到的层数（状态栏显示）
 	double m_dShapeLearnMs;      // 上次建模耗时 ms，-1 = 还没建过
 	void InitShapeParamControls ();
 	void SetShapeParamLabels ();
 	void UpdateAlgoEnabledState ();   // 按当前算法置灰另一侧的参数控件
+	afx_msg void OnCbnSelchangeComboMetric ();
 	BOOL TrainShapeModel ();
 	int ReadIntEdit (UINT nID, int nDefault);
 	double ReadDoubleEdit (UINT nID, double dDefault);

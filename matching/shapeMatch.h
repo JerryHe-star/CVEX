@@ -11,8 +11,10 @@
 //                        NumLevels / Greediness
 //
 // 与 HALCON 的差异（务实取舍，测试里会量化）：
-//   1. 梯度算子用 Sobel（金字塔层上直接求导）+ 4 方向量化 NMS；HALCON 的
-//      内部算子不可见，这是最接近的等效实现；模型点在亚像素位置重新插值方向；
+//   1. 梯度算子用 Sobel（金字塔层上直接求导）+ 4 方向量化 NMS；
+//      默认模型侧再加 GaussianBlur(0.9) + Zhang-Suen 细化 + 轮廓 stride
+//      抽样（对应 HALCON IPThinning/XLD 匹配点）；旧 NMS 亚像素点/网格
+//      抽样保留在 SBM_MODEL_LEGACY=1，仅用于 A/B；
 //   2. 相似度 = (1/n)·Σ 方向点积，按 Metric 取：
 //        use_polarity           带符号 Σcos/n（负分截断为 0）
 //        ignore_global_polarity |Σcos|/n
@@ -270,6 +272,28 @@ SBM_EXPORTS std::vector<Match> FindAnisoShapeModel(const cv::Mat& image,
                                                    int numLevels = 0,
                                                    double greediness = 0.9,
                                                    int lowestLevel = 0);
+
+/**
+ * 只返回顶层（最粗层）候选，供平面可变形匹配的 HALCON 式逐层跟踪使用。
+ * row/col 为顶层图像坐标，angle 为弧度，scaleRow/scaleCol 为顶层离散尺度，
+ * score 为顶层近似分数。maxCandidates > 0 时按分数截断。
+ */
+SBM_EXPORTS std::vector<Match> FindAnisoShapeModelCoarse(const cv::Mat& image,
+                                                         const ShapeModel& model,
+                                                         double angleStart,
+                                                         double angleExtent,
+                                                         double scaleRowMin,
+                                                         double scaleRowMax,
+                                                         double scaleColMin,
+                                                         double scaleColMax,
+                                                         double minScore,
+                                                         double greediness,
+                                                         int numLevels,
+                                                         int maxCandidates = 0,
+                                                         double angleStepOverride = 0.0,
+                                                         double scaleRStepOverride = 0.0,
+                                                         double scaleCStepOverride = 0.0,
+                                                         int topRowStep = 0);
 
 /// 调试用：把某一层的模型点写成 "row col dRow dCol" 文本
 SBM_EXPORTS void DumpModelPoints(const ShapeModel& model, int level, const std::string& path);

@@ -52,6 +52,8 @@
 #define IDC_COMBO_SHAPE_REDUCTION     1058
 #define IDC_STATIC_SHAPE_SEARCHLEVEL  1059
 #define IDC_EDIT_SHAPE_SEARCHLEVEL    1060
+#define IDC_STATIC_SHAPE_MINCONTRAST  1041
+#define IDC_EDIT_SHAPE_MINCONTRAST    1042
 #endif
 
 // CMatchToolDlg 對話方塊
@@ -111,6 +113,7 @@ CMatchToolDlg::CMatchToolDlg(CWnd* pParent /*=nullptr*/)
 	// 顶层角度数从 ~76 涨到 360，耗时约 3 倍，通常没有必要。
 	, m_dShapeStepDeg (0.0)
 	, m_dShapeContrast (0.0)
+	, m_dShapeMinContrast (0.0)
 	, m_iShapeReduction (0)
 	, m_iShapeSearchLevels (0)
 	, m_iShapeLevelsUsed (0)
@@ -179,6 +182,7 @@ BEGIN_MESSAGE_MAP(CMatchToolDlg, CDialogEx)
 	ON_CBN_SELCHANGE (IDC_COMBO_LAN, &CMatchToolDlg::OnCbnSelchangeComboLan)
 	ON_CBN_SELCHANGE (IDC_COMBO_ALGO, &CMatchToolDlg::OnCbnSelchangeComboAlgo)
 	ON_CBN_SELCHANGE (IDC_COMBO_SCALE_MODE, &CMatchToolDlg::OnCbnSelchangeComboScaleMode)
+	ON_CBN_SELCHANGE (IDC_COMBO_METRIC, &CMatchToolDlg::OnCbnSelchangeComboMetric)
 	ON_BN_CLICKED (IDC_BTN_DRAW_ROI, &CMatchToolDlg::OnBnClickedDrawRoi)
 	ON_BN_CLICKED (IDC_BTN_MASK_BRUSH, &CMatchToolDlg::OnBnClickedMaskBrush)
 	ON_BN_CLICKED (IDC_BTN_MASK_APPLY, &CMatchToolDlg::OnBnClickedMaskApply)
@@ -326,10 +330,14 @@ BOOL CMatchToolDlg::OnInitDialog()
 		MapDialogRect (&rcAlgo);
 		m_cbAlgo.Create (CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP | WS_VISIBLE, rcAlgo,
 			this, IDC_COMBO_ALGO);
+		// nccMatch（create/find_ncc_model 复现）暂时从下拉框隐藏。
+		// 它是最后一项，隐藏后前 3 项的索引不变；恢复时把开关改回 true 即可。
+		const bool kShowNccMatchAlgo = false;
 		m_cbAlgo.AddString (L"NCC");
 		m_cbAlgo.AddString (L"Shape (Linemod)");
 		m_cbAlgo.AddString (L"shapeMatch");
-		m_cbAlgo.AddString (L"nccMatch");
+		if (kShowNccMatchAlgo)
+			m_cbAlgo.AddString (L"nccMatch");
 		m_cbAlgo.SetCurSel (0);
 		m_cbAlgo.SetFont (&m_font);
 		m_iAlgo = 0;
@@ -738,10 +746,11 @@ void CMatchToolDlg::InitShapeParamControls ()
 	//     24 單位時 "auto" 會被截成 "aut"。
 	struct { UINT nID; LPCWSTR lpszText; int x, y, w; } aLabels[] = {
 		{ IDC_STATIC_SHAPE_LEVELS,      L"Pyramid Level:",    676, 15, 46 },
-		{ IDC_STATIC_SHAPE_STEP,        L"Angle(deg):",       676, 31, 46 },
-		{ IDC_STATIC_SHAPE_CONTRAST,    L"Contrast:",         676, 47, 46 },
-		{ IDC_STATIC_SHAPE_REDUCTION,   L"Reduction:",        676, 63, 46 },
-		{ IDC_STATIC_SHAPE_SEARCHLEVEL, L"Search Level:",     676, 79, 46 },
+		{ IDC_STATIC_SHAPE_STEP,        L"Angle(deg):",       676, 29, 46 },
+		{ IDC_STATIC_SHAPE_CONTRAST,    L"Contrast:",         676, 43, 46 },
+		{ IDC_STATIC_SHAPE_MINCONTRAST, L"Min Contrast:",     676, 57, 46 },
+		{ IDC_STATIC_SHAPE_REDUCTION,   L"Reduction:",        676, 71, 46 },
+		{ IDC_STATIC_SHAPE_SEARCHLEVEL, L"Search Level:",     676, 85, 46 },
 	};
 	for (int i = 0; i < _countof (aLabels); ++i)
 	{
@@ -754,9 +763,10 @@ void CMatchToolDlg::InitShapeParamControls ()
 	// 編輯框統一右對齊到 752（分組框右邊 758 再內縮 6）
 	struct { UINT nID; int y; } aEdits[] = {
 		{ IDC_EDIT_SHAPE_LEVELS,      12 },
-		{ IDC_EDIT_SHAPE_STEP,        28 },
-		{ IDC_EDIT_SHAPE_CONTRAST,    44 },
-		{ IDC_EDIT_SHAPE_SEARCHLEVEL, 76 },
+		{ IDC_EDIT_SHAPE_STEP,        26 },
+		{ IDC_EDIT_SHAPE_CONTRAST,    40 },
+		{ IDC_EDIT_SHAPE_MINCONTRAST, 54 },
+		{ IDC_EDIT_SHAPE_SEARCHLEVEL, 82 },
 	};
 	for (int i = 0; i < _countof (aEdits); ++i)
 	{
@@ -768,7 +778,7 @@ void CMatchToolDlg::InitShapeParamControls ()
 	}
 
 	// Reduction 下拉框：用短名，對應 match 的 Optimization 檔位
-	rc.SetRect (726, 60, 726 + 26, 130);   // 高度含展開的列表
+	rc.SetRect (726, 68, 726 + 26, 138);   // 高度含展開的列表
 	MapDialogRect (&rc);
 	VERIFY (m_cbShapeReduction.Create (
 		CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP | WS_CHILD | WS_VISIBLE, rc, this,
@@ -788,8 +798,10 @@ void CMatchToolDlg::InitShapeParamControls ()
 	m_aShapeEdit[1].SetWindowText (str);
 	str.Format (L"%g", m_dShapeContrast);
 	m_aShapeEdit[2].SetWindowText (str);
-	str.Format (L"%d", m_iShapeSearchLevels);
+	str.Format (L"%g", m_dShapeMinContrast);
 	m_aShapeEdit[3].SetWindowText (str);
+	str.Format (L"%d", m_iShapeSearchLevels);
+	m_aShapeEdit[4].SetWindowText (str);
 
 	// 這一列不進 m_listRect，享受不到 OnInitDialog 裡那個"給所有子控件設字型"的
 	// 迴圈，所以自己設一遍
@@ -799,6 +811,83 @@ void CMatchToolDlg::InitShapeParamControls ()
 	for (int i = 0; i < _countof (m_aShapeEdit); ++i)
 		m_aShapeEdit[i].SetFont (&m_font);
 	m_cbShapeReduction.SetFont (&m_font);
+
+	// Search 组：SubPixel / Metric。放在 Shape Model 组下方，属于 Shape 页。
+	rc.SetRect (672, 102, 758, 154);
+	MapDialogRect (&rc);
+	VERIFY (m_grpSearch.Create (L"Search",
+		BS_GROUPBOX | WS_CHILD | WS_VISIBLE, rc, this, IDC_GROUP_SEARCH));
+
+	rc.SetRect (676, 114, 704, 122);
+	MapDialogRect (&rc);
+	VERIFY (m_stSubPixel.Create (L"SubPixel:", SS_LEFT | WS_CHILD | WS_VISIBLE,
+		rc, this, IDC_STATIC_SUBPIXEL));
+	rc.SetRect (704, 112, 754, 150);
+	MapDialogRect (&rc);
+	VERIFY (m_cbSubPixel.Create (
+		CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP | WS_CHILD | WS_VISIBLE,
+		rc, this, IDC_COMBO_SUBPIXEL));
+	// 控件窄，显示短名；完整字符串由 SubPixelMode() 映射。
+	m_cbSubPixel.AddString (L"none");
+	m_cbSubPixel.AddString (L"interp");
+	m_cbSubPixel.AddString (L"LSQ");
+	m_cbSubPixel.AddString (L"LSQ hi");
+	m_cbSubPixel.AddString (L"LSQ vhi");
+	m_cbSubPixel.SetCurSel (2);
+	m_cbSubPixel.SendMessage (CB_SETDROPPEDWIDTH, 150, 0);
+
+	rc.SetRect (676, 130, 704, 138);
+	MapDialogRect (&rc);
+	VERIFY (m_stMetric.Create (L"Metric:", SS_LEFT | WS_CHILD | WS_VISIBLE,
+		rc, this, IDC_STATIC_METRIC));
+	rc.SetRect (704, 128, 754, 166);
+	MapDialogRect (&rc);
+	VERIFY (m_cbMetric.Create (
+		CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP | WS_CHILD | WS_VISIBLE,
+		rc, this, IDC_COMBO_METRIC));
+	m_cbMetric.AddString (L"use");
+	m_cbMetric.AddString (L"global");
+	m_cbMetric.AddString (L"local");
+	m_cbMetric.SetCurSel (0);
+	m_cbMetric.SendMessage (CB_SETDROPPEDWIDTH, 190, 0);
+
+	m_grpSearch.SetFont (&m_font);
+	m_stSubPixel.SetFont (&m_font);
+	m_stMetric.SetFont (&m_font);
+	// 下拉框用 8.5pt：11.5pt Times 下 "least_squares" 会被箭头裁掉。
+	m_fontCombo.CreatePointFont (85, L"Times New Roman", NULL);
+	m_cbSubPixel.SetFont (&m_fontCombo);
+	m_cbMetric.SetFont (&m_fontCombo);
+}
+
+CString CMatchToolDlg::SubPixelMode () const
+{
+	static const wchar_t* aModes[] = {
+		L"none", L"interpolation", L"least_squares",
+		L"least_squares_high", L"least_squares_very_high"
+	};
+	int i = m_cbSubPixel.GetCurSel ();
+	if (i < 0 || i >= _countof (aModes))
+		i = 2;
+	return CString (aModes[i]);
+}
+
+CString CMatchToolDlg::MetricMode () const
+{
+	static const wchar_t* aModes[] = {
+		L"use_polarity", L"ignore_global_polarity", L"ignore_local_polarity"
+	};
+	int i = m_cbMetric.GetCurSel ();
+	if (i < 0 || i >= _countof (aModes))
+		i = 0;
+	return CString (aModes[i]);
+}
+
+void CMatchToolDlg::OnCbnSelchangeComboMetric ()
+{
+	// nccMatch 的模型会缓存；metric 烘进模型，切换后必须重建。
+	m_nccMatchModel = match::nccMatch::NccModel ();
+	m_iNccMatchLevelsUsed = 0;
 }
 
 // ================= Scale 搜索参数控件 =================
@@ -992,7 +1081,6 @@ void CMatchToolDlg::InitParamTabs ()
 	struct { UINT id; int x; int w; } aDbg[] = {
 		{ IDC_CHECK_DEBUG,     0,   70 },
 		{ IDC_CHECK_SIMD,      80,  60 },
-		{ IDC_CHECK_SUBPIXEL,  150, 90 },
 	};
 	for (int i = 0; i < _countof (aDbg); ++i)
 	{
@@ -1001,6 +1089,12 @@ void CMatchToolDlg::InitParamTabs ()
 			p->MoveWindow (rcPage.left + padX + aDbg[i].x, dbgY, aDbg[i].w, 20);
 			addPage (m_pageBasic, p);
 		}
+	}
+	// 旧的 SubPixel 复选框由 Shape 页的 SubPixel 下拉框取代。
+	if (CWnd* p = GetDlgItem (IDC_CHECK_SUBPIXEL))
+	{
+		m_bSubPixel.SetCheck (BST_CHECKED);   // 旧 Shape/NCC 路径仍按 least_squares
+		p->ShowWindow (SW_HIDE);
 	}
 
 	// ---- Shape 页：整组平移 ----
@@ -1024,6 +1118,11 @@ void CMatchToolDlg::InitParamTabs ()
 	for (int i = 0; i < _countof (m_aShapeEdit); ++i)
 		moveShape (&m_aShapeEdit[i]);
 	moveShape (&m_cbShapeReduction);
+	moveShape (&m_grpSearch);
+	moveShape (&m_stSubPixel);
+	moveShape (&m_stMetric);
+	moveShape (&m_cbSubPixel);
+	moveShape (&m_cbMetric);
 
 	// ---- Scale 页：整组平移；内容高度不够时按比例压缩纵向间距 ----
 	CRect rcScale (672, 104, 758, 284);
@@ -1443,8 +1542,12 @@ void CMatchToolDlg::SetShapeParamLabels ()
 		{ IDC_STATIC_SHAPE_LEVELS,      L"PyramidLevel", L"Pyramid Level:" },
 		{ IDC_STATIC_SHAPE_STEP,        L"AngleStep",    L"Angle Step (deg):" },
 		{ IDC_STATIC_SHAPE_CONTRAST,    L"Contrast",     L"Contrast:" },
+		{ IDC_STATIC_SHAPE_MINCONTRAST, L"MinContrast",  L"Min Contrast:" },
 		{ IDC_STATIC_SHAPE_REDUCTION,   L"Reduction",    L"Reduction:" },
 		{ IDC_STATIC_SHAPE_SEARCHLEVEL, L"SearchLevel",  L"Search Level:" },
+		{ IDC_GROUP_SEARCH,             L"Search",       L"Search" },
+		{ IDC_STATIC_SUBPIXEL,          L"SubPixel",     L"SubPixel:" },
+		{ IDC_STATIC_METRIC,            L"Metric",       L"Metric:" },
 	};
 	_TCHAR szBuf[MAX_PATH];
 	for (int i = 0; i < _countof (aItems); ++i)
@@ -1465,6 +1568,9 @@ int CMatchToolDlg::ReadIntEdit (UINT nID, int nDefault)
 		return nDefault;
 	CString str;
 	pWnd->GetWindowText (str);
+	// 去掉首尾空白：wcstol/wcstod 遇到尾部空格会判定为“含非数字”而
+	// 静默回退默认值，表现就是"参数改了没生效"。
+	str.Trim ();
 	if (str.IsEmpty ())
 		return nDefault;
 	LPCWSTR psz = str;
@@ -1482,6 +1588,8 @@ double CMatchToolDlg::ReadDoubleEdit (UINT nID, double dDefault)
 		return dDefault;
 	CString str;
 	pWnd->GetWindowText (str);
+	// 同 ReadIntEdit：容忍尾部空白，避免用户输入 "120 " 时静默回退到 auto。
+	str.Trim ();
 	if (str.IsEmpty ())
 		return dDefault;
 	LPCWSTR psz = str;
@@ -1514,6 +1622,9 @@ BOOL CMatchToolDlg::TrainShapeModel ()
 	m_dShapeContrast = ReadDoubleEdit (IDC_EDIT_SHAPE_CONTRAST, 0.0);
 	if (!(m_dShapeContrast >= 0.0))
 		m_dShapeContrast = 0.0;                   // 0 = 自動
+	m_dShapeMinContrast = ReadDoubleEdit (IDC_EDIT_SHAPE_MINCONTRAST, 0.0);
+	if (!(m_dShapeMinContrast >= 0.0))
+		m_dShapeMinContrast = 0.0;                // 0 = 自動
 	m_iShapeSearchLevels = ReadIntEdit (IDC_EDIT_SHAPE_SEARCHLEVEL, 0);
 	if (m_iShapeSearchLevels < 0 || m_iShapeSearchLevels > 5)
 		m_iShapeSearchLevels = 0;                 // 0 = 用模型的全部層
@@ -1533,7 +1644,7 @@ BOOL CMatchToolDlg::TrainShapeModel ()
 	{
 		match::CreateShapeModel (m_matDst, m_iShapeLevels,
 			-match::ncc::kPi, 2.0 * match::ncc::kPi, match::deg2rad (m_dShapeStepDeg),
-			pszReduce, "use_polarity", m_dShapeContrast, /*MinContrast auto*/0.0,
+			pszReduce, "use_polarity", m_dShapeContrast, m_dShapeMinContrast,
 			&m_shapeModel);
 	}
 	catch (const std::exception&)
@@ -1554,7 +1665,7 @@ BOOL CMatchToolDlg::TrainShapeModel ()
 		{
 			match::CreateShapeModel (m_matDst, m_iShapeLevels,
 				-match::ncc::kPi, 2.0 * match::ncc::kPi, match::deg2rad (m_dShapeStepDeg),
-				pszReduce, "use_polarity", /*Contrast*/20.0, /*MinContrast auto*/0.0,
+				pszReduce, "use_polarity", /*Contrast*/20.0, m_dShapeMinContrast,
 				&m_shapeModel);
 			m_strAlgoHint = L"（已自动降低对比度阈值）";
 		}
@@ -1606,6 +1717,9 @@ BOOL CMatchToolDlg::TrainShapeMatchModel ()
 	m_dShapeContrast = ReadDoubleEdit (IDC_EDIT_SHAPE_CONTRAST, 0.0);
 	if (!(m_dShapeContrast >= 0.0))
 		m_dShapeContrast = 0.0;
+	m_dShapeMinContrast = ReadDoubleEdit (IDC_EDIT_SHAPE_MINCONTRAST, 0.0);
+	if (!(m_dShapeMinContrast >= 0.0))
+		m_dShapeMinContrast = 0.0;
 	m_iShapeSearchLevels = ReadIntEdit (IDC_EDIT_SHAPE_SEARCHLEVEL, 0);
 	if (m_iShapeSearchLevels < 0 || m_iShapeSearchLevels > 5)
 		m_iShapeSearchLevels = 0;
@@ -1623,11 +1737,11 @@ BOOL CMatchToolDlg::TrainShapeMatchModel ()
 	cp.angleExtent = 2.0 * match::ncc::kPi;
 	cp.angleStep = match::deg2rad (m_dShapeStepDeg);
 	cp.optimization = kReduce[m_iShapeReduction];
-	cp.metric = "use_polarity";
+	cp.metric = (const char*)CStringA (MetricMode ());
 	cp.mask = m_matMask;
 	cp.contrastLow = 0.0;
 	cp.contrastHigh = 0.0;
-	cp.minContrast = 0.0;
+	cp.minContrast = m_dShapeMinContrast;   // 0 = auto（2.5 × 噪声 RMS）
 	if (m_dShapeContrast > 0.0)
 	{
 		cp.contrastHigh = m_dShapeContrast;
@@ -1729,8 +1843,8 @@ BOOL CMatchToolDlg::TrainNccMatchModel ()
 	np.angleStart = -match::ncc::kPi;
 	np.angleExtent = 2.0 * match::ncc::kPi;
 	np.angleStep = 0.0;
-	np.metric = "use_polarity";
-			np.mask = m_matMask;
+	np.metric = (const char*)CStringA (MetricMode ());
+	np.mask = m_matMask;
 
 	const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now ();
 	try
@@ -2081,6 +2195,7 @@ BOOL CMatchToolDlg::Match ()
 	vecRanges = MergeAngleRanges (std::move (vecRanges));
 
 	const bool bSubPixel = (m_bSubPixel.GetCheck () != FALSE);
+	const CStringA strSubPixelA (SubPixelMode ());
 	const bool bDebug = (m_bDebugMode != FALSE);
 	const bool bBitwiseNot = (m_ckBitwiseNot.GetCheck () != FALSE);
 	const int iTemplW = m_matDst.cols, iTemplH = m_matDst.rows;
@@ -2150,7 +2265,7 @@ BOOL CMatchToolDlg::Match ()
 						vecRanges[r].first, vecRanges[r].second,
 						m_dScaleMin, m_dScaleMax,
 						m_dScore, m_iMaxPos, m_dMaxOverlap,
-						bSubPixel ? "least_squares" : "none",
+						(const char*)strSubPixelA,
 						m_iShapeSearchLevels, /*Greediness*/0.9);
 				}
 				else if (m_iScaleMode == 2)
@@ -2161,7 +2276,7 @@ BOOL CMatchToolDlg::Match ()
 						m_dScaleRowMin, m_dScaleRowMax,
 						m_dScaleColMin, m_dScaleColMax,
 						m_dScore, m_iMaxPos, m_dMaxOverlap,
-						bSubPixel ? "least_squares" : "none",
+						(const char*)strSubPixelA,
 						m_iShapeSearchLevels, /*Greediness*/0.9);
 				}
 				else
@@ -2170,7 +2285,7 @@ BOOL CMatchToolDlg::Match ()
 						m_matSrc, m_shapeMatchModel,
 						vecRanges[r].first, vecRanges[r].second,
 						m_dScore, m_iMaxPos, m_dMaxOverlap,
-						bSubPixel ? "least_squares" : "none",
+						(const char*)strSubPixelA,
 						m_iShapeSearchLevels, /*Greediness*/0.9);
 				}
 				for (size_t i = 0; i < vecRes.size (); ++i)
@@ -2215,7 +2330,7 @@ BOOL CMatchToolDlg::Match ()
 					m_matSrc, m_nccMatchModel,
 					vecRanges[r].first, vecRanges[r].second,
 					m_dScore, m_iMaxPos, m_dMaxOverlap,
-					bSubPixel ? "interpolation" : "none", /*NumLevels*/0);
+					(const char*)strSubPixelA, /*NumLevels*/0);
 				for (size_t i = 0; i < vecRes.size (); ++i)
 					m_vecSingleTargetData.push_back (BuildShapeResult (
 						vecRes[i].row, vecRes[i].col, match::rad2deg (vecRes[i].angle),
@@ -2271,8 +2386,14 @@ BOOL CMatchToolDlg::Match ()
 	}
 	else if (m_iAlgo == 2)
 	{
-		m_strExecureTime.Format (L"%s : %d ms  |  Lv %d, learn %d ms",
-			m_strLanExecutionTime, (int)dElapsedMs, m_iShapeMatchLevelsUsed, (int)m_dShapeMatchLearnMs);
+		// 报出 L0 模型点数：调 Contrast 时点数会立刻变化，用来确认参数确实
+		// 进了建模（也便于和 HALCON 的模型点数对照）。
+		const int nPts0 = m_shapeMatchModel.levels.empty ()
+			? 0
+			: (int)m_shapeMatchModel.levels[0].points.size ();
+		m_strExecureTime.Format (L"%s : %d ms  |  Lv %d, pts %d, learn %d ms",
+			m_strLanExecutionTime, (int)dElapsedMs, m_iShapeMatchLevelsUsed, nPts0,
+			(int)m_dShapeMatchLearnMs);
 	}
 	else if (m_iAlgo == 3)
 	{
@@ -2969,7 +3090,8 @@ void CMatchToolDlg::UpdateAlgoEnabledState ()
 
 	const UINT aShapeOnly[] = {
 		IDC_EDIT_SHAPE_LEVELS, IDC_EDIT_SHAPE_STEP, IDC_EDIT_SHAPE_CONTRAST,
-		IDC_COMBO_SHAPE_REDUCTION, IDC_EDIT_SHAPE_SEARCHLEVEL,
+		IDC_EDIT_SHAPE_MINCONTRAST, IDC_COMBO_SHAPE_REDUCTION,
+		IDC_EDIT_SHAPE_SEARCHLEVEL,
 	};
 	for (int i = 0; i < _countof (aShapeOnly); ++i)
 	{
@@ -2980,6 +3102,15 @@ void CMatchToolDlg::UpdateAlgoEnabledState ()
 	const UINT aNccOnly[] = {
 		IDC_EDIT_MIN_REDUCE_AREA, IDC_CHECK_DEBUG, IDC_CHECK_SIMD, IDC_CHECK_BITWISE_NOT,
 	};
+	const BOOL bHalconSearch = (m_iAlgo == 2 || m_iAlgo == 3);
+	const UINT aSearchOnly[] = {
+		IDC_STATIC_SUBPIXEL, IDC_COMBO_SUBPIXEL, IDC_STATIC_METRIC, IDC_COMBO_METRIC,
+	};
+	for (int i = 0; i < _countof (aSearchOnly); ++i)
+	{
+		if (CWnd* pWnd = GetDlgItem (aSearchOnly[i]))
+			pWnd->EnableWindow (bHalconSearch);
+	}
 	for (int i = 0; i < _countof (aNccOnly); ++i)
 	{
 		if (CWnd* pWnd = GetDlgItem (aNccOnly[i]))

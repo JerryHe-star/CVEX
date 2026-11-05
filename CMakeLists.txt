@@ -38,7 +38,9 @@ set(SBM_SOURCES
     shape_model_io.cpp
     shape_model_icp.cpp
     matching/shapeMatch.cpp
+    matching/planarDeformMatch.cpp
     matching/nccMatch.cpp
+    matching/regionMorphology.cpp
     matching/templateMask.cpp
     ncc/ncc_geometry.cpp
     ncc/ncc_template.cpp
@@ -76,7 +78,8 @@ if(MSVC)
     # cuda_icp/icp.cpp 用了该语法，因此只给 line2Dup.cpp 单独开 /openmp
     # （icp.cpp 的 OpenMP 段被 #if defined(_OPENMP) 关掉，退化为串行）
     set_source_files_properties(line2Dup.cpp matching/shapeMatch.cpp
-        matching/nccMatch.cpp PROPERTIES COMPILE_OPTIONS "/openmp")
+        matching/nccMatch.cpp matching/planarDeformMatch.cpp
+        PROPERTIES COMPILE_OPTIONS "/openmp")
 else()
     if(${CMAKE_SYSTEM_PROCESSOR} MATCHES "arm")
         target_compile_options(shape_based_matching PRIVATE -mfpu=neon)
@@ -116,6 +119,14 @@ target_link_libraries(match_cli PRIVATE shape_based_matching)
 # HALCON 复现算法的自检 + 与 halcon_ref 的对照工具
 add_executable(matchTest matching/matchTest.cpp)
 target_link_libraries(matchTest PRIVATE shape_based_matching)
+
+# 平面透视可变形匹配（create/find_planar_*_deformable_model）的对照工具
+add_executable(planarDeformTest matching/planarDeformTest.cpp)
+target_link_libraries(planarDeformTest PRIVATE shape_based_matching)
+
+# region 形态学（erosion/dilation/opening/closing_{circle,rectangle1}）对照工具
+add_executable(morphTest matching/morphTest.cpp)
+target_link_libraries(morphTest PRIVATE shape_based_matching)
 
 
 # ------------------------------------------------------------------ 测试界面
