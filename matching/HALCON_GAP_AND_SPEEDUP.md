@@ -549,6 +549,56 @@ thr(k) = s·n − (n−k)·(2−g)
 > - **剩余阻塞**：`IPEstimateNoise`（MinContrast 自动值，
 >   `sub_1811102A0`，0x1740 SIMD）仍未复刻；本表注入 HALCON 的
 >   MinContrast。默认化仍被 19 个 pcb_focus/Dst4/Dst6 回归阻塞。
+>
+> 2026-11-07 第十三轮（HALCON auto Contrast 设为默认，用户确认）：
+> - 模式解析统一为 `autoContrastMode()`：未设置 `SBM_AUTO_CONTRAST`
+>   或 `=halcon` → HALCON 复刻（**默认**）；`=p90`/`legacy` → 旧的
+>   0.35×P90 近似；`=otsu` 保留实验分支。彩色→灰度也随之默认使用
+>   `Rgb1ToGray` 的精确整数公式（p90 模式仍 OpenCV BT.601）。
+> - **默认套件 221**（无环境变量）：
+>   recall **58.46% → 67.83%**（+9.38pp），matched 318→369，
+>   accurate 199→226，missing 226→175，mean pos 1.32→1.26px，
+>   **19 回归 / 27 改进 / 175 不变，0 error**。
+>   1105 bigModel2：matched +23、accurate +7；
+>   bigModel1：matched +5、accurate +10。
+> - **回退验证**：`SBM_AUTO_CONTRAST=p90` → regressed 0 / improved 0 /
+>   unchanged 221（recall 58.46%），与旧默认逐案完全一致。
+> - 已知代价：19 个回归（17 个 pcb_focus 亚像素 ok↔warn、Dst4/Dst6），
+>   用户已确认接受；后续继续对齐 pcb_focus 的评分/亚像素链。
+>
+> 2026-11-07 第十四轮（按 HALCON 语义清理所有行为开关，用户确认）：
+> - 删除全部运行时算法开关（共 40+ 个），保留的行为只有 HALCON 语义：
+>   · **梯度整数 >>2**（与 `IPB3I2SobelXYOffs(...,2,...)` 一致），
+>     Contrast/MinContrast 直接是 HALCON 灰度刻度，删除 4× 换算与
+>     `SBM_MINCONTRAST_LEGACY`；
+>   · **模型提取用原始图梯度**（删除预平滑与 `SBM_MODEL_RAW/SIGMA`；
+>     实测 HALCON 模型在 Contrast high=207 失效 = 原始 Sobel 最大值/4），
+>     顺序 = low 阈值 NMS → `IPThinning`(regionMorphology) → high→low 滞后
+>     （删除 `SBM_HALCON_THIN/HYST` 开关并设为唯一路径）；梯度亚像素
+>     使用原始 Sobel 法向（`SBM_MODEL_SUBPIX` 固定启用）；
+>     `Optimization='auto'` 面积规则改为默认（删除 `SBM_AUTO_OPT_AREA`）；
+>     删除弱纹理过滤（`SBM_NO_WEAK_FILTER`）与高层点数上限启发式；
+>     删除 `SBM_MODEL_INT/KEEP_BORDER/NO_DEDUP/ORIGIN_HALF`；
+>   · **搜索/位姿**：细层视图整数偏移 floor（删除 `SBM_VIEW_NO_BILINEAR`）；
+>     顶层逐行全扫（删除 `SBM_TOP_ROWSTEP`）；HALCON greedy 公式为唯一
+>     实现（删除 `SBM_GREEDY_LINEAR`）；2 元 LSQ 固定启用、步长 1
+>     （删除 `SBM_LSQ_2D/STEP`）；删除 `SBM_LSQ_FINAL`；**整段删除第二级
+>     图像 ICP**（HALCON 没有这一级，连同 `SBM_DISABLE_ICP/ICP_*`）；
+>     删除 `SBM_COARSE_LEGACY/COARSE_*_STRIDE/REFINE_FLOOR`，以及性能开关
+>     `SBM_NO_NT/NO_CACHE/TOPI16/DYNAMIC_OMP`（NCC 的 4 个开关下一轮清理）。
+>   · auto Contrast 的 P90/Otsu 分支删除，`sub_1823EDC80` 为唯一实现。
+> - **默认套件 221**：recall **58.46%→64.71%**（+6.25pp），matched
+>   318→352，accurate 199→206，mean pos 1.32→1.19px，
+>   **mean angle 2.20→0.80°**，0 error。recall 低于上一版 67.83%，
+>   因为上一版依赖的预平滑/弱纹理过滤/ICP/双线性视图都不是 HALCON 行为。
+> - **1105 强匹配（score>0.9）角度误差**：bigModel1 0.13°、
+>   bigModel2 0.22°、bigModel3 0.38°、bigModel4 0.80°（max 2.14°）；
+>   bigModel2 找到 48 个（HALCON 46）。
+> - 保留的只有开发探针：`SBM_DEBUG/SBM_DUMP*/SBM_LSQ_TRACE`、
+>   matchTest 的 `SBM_MODEL_POINTS_DIR`、NCC 的 4 个 `SBM_NCC_*`
+>   （另一套匹配器，下一轮清理）。
+> - 剩余阻塞：`IPEstimateNoise`（MinContrast 自动值）与搜索侧打分核
+>   （int32 梯度 / 1/|g| 表 / 点偏移）仍与 HALCON 有差异。
 
 ### 2.9 结果 NMS
 

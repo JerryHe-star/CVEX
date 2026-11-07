@@ -48,8 +48,7 @@ namespace {
 // 同一输入在不同系统负载下产生微小不同的 Hessian/位姿。固定线程数后
 // 结果可逐位复现（对照/回归测试需要）。
 const bool kOmpDynamicOff = []() {
-    if (std::getenv("SBM_DYNAMIC_OMP") == nullptr)
-        omp_set_dynamic(0);
+    omp_set_dynamic(0);
     return true;
 }();
 #endif
