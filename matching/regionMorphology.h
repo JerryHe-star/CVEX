@@ -98,6 +98,17 @@ std::vector<Run> RectangleStructuringElement(int width, int height);
 /// 圆结构元内部：k=floor(2R)。
 int CircleSEIndex(double radius);
 
+/// HALCON IPThinning（skeleton 算子内部的细化算法）的逐像素复现。
+///
+/// 反编译依据：rea/_work/halcon_decomp/final/source/hlib/region/CIPSkel.c
+///   sub_1827DE540 (0x27de540)。语义：
+///   · 网格值 0=背景、1=游程端点/上下边界、2=游程内部；
+///   · 候选像素按 0/1/2 邻域规则迭代删除，删除后把 4 邻域的 2 提升为 1；
+///   · 再做一次 2×2 角点预清理和两趟楼梯端点清理（带提升的迭代）。
+/// 已用 HALCON 20.11 公开算子 skeleton 做 oracle：116 组真实 NMS 输入
+/// （bigModel1 建模全部阈值扫描）逐像素完全一致。
+Region Thinning(const Region& in);
+
 } // namespace regionMorph
 } // namespace match
 

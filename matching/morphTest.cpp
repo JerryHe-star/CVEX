@@ -73,9 +73,15 @@ static Region makeShape(const std::string& spec)
         FILE* f = std::fopen(path.c_str(), "rb");
         if (!f)
             return r;
-        int a, b, c;
-        while (std::fscanf(f, "%d %d %d", &a, &b, &c) == 3)
-            r.runs.push_back(Run{a, b, c});
+        char line[256];
+        while (std::fgets(line, sizeof(line), f))
+        {
+            if (line[0] == '#' || line[0] == '\n')
+                continue;
+            int a, b, c;
+            if (std::sscanf(line, "%d %d %d", &a, &b, &c) == 3)
+                r.runs.push_back(Run{a, b, c});
+        }
         std::fclose(f);
         r.normalize();
         return r;
@@ -109,6 +115,8 @@ static Region applyOp(const std::string& op, const Region& in, double p1, double
         return OpeningRectangle1(in, (int)p1, (int)p2, opt);
     if (op == "closing_rectangle1")
         return ClosingRectangle1(in, (int)p1, (int)p2, opt);
+    if (op == "thinning")
+        return Thinning(in);
     std::fprintf(stderr, "unknown op %s\n", op.c_str());
     return Region();
 }

@@ -776,5 +776,367 @@ Region ClosingRectangle1(const Region& in, int width, int height, const Options&
     return clipRegion(erodeRows(erodeLine(d, cLo, cHi), rLo, rHi), opt);
 }
 
+// ------------------------------------------------------------- 细化
+
+// HALCON IPThinning（CIPSkel.c 反编译）的直译实现。
+// 网格在输入 region 的 bbox 外扩一圈 0；值 1/2 的语义见 HALCON 源码注释。
+namespace {
+
+struct ThinGrid
+{
+    std::vector<uint8_t> cell;
+    int width = 0;
+    uint8_t& at(int r, int c) { return cell[(size_t)r * width + c]; }
+    uint8_t at(int r, int c) const { return cell[(size_t)r * width + c]; }
+};
+
+struct ThinCell
+{
+    int r;
+    int c;
+};
+
+/// 主迭代的 0/1/2 邻域删除规则（CIPSkel.c LABEL_48 决策块直译）。
+bool thinDecide(const ThinGrid& g, int r, int c)
+{
+    const uint8_t v77 = g.at(r, c + 1), v78 = g.at(r, c - 1);
+    const uint8_t v79 = g.at(r - 1, c), v80 = g.at(r - 1, c + 1), v81 = g.at(r - 1, c - 1);
+    const uint8_t v82 = g.at(r + 1, c - 1), v83 = g.at(r + 1, c), v84 = g.at(r + 1, c + 1);
+
+    auto label55 = [&]() -> bool {
+        if (v81 != 2 || (v77 | v84 | v83))
+        {
+            if (v82 != 2 || (v79 | v80 | v77))
+                return v84 == 2 && !(v78 | v81 | v79);
+            return true;
+        }
+        return true;
+    };
+    auto label54 = [&]() -> bool {
+        if (v80 != 2 || (v83 | v82 | v78))
+            return label55();
+        return true;
+    };
+
+    if (v77 == 2)
+    {
+        if (!v78)
+        {
+            if ((v79 || !v81) && (v83 || !v82))
+                return true;
+            return label54();
+        }
+        if (v79 == 2 && !v83)
+            return true;
+        if (v78 == 2)
+        {
+            if (v83 == 2 && !v79)
+                return true;
+            return label54();
+        }
+    }
+    else
+    {
+        if (v79 == 2)
+        {
+            if (v83)
+            {
+                if (v78 == 2 && !v77)
+                    return true;
+            }
+            else if ((v78 || !v82) && (v77 || !v84))
+            {
+                return true;
+            }
+            return label54();
+        }
+        if (v78 == 2)
+        {
+            if (!v77)
+            {
+                if ((v83 || !v84) && (v79 || !v80))
+                    return true;
+                return label54();
+            }
+            if (v83 == 2 && !v79)
+                return true;
+            return label54();
+        }
+    }
+
+    if (v83 == 2 && !v79)
+    {
+        if (v77)
+        {
+            if (v78 || !v81)
+                return true;
+        }
+        else if (!v80)
+        {
+            if (!v78 && v81)
+                return label55();
+            return true;
+        }
+    }
+    return label54();
+}
+
+/// 端点清理的第二趟（LABEL_183）公共判定。
+bool thinLabel183(const ThinGrid& g, int r, int c, uint8_t up, uint8_t left,
+                  uint8_t right, uint8_t down, uint8_t dr, uint8_t dl)
+{
+    if (up)
+    {
+        if (left)
+            return (right || down || !dr) != 0;
+        return (right && (down || !dl)) != 0;
+    }
+    return false;
+}
+
+/// 一趟清理：两次扫描 + 存活/提升，返回是否有删除（CIPSkel.c 785-950 行）。
+bool thinCleanupPass(ThinGrid& g, std::vector<ThinCell>& cells)
+{
+    const int n = (int)cells.size();
+
+    // ---- 第一趟扫描
+    for (int i = 0; i < n;)
+    {
+        const int r = cells[i].r, c = cells[i].c;
+        const uint8_t down = g.at(r + 1, c), dl = g.at(r + 1, c - 1), dr = g.at(r + 1, c + 1);
+        const uint8_t right = g.at(r, c + 1), left = g.at(r, c - 1);
+        const uint8_t up = g.at(r - 1, c), ul = g.at(r - 1, c - 1), ur = g.at(r - 1, c + 1);
+        bool special = false, goto153 = false;
+        if (down && dl && dr)
+        {
+            if (!up)
+            {
+                if (right || !ur)
+                {
+                    if (!left && ul)
+                        special = true;
+                    else
+                    {
+                        g.at(r, c) = 0;
+                        ++i;
+                        continue;
+                    }
+                }
+                else
+                    goto153 = true;
+            }
+            else
+                special = true;
+        }
+        else
+            special = true;
+        if (special)
+        {
+            if (right && dr && ur && !left && (up || !ul) && (down || !dl))
+            {
+                g.at(r, c) = 0;
+                ++i;
+                continue;
+            }
+            goto153 = true;
+        }
+        if (goto153)
+        {
+            const bool cond1 =
+                up && ur && ul && !down && (left || !dl) && (right || !dr);
+            const bool cond2 =
+                left && ul && dl && !right && (down || !dr) && (up || !ur);
+            if (cond1 || cond2)
+                g.at(r, c) = 0;
+        }
+        ++i;
+    }
+
+    // ---- 第二趟扫描
+    for (int j = 0; j < n; ++j)
+    {
+        const int r = cells[j].r, c = cells[j].c;
+        const uint8_t right = g.at(r, c + 1), left = g.at(r, c - 1);
+        const uint8_t up = g.at(r - 1, c), down = g.at(r + 1, c);
+        const uint8_t ur = g.at(r - 1, c + 1), ul = g.at(r - 1, c - 1);
+        const uint8_t dr = g.at(r + 1, c + 1), dl = g.at(r + 1, c - 1);
+        bool removed;
+        if (right && down)
+        {
+            if (!up && !left && ul)
+                removed = thinLabel183(g, r, c, up, left, right, down, dr, dl);
+            else
+                removed = true;
+        }
+        else if (left && down && (up || right || !ur))
+            removed = true;
+        else
+            removed = thinLabel183(g, r, c, up, left, right, down, dr, dl);
+        if (removed)
+            g.at(r, c) = 0;
+    }
+
+    // ---- 保留存活像素，被删像素的 4 邻域 2→1 提升为下一轮候选
+    std::vector<ThinCell> next;
+    next.reserve(cells.size());
+    bool changed = false;
+    for (const ThinCell& p : cells)
+    {
+        if (g.at(p.r, p.c))
+            next.push_back(p);
+        else
+        {
+            changed = true;
+            const int nr[4] = {p.r, p.r - 1, p.r, p.r + 1};
+            const int nc[4] = {p.c + 1, p.c, p.c - 1, p.c};
+            for (int k = 0; k < 4; ++k)
+                if (g.at(nr[k], nc[k]) == 2)
+                {
+                    g.at(nr[k], nc[k]) = 1;
+                    next.push_back(ThinCell{nr[k], nc[k]});
+                }
+        }
+    }
+    cells.swap(next);
+    return changed;
+}
+
+} // namespace
+
+Region Thinning(const Region& in)
+{
+    Region out;
+    if (in.runs.empty())
+        return out;
+
+    int row0 = in.runs[0].x, row1 = row0;
+    int col0 = in.runs[0].y, col1 = in.runs[0].z;
+    for (const Run& r : in.runs)
+    {
+        row0 = std::min(row0, r.x);
+        row1 = std::max(row1, r.x);
+        col0 = std::min(col0, r.y);
+        col1 = std::max(col1, r.z);
+    }
+
+    ThinGrid g;
+    g.width = col1 - col0 + 3; // 左右各 1 像素背景
+    g.cell.assign((size_t)(row1 - row0 + 3) * g.width, 0);
+    auto grid = [&](int row, int col) -> uint8_t& {
+        return g.at(row - row0 + 1, col - col0 + 1);
+    };
+
+    // 网格初始化：每段首尾为 1，内部为 2。
+    for (const Run& run : in.runs)
+    {
+        if (run.z < run.y)
+            continue;
+        grid(run.x, run.y) = 1;
+        grid(run.x, run.z) = 1;
+        for (int c = run.y + 1; c < run.z; ++c)
+            grid(run.x, c) = 2;
+    }
+
+    // 候选：每段首尾，以及上下有空位的内部像素（标为 1）。
+    std::vector<ThinCell> cand;
+    cand.reserve((size_t)in.runs.size() * 2);
+    for (const Run& run : in.runs)
+    {
+        if (run.z < run.y)
+            continue;
+        cand.push_back(ThinCell{run.x - row0 + 1, run.y - col0 + 1});
+        if (run.z > run.y)
+        {
+            cand.push_back(ThinCell{run.x - row0 + 1, run.z - col0 + 1});
+            for (int c = run.y + 1; c < run.z; ++c)
+            {
+                const int gr = run.x - row0 + 1, gc = c - col0 + 1;
+                if (g.at(gr - 1, gc) == 0 || g.at(gr + 1, gc) == 0)
+                {
+                    cand.push_back(ThinCell{gr, gc});
+                    g.at(gr, gc) = 1;
+                }
+            }
+        }
+    }
+
+    // 主体迭代。
+    while (true)
+    {
+        std::vector<ThinCell> removed;
+        removed.reserve(cand.size());
+        for (const ThinCell& p : cand)
+            if (g.at(p.r, p.c) && thinDecide(g, p.r, p.c))
+                removed.push_back(p);
+        if (removed.empty())
+            break;
+        std::vector<ThinCell> promoted;
+        promoted.reserve(removed.size());
+        for (const ThinCell& p : removed)
+        {
+            g.at(p.r, p.c) = 0;
+            const int nr[4] = {p.r, p.r + 1, p.r, p.r - 1};
+            const int nc[4] = {p.c + 1, p.c, p.c - 1, p.c};
+            for (int k = 0; k < 4; ++k)
+                if (g.at(nr[k], nc[k]) == 2)
+                {
+                    g.at(nr[k], nc[k]) = 1;
+                    promoted.push_back(ThinCell{nr[k], nc[k]});
+                }
+        }
+        cand.swap(promoted);
+    }
+
+    // 一次性 2×2 角点预清理（CIPSkel.c 755-793 行）。
+    std::vector<ThinCell> cells;
+    cells.reserve(g.cell.size() / 4);
+    for (int r = 1; r < (int)g.cell.size() / g.width - 1; ++r)
+        for (int c = 1; c < g.width - 1; ++c)
+            if (g.at(r, c))
+                cells.push_back(ThinCell{r, c});
+    for (const ThinCell& p : cells)
+    {
+        const int r = p.r, c = p.c;
+        const uint8_t dn = g.at(r + 1, c), dr = g.at(r + 1, c + 1), dl = g.at(r + 1, c - 1);
+        const uint8_t up = g.at(r - 1, c), ur = g.at(r - 1, c + 1), ul = g.at(r - 1, c - 1);
+        const uint8_t lf = g.at(r, c - 1), rt = g.at(r, c + 1);
+        const bool cond = (dr && dn && rt && !up && !ul && !lf) ||
+                          (ur && rt && up && !lf && !dl && !dn) ||
+                          (ul && up && lf && !dn && !dr && !rt) ||
+                          (dl && lf && dn && !rt && !ur && !up);
+        if (cond)
+            g.at(r, c) = 0;
+    }
+    cells.erase(std::remove_if(cells.begin(), cells.end(),
+                              [&](const ThinCell& p) { return !g.at(p.r, p.c); }),
+                cells.end());
+
+    // 迭代清理直到稳定。
+    while (!cells.empty())
+    {
+        if (!thinCleanupPass(g, cells) || cells.empty())
+            break;
+    }
+
+    // 输出区域（恢复原始坐标）。
+    out.runs.reserve(cells.size());
+    for (int r = 1; r < (int)g.cell.size() / g.width - 1; ++r)
+    {
+        int c = 1;
+        while (c < g.width - 1)
+        {
+            while (c < g.width - 1 && !g.at(r, c))
+                ++c;
+            if (c >= g.width - 1)
+                break;
+            const int cb = c;
+            while (c < g.width - 1 && g.at(r, c))
+                ++c;
+            out.runs.push_back(Run{row0 + r - 1, col0 + cb - 1, col0 + c - 2});
+        }
+    }
+    return out;
+}
+
 } // namespace regionMorph
 } // namespace match

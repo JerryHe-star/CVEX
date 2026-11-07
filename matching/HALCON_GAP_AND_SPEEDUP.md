@@ -205,6 +205,351 @@ thr(k) = s·n − (n−k)·(2−g)
 5. 大模板默认仍跳过 ICP（`roiAreaIcp > 150000`）；取消门限会让 test_angle
    的 find 从 6ms 涨到 23–30ms。`SBM_ICP_BIG=1` 仅对需要的大模板开启。
 
+> **2026-11-06 实测（MatchTool 同参数）**：Dst10+Src10 的 find 约 40ms
+> （HALCON 44–46ms），但 `least_squares` 下 bigModel1 是 **59ms vs HALCON
+> 38–40ms**、wafer rotated self 是 **50ms vs HALCON 4.4ms**；差异几乎全在
+> 第二级 ICP（bigModel1 sub=22ms，wafer sub=42ms）。`SBM_DISABLE_ICP=1`
+> 后分别回到 37–42ms / 7.6–10.8ms，Dst10 约 42ms。
+> 全量 221 案例关 ICP：find 总耗时 2303→1985ms，recall 58.46%→57.90%
+> （−0.55pp，14 个边界案例退化、2 个改善），所以暂不设为默认。
+>
+> 为修这 14 个案例做的两项 A/B（均默认关闭）：
+> - `SBM_ORIGIN_HALF=1`：模型原点从 `(w-1)/2` 改为 `w/2`（模型点是
+>   像素索引+0.5）。关 ICP 时 recall 58.46%→59.38%（+0.92pp），
+>   wire/bigModel1 的系统性 −0.5px 误差明显改善；但 pcb_focus/Dst5
+>   旋转等 26 个案例变差，仍未零回归。
+> - `SBM_MODEL_INT=1`：模型点改用整数索引（HALCON 16B 整数偏移的语义）。
+>   合成 L 形模板上，整数点+半原点给出 score 0.995、angle 0、位置比
+>   HALCON 高 0.5px；当前 +0.5 点+旧原点则 angle −0.28°、位置低 0.18px。
+>   说明剩余偏差来自模型点/梯度面的采样约定，而不是 LSQ 公式本身。
+>
+> 2026-11-06 第二轮的进一步结论：
+> - 模型点沿梯度做 `IPGradientSubpixel` 亚像素细化后，与 HALCON
+>   `get_shape_model_contours` 的轮廓距离从 mean 0.75px 降到 **0.18px**
+>   （p50 0.08px）；合成 L 形模板的位姿/角度/分数已与 HALCON 对齐到
+>   ≤0.03px / 0.025° / 1e-5。`SBM_MODEL_SUBPIX=1` 启用。
+> - 修掉一个真 bug：亚像素点的去重键原来用 `floor(p.row/p.col)`，
+>   相邻轮廓点会落进同一格、按幅值二选一丢掉另一侧，导致模型质心偏移
+>   （pcb_focus 031 的 col 峰值偏 +2px）。改为按细化轮廓的原始像素去重后
+>   该偏移消失；默认（非亚像素）行为不变。
+> - 但 `SBM_MODEL_SUBPIX=1` + 关 ICP 的全量仍 **−1.47pp**（36 回归/37 改进）：
+>   根因是模型轮廓密度/选点不同。HALCON 对 pcb_focus 的 auto Contrast 是
+>   30/55、Optimization=high，`get_shape_model_contours` 有 **3345 点**；
+>   我们即使把 `SBM_AUTO_CONTRAST_P90` 降到 0.1（阈值 4.4/8.9）L0 仍是
+>   **783 点**。说明差距在 `IPFinishShapeModel` 的 NMS/滞后/IPThinning
+>   轮廓链，而不是阈值或 LSQ 公式。
+> - `SBM_LSQ_STEP=3` 能把 Dst5-135 的误差从 1.42px 降到 0.84px，但 wire
+>   仍退化（16 回归）；`SBM_ICP_TIGHT_ROI=1` 位姿与默认完全相同（221 全
+>   unchanged），bigModel1 sub 29.6→16.3ms、wafer 53.6→42.0ms，但整套
+>   总耗时受进程噪声影响、尚未设为默认。
+>
+> 下一步：按反编译复刻 HALCON 的模型侧 NMS/滞后/IPThinning/IPGradientSubpixel
+> 轮廓链（含 auto Contrast 的阈值选择），让模型点数/选点与 HALCON 一致；
+> 之后纯 LSQ 才能在不依赖 ICP 的情况下复现 HALCON 位姿，再把 ICP 默认关闭。
+>
+> 2026-11-06 第三轮（模型内存探针 + 打分核）：
+> - 新增探针 `_work/model_cmp/dump_model.cpp`：在 HALCON 进程内按
+>   `IPShapeModel` 200B 布局扫描模型头，直接读出真实匹配点。pcb_focus
+>   （Contrast 30/55、Optimization=high）各层点数为
+>   **974/506/249/116/37/21**，全分辨率轮廓 3764；我们默认是
+>   785/384/160/96/69/16（弱纹理过滤后）。
+> - 我们的梯度刻度与 HALCON 不同：HALCON 的 Sobel 是 1/4 归一化
+>   （≈灰度差）。把显式 Contrast 乘 4（120/220）后我们 L0=**930**，
+>   与 HALCON 974 接近、6 层结构一致；但 pcb_focus 031 的位姿仍是
+>   (238,376) vs HALCON (238.02,375.50)——残差不在点数/阈值，而在打分面。
+> - 用 HALCON 真实模型点替换我们的点（matchTest `SBM_MODEL_POINTS_DIR`）
+>   后，MinContrast≈5 时我们的整数分数峰与 HALCON 位姿只差 ~0.5px；
+>   默认 MinContrast=4/阈值 20 会偏到 2px。剩余差异锁定在搜索侧
+>   梯度/打分核（int32 梯度、contrast 表、点偏移语义）。
+> - HALCON 的 LSQ 支持 2 元（仅 row/col）；我们原来在角度范围 0 且无
+>   尺度搜索时完全跳过亚像素。`SBM_LSQ_2D=1` 启用后 pcb_focus 031
+>   误差 0.502→0.298px，但全量相对旧基线 −0.37pp/7 个边界退化，
+>   暂默认关闭。
+> - **细层视图的点偏移语义**：HALCON 的 16B 视图点是“整数偏移 + 方向”，
+>   没有双线性权重；我们的 `makeView` 是 floor + 双线性。离线用 HALCON
+>   的 974 点验证：`floor` 整数偏移时分数峰在 (238,375)、score 0.7329，
+>   与 HALCON (238.02,375.50, 0.7342) 只差 0.5px；再用 2D LSQ 后我们
+>   得到 (237.95,375.29, 0.7267)，误差 **0.22px**，分数面基本对齐。
+>   `SBM_VIEW_NO_BILINEAR=floor|round` 启用该语义。
+> - 但把这套语义用在**我们自己的模型点**上，全量仍是 −0.74pp/30 回归：
+>   因为我们的 785 点与 HALCON 974 点的覆盖/方向不同，分数面只对齐了
+>   “一半”。必须先把运行时的模型点提取复刻到 HALCON 的 974 点，整数
+>   偏移 + 2D LSQ 的收益才能在全量上体现。
+>
+> 下一步：复刻 `IPShapeModelExtractLevelPoints` 的运行时点集（NMS/滞后/
+> IPThinning/优化抽样），让各层点数与内存探针的 974/506/249/116/37/21
+> 一致；随后用 `SBM_VIEW_NO_BILINEAR=floor` + `SBM_LSQ_2D=1` +
+> `SBM_DISABLE_ICP=1` 跑全量，目标零回归后再改默认。
+>
+> 2026-11-06 第四轮（HALCON auto 参数注入全量）：
+> - 用 `determine_shape_model_params` 给 25 个模板生成 auto 参数表
+>   （`_work/model_cmp/halcon_auto_params.json`），按 **4× 梯度刻度**
+>   注入 `--contrast`、`--optimization`、`--num-levels`，并打开
+>   `SBM_VIEW_NO_BILINEAR=floor` + `SBM_LSQ_2D=1` +
+>   `SBM_DISABLE_ICP=1` + `SBM_NO_WEAK_FILTER=1`：
+>   - scale=4（文档的 1/4 Sobel 归一化）：recall 58.46%→**67.83%**，
+>     accurate 199→**242**，mean pos 1.32→**0.99px**，find 2303→2098ms；
+>     11 个回归（**全部是 pcb_focus**，acc−1 / pos +0.3–2.1px）。
+>   - sigma=0.5：recall **68.20%**，accurate 262，mean pos 0.86px，16 回归。
+>   - scale=3/5、bilinear 视图、关 2D LSQ 都更差（66.4–67.5%，14–26 回归）。
+> - pcb_focus 仍是唯一回归簇；用 HALCON 真实模型点在同一管线下 pcb 031
+>   误差 **0.22px**，用我们自己的点 0.41–0.48px——差距就是模型点提取。
+> - auto Contrast 不能用分位数近似：25 个模板上 HALCON high×4 与我们
+>   梯度 p90 的比值从 **0.11 到 2.95**（p99 也从 0.09 到 0.85），没有统一的
+>   百分位；必须按反编译的稳定性扫描 + F 实现。
+>
+> 下一步：实现 `sub_1823EDC80` 的阈值稳定性低扫描 + 高扫描 F=1/L
+> （IPRLErosion/HRLSeg），用 `halcon_auto_params.json` 的 25 模板验收；
+> 目标是不依赖 `determine_shape_model_params` 也能复现 67.8% 的配置，
+> 再消掉 pcb_focus 的 11 个回归。
+>
+> 2026-11-06 第五轮（IPThinning 逐像素复刻 + F 公式闭环）：
+> - 按 `CIPSkel.c` 反编译完整还原了 HALCON `IPThinning`
+>   （`sub_1827DE540`）：0/1/2 网格（游程端点/上下边界/内部）、
+>   8 邻域 0/1/2 迭代删除、删除后 4 邻域 2→1 提升、一次性 2×2 角点
+>   预清理、两趟楼梯端点清理（含再次提升的迭代）。用 HALCON 公开算子
+>   `skeleton` 做 oracle（已实测确认 `skeleton` 内部就是 `IPThinning`），
+>   在 bigModel1 建模过程钩出的 **117 组真实 NMS 输入**上逐像素完全
+>   一致（0 差异，输入规模 8–5500 像素）。实现见
+>   `regionMorphology.cpp: Thinning()`；`SBM_HALCON_THIN=1` 启用，
+>   默认仍走 Zhang-Suen。
+> - `sub_1823F0F60` 的碎片度公式已闭环并在 HALCON 真实区域上逐样本
+>   验证：`F = 连通分量数 / Σ round(area_i^1.25)`，
+>   `D = R \ ∪(4 个 3 像素结构元腐蚀)`（结构元与参考点由
+>   `sub_1823F1AE0` 的初始化直接读出）。bm1 的 24 个 F 采样值全部精确
+>   复现：0.007328 = 13/1774、0.004522 = 8/1769、0.003425 = 6/1752。
+> - F 公式对这个区域的拓扑极其敏感：我们的 NMS 与 HALCON 只差
+>   3–5 像素（573/576 重合）时，F 仍会差 1.5–2 倍；把细化换成逐像素
+>   复刻后，F 曲线（随 high 的平台/下降结构）与 HALCON 对齐：
+>   bm1 在 low=128 时 high=256 处 F 从 0.00392 降到 0.00283，对应
+>   HALCON 在 63（×4=252）的 0.00342→0.0025 级下降。
+> - 低阈值稳定性扫描按反编译实现（3×3 矩形膨胀后的对称差、
+>   score=2−symdiff/max(area)、0.9 平台、0.99 回溯）；原型在 bm1 上
+>   low=128（HALCON 32×4）能正确回溯。但 **candidate 生成
+>   `sub_1823F2140` 与不稳定模板的下扫分支尚未移植**：bm2 的 low
+>   偏到 38（HALCON 52），因此高阈值范围 [low,2·low] 不够，
+>   必须先补全候选/下扫逻辑。
+> - 全量 A/B（默认配置 + `SBM_HALCON_THIN=1`）：recall
+>   58.46%→**60.29%**，accurate 199→210，find 2303→**2131ms**，
+>   但 24 回归/29 改进，暂不设为默认。
+> - HALCON 参数配置 + `SBM_HALCON_THIN=1`：recall **66.36%**
+>   （不启用时 67.83%，−1.47pp），17 回归——说明在 HALCON 对比度下
+>   NMS 的 3–5 像素差会放大到 pcb 的亚像素，下一步应先把
+>   `IPU2SobelXYNMS` 的梯度/幅值/方向规则逐项复刻到位。
+>
+> 2026-11-06 第六轮（梯度算子与 auto 扫描规则反编译闭环）：
+> - `IPU2I4SobelXYOffs`（0x18f6680，本机走 `sub_18190C400`）已读通：
+>   · 梯度是 **3×3 Sobel 作用在平滑后的 U2 图像**上，再算术右移 2：
+>     `gx = (row+1 的 [1,2,1] - row-1 的 [1,2,1]) >> 2`，
+>     `gy = (col+1 的 [1,2,1] - col-1 的 [1,2,1]) >> 2`；
+>   · 幅值 `a4 = floor(sqrt(gx²+gy²))` 在 HALCON 自己的 a2/a3/a4 上
+>     **100% 精确复现**；
+>   · 用 `skeleton/norm` 同法验证：平滑核是 3×3 二项式 [1,2,1]/4
+>     （或 σ≈0.74 高斯），组合出的等效 5×5 核 =
+>     `[1,4,6,4,1] ⊗ [1,2,0,-2,-1]` 级形状。
+> - 但**逐像素仍有 ±1–3 的差**（内部像素 gx≈87%、gy≈84% 完全一致，
+>   边界更差）：原因在 `IPGauss` 的整数舍入顺序尚未逐行复刻。
+>   F 对区域拓扑极敏感，这一层不解决就无法用我们的区域跑 auto 扫描。
+> - 高阈值扫描规则已用 HALCON 自己的 F/面积序列在 bm1/bm2/瓶盖三例上
+>   **完整复现**：前向从 low 扫到 2·low（步长 4），遇到
+>   `F > 1.08·Fmin` 或 `area < 0.95·area0` 停止；再从停止前一点向后
+>   回退，取满足 `area ≤ 1.02·area_start` 且 `F ≤ 1.1·F_start` 的
+>   最低位。bm1→63、bm2→102、瓶盖→46，均与 determine 的 auto 值一致。
+> - 低阈值扫描（3×3 膨胀后对称差、score=2−symdiff/max、0.9/0.99）
+>   已在 bm1 上复现 candidate=32 → low=35 的走向，但仍依赖
+>   `sub_1823F2140` 的候选；该函数与下扫分支尚未移植。
+> - 结论：auto Contrast 的公式层已闭环，**剩余阻塞是 IPGauss 的整数
+>   算术**；下一步按 `sub_180FB5AA0` 逐行还原（或从公开 `gauss_filter`
+>   的整数实现反推），之后再移植 candidate 生成。
+>
+> 2026-11-06 第七轮（auto Contrast 全链路复刻落地，env 门控）：
+> - **两套梯度已完全解密**：
+>   · 候选生成：IPGauss 的 Q16 平滑核 `[15808,33920,15808]/2^16`，
+>     二维一次舍入 `(Σ K·I + 2^31) >> 32`，再 `3×3 Sobel >>2`；
+>   · 阈值扫描：原始图像直接 `3×3 Sobel >>2`；
+>   · 两者在 bm1/bm2 上与 HALCON 内存 dump 的 a2/a3 **内部区域逐像素
+>     0 差异**（扫描梯度的幅值 `floor(sqrt(gx²+gy²))` 也 0 差异）。
+> - **NMS 规则已验证**：用 HALCON 自己的 NMS 输出（thinning 输入 dump）
+>   按阈值重建，多档阈值（10–40）**集合完全相等**。
+> - **高阈值 F 全链路复现**：NMS→IPThinning→组件级滞后→F 在 bm1 上得到
+>   F(35)=0.00733、F(39..59)=0.00452、F(63..70)=0.00342，与 HALCON 内部
+>   轨迹逐值一致；组件级滞后（保留含 ≥high 像素的整个 8 连通组件）与
+>   `sub_1823F0C80` 反编译一致；F 公式 `分量数/Σround(area^1.25)` 不变。
+> - **候选生成规则实测**：对 F(t)（步长 2）做高斯平滑（σ =
+>   max(min((n−1)/7.7979, max(n/75,1)·5), 0.3)），取平滑曲线最小值后
+>   **向左回退到最后一个“相对当前最小值涨幅 ≤5%”的位置**（阈值 1.05）。
+>   用 HALCON 内部 F(t) 轨迹标定：bm1=32、bm2=56、瓶盖=36、case2=32、
+>   Dst10=12、case0/1=92，**六个模板全部一致**。C++ 实现后 bm1/bm2/
+>   case2/Dst10 的 candidate 也全部命中（瓶盖 38 vs 36，彩色转灰 ±1）。
+> - 高阈值在本轮修正后：bm1=63、bm2=**102**、Dst10=**14** 与 HALCON 的
+>   determine 值完全一致；瓶盖 45 vs 46（低阈值差 1 步导致）。
+> - **低阈值下扫分支已补上**：0.99 回溯触底后，从候选下方 3 开始继续
+>   以步长 3 向下扩展（score > 0.99·best 才继续），再在上沿 +1/+2 精化。
+>   case2 从 32 降到 13、Dst10 从 12 降到 11，两者高阈值随之变成
+>   **13 / 14**，与 HALCON 完全一致；bm2 因我们的稳定性分数与 HALCON
+>   差 ~0.2% 而下扫过头（40 vs 52）。
+> - **C++ 落地**（`SBM_AUTO_CONTRAST=halcon`，默认关闭）：
+>   `acGaussSmooth/acGradients/acNms/acThinMask/acFragmentation/acHysteresis/
+>   acDilate3/acEstimate`。bm1 自动得到 candidate=32 / low=32 / high=63
+>   （HALCON 35/63），learn 49ms。
+> - 全量 A/B（`SBM_AUTO_CONTRAST=halcon` + 下扫）：recall
+>   **62.68%**（基线 58.46%，未下扫版 56.99%），accurate 203，
+>   mean pos 1.26px，find 2366ms；29 回归/31 改进。默认行为已验证
+>   221 unchanged。
+> - 仍然存在的结构性差异：JPEG 模板的 HALCON/OpenCV 解码像素不同，
+>   auto Contrast 无法逐值对齐（case0/1.jpg 的 F 曲线形状都不同）；
+>   稳定性分数与 HALCON 差 ~0.2%，导致 bm2/瓶盖低阈值差 2–12。
+> - 下一步：用无损（PNG/BMP）模板完成 25 模板表验收；JPEG 模板接受
+>   解码差异，或改用与 HALCON 一致的 JPEG 解码路径。
+> - 下一步：把候选的 σ 序列/回退容差和低阈值 0.9/0.99 扫描逐行对齐，
+>   用 25 模板表验收，再评估 `SBM_AUTO_CONTRAST=halcon` 的全量收益。
+>
+> 2026-11-06 第八轮（auto Contrast 全链路逐行移植 + 25 模板验收）：
+> - **关键结构修正：候选区域用平滑梯度，扫描区域用原始梯度**。
+>   `sub_1823EDC80` 里候选区域 `v253` 由
+>   `sub_1823F1660(&v264,&v261,&v258)`（IPGauss 平滑梯度）生成，
+>   其后的稳定性/滞后调用全部用 `v274/v273/&v267`（原始图 Sobel）。
+>   之前两处都用原始梯度，score 曲线因此完全不对。
+> - **候选生成按 `sub_1823F2140` 逐行实现**（`acBuildCandidates`）：
+>   F 数组按 gray 阈值 0..maxT 建立（当前偶数采样、奇数线性插值）；
+>   σ = max(min((n−1)/7.7979, max(n/75,1)·5), 0.3)，每轮 ×0.9，
+>   首个有候选的 σ 再缩 0.9 复算一次；内部局部极小（平台取中点）经
+>   `t ≥ MinContrast` 与面积 ∈ [√maskArea, 0.3·maskArea] 过滤；
+>   突显度 `1 − F(min)/min(F(左峰),F(右峰))`、同盆地合并、≥0.5% max；
+>   最后在原始 F 上向右到谷底、向左到 1% 平台左沿，≤2 或 <MinContrast
+>   时回退谷底。
+> - **低阈值稳定性扫描按 `sub_1823EDC80` 移植**：score 是
+>   `2 − |dilate(候选区域) Δ region(t)| / max(area)`（不是相邻阈值），
+>   第 1 趟 candidate..candidate+60 步长 3、低于当前最优 0.9 立即结束；
+>   第 2 趟 best±2 步长 1（跳过 best）；0.99 回溯跳过未存分数；
+>   触底后下扫：candidate−3 向下步长 3 到 MinContrast，再在最后一格
+>   步长 1 精化。
+> - **补上缺失的第三阶段：低阈值 F 细化**。高阈值固定后，低阈值从
+>   stability low 向下步长 4 到 MinContrast、再步长 1 精化；
+>   用 fresh `region(low=t)+滞后(high)` 的 F，F 更小就更新低阈值，
+>   当前 F ≥ 1.1×运行最小值时停止。
+> - **高阈值扫描也改为逐行移植**：第 1 趟 low..min(2·low,255) 步长 4
+>   （失败点 v140、正常结束越过末点）；第 2 趟
+>   max(low,v140−3)..min(end,v140−1) 步长 1，运行最小值延续；
+>   回退在已测阈值中跳过未测项（area<1.02·areaRef、F<1.1·Fref）；
+>   最后用 fresh 滞后调用从回退结果−1 起逐档复验，首个不满足即停。
+> - **证据**：bm1 的稳定性 score 序列与 HALCON 内部逐值一致
+>   （1.28790 / 1.29318 / 1.29612 / … / 1.30259），第 2 趟
+>   63,64,66,67，回溯 low=35，高阈值 63——candidate/low/high 三项
+>   全部等于 determine。bm2=56/52/102、Dst2=24/22/26、Dst9=72/13/14、
+>   asym=73/3/4、case2=32/10/13、Dst10(JPEG)=12/8/14、
+>   test_scaled model1=24/33/51、model2=10/9/16 也全部精确命中。
+>   其中 Dst9/asym/bm1/bm2 的高阈值是本轮高扫移植后才对上的。
+> - **25 模板验收**（`_work/model_cmp/check_auto_25.py`，注入 HALCON 的
+>   MinContrast 以隔离噪声估计）：**23/25 完全一致**（无损 21/23 +
+>   JPEG 2/2）。仅剩 Dst11（RGB，`Rgb1ToGray` 与 `BGR2GRAY` 有 ±1，
+>   整体差 1）和 wafer_mirror（low 32 vs 34）两处。
+> - **PNG alpha = HALCON image domain（第九轮的关键修正）**：
+>   公开探针确认 `read_image` 对带 alpha 的 PNG 返回的是
+>   **1 通道图 + alpha>0 的域**（瓶盖 raw channels=1、
+>   domain_area=237608=alpha>0 像素数；RGBA 的 case1 同样
+>   domain=283800）。HALCON 的阈值/NMS/IPThinning/面积过滤全部
+>   裁剪到域内。我们在 matchTest 里自动从 alpha 生成 mask，
+>   并让 `acEstimate` 对每张 NMS 掩膜做 domain 求交、候选面积用
+>   domain 面积；模型提取也在细化前裁剪到域。
+>   效果（瓶盖）：candidate 38→**36**（HALCON 36）、
+>   high 58→**46/47**（HALCON 46）、low 38 vs 39；用 Python 复算
+>   t=36 的 F=0.01500（HALCON 0.0151482）、分量数 412 vs 413
+>   —— domain 求交把背景渗色排除后 F 曲线整体对齐。
+>   默认套件 221 unchanged（alpha 域单独 +0.18pp）。
+> - **梯度最外圈置零（同轮修正）**：内存 dump 确认
+>   `IPU2I4SobelXYOffs` 的 a2/a3/a4 四边整圈为 0（平滑梯度与原始
+>   梯度都一样）。我们的 acGradients 原来用边界复制，导致 NMS 在
+>   第 1/倒数第 2 行的比较不同。
+> - **IPGauss 边界 = 镜像反射（第十轮的关键修正）**：
+>   `IPGaussB/U2` 的边界不是边缘复制，而是 **reflect（不重复边缘：
+>   s(-1)=s(1)、s(n)=s(n-2)）**。用 brake 的 HALCON 内存 dump 验证：
+>   镜像后 a2/a3/a4 **全图 450×450 逐像素 100.000% 一致**（边缘复制
+>   时第 1 行只有 53%）。
+> - **F 的 4 个结构元修正（第十一轮，最关键）**：`sub_1823F0F60` 的
+>   4 个 3 像素结构元是
+>   M1{(0,0),(1,-1),(1,1)}、M2{(-1,-1),(0,0),(1,-1)}、
+>   M3{(-1,-1),(-1,1),(0,0)}、M4{(-1,1),(0,0),(1,1)}；
+>   C++ 里 M2/M3 此前被抄成了旋转 90° 的形状，导致 F 系统性偏低
+>   （wafer_rot t=0: 0.0730 vs 正确的 0.0925/HALCON 0.0930）。
+>   修正后 25 表从 11/23 精确跃升到 **21/23**，pcb_focus、wafer_dies、
+>   wafer_rot、Dst5、pcb_rotation、case1 等全部与 determine 精确一致。
+> - **NMS 阈值语义（同轮，已启用）**：`IPB3SobelXYNMS` 的阈值只是
+>   掩膜——候选像素是 mag ≥ low，邻居用阈值化后的幅值比较；
+>   **low=0 时零幅值像素也是候选**（平坦区整片进入细化，wire_single
+>   t=0 的 HALCON 细化输入面积 16296）。方向判据用合成垂直/水平
+>   边缘 dump 确认：a3=列梯度、a4=行梯度，dir2 当 |行|>|列|。
+> - **直方图回退分支（第十一轮）**：F 曲线没有内部极小（wire/Dst11）
+>   时，`sub_1823EDC80` 用**原始梯度幅值**的 256 bin 直方图
+>   （区域内、`hist[0]=hist[1]`、σmax=5.0）再次调用候选生成器；
+>   仍失败才用 `1.6×mean` 兜底。回退候选**不跑稳定性扫描**
+>   （HALCON 实测 wire/Dst11 的 [r] 只出现在高扫/细化段，low 直接取
+>   候选）。实现后 wire_single = 17/18 **完全一致**，Dst11 只差 1
+>   （彩色灰度转换）。
+> - **全量 221 案例**（`SBM_AUTO_CONTRAST=halcon`）：
+>   recall **67.83%**（基线 58.46%，与注入 determine 参数表的配置
+>   持平），accurate 226，mean pos 1.26px，find 2237ms，
+>   19 回归/27 改进，**0 error**；
+>   叠加 `SBM_VIEW_NO_BILINEAR=floor + SBM_LSQ_2D=1 +
+>   SBM_DISABLE_ICP=1 + SBM_NO_WEAK_FILTER=1` → recall 67.28%，
+>   accurate 232，mean pos 1.05px，19 回归/57 改进，0 error
+>   （这些开关是为旧参数表调的）。19 个回归里 17 个是 pcb_focus 的
+>   亚像素 ok↔warn 翻转（其模板的 auto Contrast 已与 HALCON 精确
+>   一致，差异在模型点/亚像素链），另 2 个是 Dst4/Dst6。
+>   默认行为 221 unchanged。
+> - **新探针 `dump_gauss_in`（noise_probe）的关键发现**：
+>   `sub_1823F2140` 传给 `HGaussReals` 的数组长度 = maxT+1，
+>   且**每个 gray 阈值都有 F 值**（奇数项是相邻偶数项的线性插值，
+>   已逐值核对）；bm1 的数组在 t≥18 与我们的 acF 逐值相同。
+> - **剩余阻塞（下一轮）**：
+>   1. **彩色灰度转换**：`Rgb1ToGray` 与 OpenCV `BGR2GRAY` 在约
+>      0.3% 的彩色像素上差 1，Dst11 因此 candidate/low/high 整体差 1；
+>      HALCON 的精确舍入公式未定位。
+>   2. wafer_mirror low 32 vs 34（候选/平滑平台的小差异）。
+>   3. `IPEstimateNoise`（MinContrast 自动值）尚未复刻。公开
+>      `estimate_noise('immerkaer',20)` 只在均匀噪声图上等于经典
+>      Immerkær；Dst9 等真实图给出 5.01 而经典公式只有 0.84
+>      （对应 HALCON MinContrast 13 vs 我们 3），需移植
+>      `sub_1811102A0`（0x1740 SIMD）。
+>   4. 默认化评估：auto Contrast 已 67.83% vs 基线 58.46%，但仍有
+>      19 个 pcb_focus/Dst4/Dst6 回归，按“默认改动零回归”的规则
+>      暂不设为默认。
+>
+> 2026-11-07 第十二轮（收尾：25/25 模板精确一致）：
+> - **`rgb1_to_gray` 精确公式已从反编译定位**（`IPBGreyFromRGB`，
+>   `sub_18199B21E` 标量 + AVX 路径）：
+>   `gray = (9797*R + 19234*G + 3735*B + 0x4000) >> 15`，`>=255` 截断；
+>   系数和 32766（不是 32768），故与 OpenCV BT.601 有 ±1 差异。
+>   探针 `noise_probe/dump_gray.cpp` + `check_gray_batch.py` 在
+>   **44 张彩图 / 23,582,456 像素上 0 差异**（R=OpenCV 的 ch2）。
+>   `SBM_AUTO_CONTRAST=halcon` 时启用此公式，默认仍 OpenCV。
+> - **Dst11 的旧 −1 不是灰度转换**（Dst11 是 r=g=b 的 14×14 图）。
+>   真正原因有二：① `sub_1823F2140` 的平台回溯有
+>   `if (1.01*F[n] > F[n])` 守卫，**F[n]==0（直方图空 bin）时跳过
+>   向左回溯**，`v143 = n+1`；我们之前无条件回溯，正好少 1。
+>   ② `HRLHistoAbs(…, (float)v35, 256, …)` 的 bin j 覆盖原始梯度幅值
+>   `[j*scale,(j+1)*scale)`，不是把 ≥256 夹到 255。修正后 Dst11
+>   candidate/low/high = **71/67/72**，与 determine 完全一致。
+> - **阈值刻度 v35 的正确用法（wafer_mirror 的关键）**：
+>   `v35 = 1 << (bitlen(max 原始梯度幅值) + 24)`，x64 的 32 位移位
+>   回绕后等于 `2^(bitlen−8)`（bitlen≤8 时为 1）。据此：
+>   1. F 曲线在**灰度阈值下标空间**采样：第 i 个样本的真实梯度阈值
+>      = i*scale（`sub_1823F1AE0` 的 `v26 += 2*a6`），数组长度 =
+>      最后一个非空偶数下标 + 1（首个空区域处 `break`）；
+>   2. 候选生成器输出 `x` 后 `round(x*scale)` 还原为梯度阈值；
+>   3. 低阈值 F 细化的三段：粗扫灰度步长 4、中扫灰度步长 1、
+>      细扫真实阈值步长 1（仅 scale>1）。
+>   wafer_mirror（scale=2）因此：候选 50→**52**、低阈值 32→**34**，
+>   内部调用序列 28/20/12 → 34/32/30 → 33/32/31 与 HALCON hook
+>   （`hook_candidates` 的 `[r] site=23f0484`）逐值一致。
+> - **25 模板验收：25/25 完全一致**（无损 23/23 + JPEG 2/2）。
+> - **全量 221（`SBM_AUTO_CONTRAST=halcon`）不变**：
+>   recall **67.83%**、accurate 226、mean pos 1.26px、
+>   19 回归/27 改进、**0 error**；默认套件 221 unchanged。
+> - **剩余阻塞**：`IPEstimateNoise`（MinContrast 自动值，
+>   `sub_1811102A0`，0x1740 SIMD）仍未复刻；本表注入 HALCON 的
+>   MinContrast。默认化仍被 19 个 pcb_focus/Dst4/Dst6 回归阻塞。
+
 ### 2.9 结果 NMS
 
 | 项 | HALCON | 我们 |

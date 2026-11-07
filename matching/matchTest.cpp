@@ -738,6 +738,28 @@ int main(int argc, char** argv)
             return 2;
         }
     }
+    else
+    {
+        // HALCON 的 read_image 把 PNG alpha 通道当作 image domain：
+        // alpha>0 才是模板区域（其余像素不参与梯度/细化/噪声估计）。
+        // OpenCV 的 IMREAD_COLOR 会丢掉 alpha，这里补一个 alpha mask。
+        cv::Mat raw = cv::imread(argv[1], cv::IMREAD_UNCHANGED);
+        if (!raw.empty() && raw.channels() == 4)
+        {
+            cv::Mat alpha;
+            cv::extractChannel(raw, alpha, 3);
+            double amin = 0, amax = 0;
+            cv::minMaxLoc(alpha, &amin, &amax);
+            if (amax > 0 && amin == 0)
+            {
+                cv::Mat m = alpha > 0;
+                maskImg = cv::Mat::zeros(raw.size(), CV_8U);
+                m.copyTo(maskImg);  // 0/1 -> 0/255? compare 返回 0/255
+                std::printf("MASK alpha-domain area=%d/%d\n",
+                            cv::countNonZero(maskImg), raw.rows * raw.cols);
+            }
+        }
+    }
 
     try
     {
@@ -838,6 +860,36 @@ int main(int argc, char** argv)
                       : (scaledMode ? match::shapeMatch::CreateScaledShapeModel(templ, cp)
                                     : match::shapeMatch::CreateShapeModel(templ, cp));
         double tLearn = nowMs() - t0;
+
+        // 调试：用 HALCON 内存 dump 的真实匹配点集替换模型点（逐层
+        // halcon_data_lN.txt：col,row,dCol,dRow；坐标已相对参考点）。
+        if (const char* dir = std::getenv("SBM_MODEL_POINTS_DIR"))
+        {
+            for (size_t l = 0; l < model.levels.size(); ++l)
+            {
+                char path[1024];
+                std::snprintf(path, sizeof(path), "%s/halcon_data_l%zu.txt", dir, l);
+                FILE* f = std::fopen(path, "rb");
+                if (!f)
+                    continue;
+                std::vector<match::shapeMatch::ModelPoint> pts;
+                double a, b, c, d;
+                while (std::fscanf(f, "%lf %lf %lf %lf", &a, &b, &c, &d) == 4)
+                {
+                    match::shapeMatch::ModelPoint p;
+                    p.col = (float)a;
+                    p.row = (float)b;
+                    p.dCol = (float)c;
+                    p.dRow = (float)d;
+                    p.mag = 1.f;
+                    pts.push_back(p);
+                }
+                std::fclose(f);
+                if (!pts.empty())
+                    model.levels[l].points.swap(pts);
+            }
+            std::printf("MODEL points overridden from %s\n", dir);
+        }
 
         std::printf("MODEL levels=%d angle_start=%.9f angle_extent=%.9f angle_step=%.9f\n",
                     (int)model.levels.size(), model.angleStart, model.angleExtent,
