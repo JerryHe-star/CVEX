@@ -145,7 +145,7 @@ public:
 	int m_iShapeLevels;          // 金字塔层数，0 = 自动
 	double m_dShapeStepDeg;      // 角度步长（度），0 = 自动
 	double m_dShapeContrast;     // Contrast，0 = 自动
-	double m_dShapeMinContrast;  // MinContrast，0 = 自动（HALCON: 2.5×噪声）
+	double m_dShapeMinContrast;  // MinContrast，<0 = 自动（HALCON: 2.5×噪声），>=0 字面值
 	int m_iShapeReduction;       // 抽稀档位：0=auto 1=none 2=low 3=medium 4=high
 	int m_iShapeSearchLevels;    // 查找时用的金字塔层数，0 = 全部
 	CButton m_grpShape;              // "Shape Model" 分组框

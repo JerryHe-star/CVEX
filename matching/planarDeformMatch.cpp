@@ -544,7 +544,9 @@ Model buildModel(const cv::Mat& templ, const CreateParams& params, bool calibrat
     cp.metric = params.metric;
     cp.contrastLow = params.contrastLow;
     cp.contrastHigh = params.contrastHigh;
-    cp.minContrast = params.minContrast;
+    // planarDeform 的历史约定是 0 = auto；shapeMatch 现在用 <0 = auto，
+    // 这里保持前者的外部行为不变。
+    cp.minContrast = (params.minContrast <= 0) ? -1.0 : params.minContrast;
     cp.mask = prep.mask;
     model.shape = shapeMatch::CreateAnisoShapeModel(prep.img, cp);
 

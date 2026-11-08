@@ -6,7 +6,7 @@
 // 选项与 halcon_ref 一致，方便两边逐项对照：
 //   --angle-start <deg>  --angle-extent <deg>  --min-score <f>  --num-matches <n>
 //   --num-levels <n|auto>  --subpixel <none|least_squares>  --optimization <mode>
-//   --contrast <auto|low,high>  --min-contrast <n>  --metric <mode>
+//   --contrast <auto|low,high>  --min-contrast <n|auto>  --metric <mode>
 //   --scale-min/max/step <f|auto>                    （各向同性缩放）
 //   --aniso-row-min/max/step、--aniso-col-min/max/step （各向异性缩放）
 
@@ -599,7 +599,8 @@ void usage()
         "matchTest <template> <search> [options]\n"
         "  --angle-start <deg>   --angle-extent <deg>   --min-score <f>\n"
         "  --num-matches <n>     --num-levels <n|auto>  --subpixel <mode>\n"
-        "  --optimization <mode> --contrast <auto|l,h>  --min-contrast <n>\n"
+        "  --optimization <mode> --contrast <auto|l,h[,min_size]>  --min-contrast <n|auto>\n"
+        "  --min-size <n|auto>   min_size（Contrast 第三项；auto=3% 面积分位）\n"
         "  --metric <mode>       --dump-level0 <file>   --repeat <n>\n"
         "  --mask <file>         二值模板 mask（0=排除，非0=参与）\n"
         "  --angle-step <deg|auto>  --max-overlap <f>\n"
@@ -634,6 +635,7 @@ int main(int argc, char** argv)
     std::string optimization = "auto";
     std::string metric = "use_polarity";
     double cLow = 0, cHigh = 0, minContrast = 0;
+    int minSize = -1;   // <0 = auto（Contrast 为 auto 时按 HALCON 3% 规则）
     std::string dumpLevel0;
     std::string maskPath;
     int repeat = 1;
@@ -665,7 +667,11 @@ int main(int argc, char** argv)
         else if (k == "--subpixel") subPixel = next();
         else if (k == "--optimization") optimization = next();
         else if (k == "--metric") metric = next();
-        else if (k == "--min-contrast") minContrast = atof(next().c_str());
+        else if (k == "--min-contrast")
+        {
+            std::string v = next();
+            minContrast = (v == "auto") ? -1.0 : atof(v.c_str());
+        }
         else if (k == "--dump-level0") dumpLevel0 = next();
         else if (k == "--mask") maskPath = next();
         else if (k == "--repeat") repeat = std::max(1, atoi(next().c_str()));
@@ -715,8 +721,17 @@ int main(int argc, char** argv)
                 {
                     cLow = atof(v.substr(0, comma).c_str());
                     cHigh = atof(v.substr(comma + 1).c_str());
+                    // HALCON Contrast 元组第三项 = min_size
+                    size_t comma2 = v.find(',', comma + 1);
+                    if (comma2 != std::string::npos)
+                        minSize = atoi(v.substr(comma2 + 1).c_str());
                 }
             }
+        }
+        else if (k == "--min-size")
+        {
+            std::string v = next();
+            minSize = (v == "auto") ? -1 : atoi(v.c_str());
         }
         else { std::fprintf(stderr, "unknown option %s\n", k.c_str()); return 2; }
     }
@@ -829,11 +844,13 @@ int main(int argc, char** argv)
         cp.angleStart = deg2rad(angleStart);
         cp.angleExtent = deg2rad(angleExtent);
         cp.angleStep = deg2rad(angleStep);
+        cp.numLevels = numLevels;  // 与 halcon_ref 一致：创建和查找都用该值
         cp.optimization = optimization;
         cp.metric = metric;
         cp.mask = maskImg;
         cp.contrastLow = cLow;
         cp.contrastHigh = cHigh;
+        cp.minSize = minSize;
         cp.minContrast = minContrast;
         cp.scaleMin = scaleMin;
         cp.scaleMax = scaleMax;
@@ -896,8 +913,8 @@ int main(int argc, char** argv)
                     model.angleStep);
         std::printf("MODEL origin row=%.9f col=%.9f  template=%s\n", model.originRow,
                     model.originCol, argv[1]);
-        std::printf("MODEL contrast=%.3f,%.3f min_contrast=%.3f metric=%s\n",
-                    model.contrastLowUsed, model.contrastHighUsed,
+        std::printf("MODEL contrast=%.3f,%.3f min_size=%d min_contrast=%.3f metric=%s\n",
+                    model.contrastLowUsed, model.contrastHighUsed, model.minSizeUsed,
                     model.minContrastUsed, model.metric.c_str());
         std::printf("MODEL scale=%.6f,%.6f,%.6f aniso=%s", model.scaleMin, model.scaleMax,
                     model.scaleStep, model.anisoEnabled ? "on" : "off");

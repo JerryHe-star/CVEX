@@ -113,7 +113,7 @@ CMatchToolDlg::CMatchToolDlg(CWnd* pParent /*=nullptr*/)
 	// 顶层角度数从 ~76 涨到 360，耗时约 3 倍，通常没有必要。
 	, m_dShapeStepDeg (0.0)
 	, m_dShapeContrast (0.0)
-	, m_dShapeMinContrast (0.0)
+	, m_dShapeMinContrast (-1.0)
 	, m_iShapeReduction (0)
 	, m_iShapeSearchLevels (0)
 	, m_iShapeLevelsUsed (0)
@@ -1692,9 +1692,9 @@ BOOL CMatchToolDlg::TrainShapeModel (bool bForce)
 	m_dShapeContrast = ReadDoubleEdit (IDC_EDIT_SHAPE_CONTRAST, 0.0);
 	if (!(m_dShapeContrast >= 0.0))
 		m_dShapeContrast = 0.0;                   // 0 = 自動
-	m_dShapeMinContrast = ReadDoubleEdit (IDC_EDIT_SHAPE_MINCONTRAST, 0.0);
-	if (!(m_dShapeMinContrast >= 0.0))
-		m_dShapeMinContrast = 0.0;                // 0 = 自動
+	m_dShapeMinContrast = ReadDoubleEdit (IDC_EDIT_SHAPE_MINCONTRAST, -1.0);
+	if (!std::isfinite (m_dShapeMinContrast))
+		m_dShapeMinContrast = -1.0;               // <0 = 自動
 	m_iShapeSearchLevels = ReadIntEdit (IDC_EDIT_SHAPE_SEARCHLEVEL, 0);
 	if (m_iShapeSearchLevels < 0 || m_iShapeSearchLevels > 5)
 		m_iShapeSearchLevels = 0;                 // 0 = 用模型的全部層
@@ -1805,9 +1805,9 @@ BOOL CMatchToolDlg::TrainShapeMatchModel (bool bForce)
 	m_dShapeContrast = ReadDoubleEdit (IDC_EDIT_SHAPE_CONTRAST, 0.0);
 	if (!(m_dShapeContrast >= 0.0))
 		m_dShapeContrast = 0.0;
-	m_dShapeMinContrast = ReadDoubleEdit (IDC_EDIT_SHAPE_MINCONTRAST, 0.0);
-	if (!(m_dShapeMinContrast >= 0.0))
-		m_dShapeMinContrast = 0.0;
+	m_dShapeMinContrast = ReadDoubleEdit (IDC_EDIT_SHAPE_MINCONTRAST, -1.0);
+	if (!std::isfinite (m_dShapeMinContrast))
+		m_dShapeMinContrast = -1.0;               // <0 = 自動
 	m_iShapeSearchLevels = ReadIntEdit (IDC_EDIT_SHAPE_SEARCHLEVEL, 0);
 	if (m_iShapeSearchLevels < 0 || m_iShapeSearchLevels > 5)
 		m_iShapeSearchLevels = 0;
@@ -1842,7 +1842,7 @@ BOOL CMatchToolDlg::TrainShapeMatchModel (bool bForce)
 	cp.mask = m_matMask;
 	cp.contrastLow = 0.0;
 	cp.contrastHigh = 0.0;
-	cp.minContrast = m_dShapeMinContrast;   // 0 = auto（2.5 × 噪声 RMS）
+	cp.minContrast = m_dShapeMinContrast;   // <0 = auto（2.5 × 噪声 RMS），>=0 字面值
 	if (m_dShapeContrast > 0.0)
 	{
 		cp.contrastHigh = m_dShapeContrast;

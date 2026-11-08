@@ -33,7 +33,7 @@ bool g_subPixel = true;
 double g_angleStartDeg = 0.0;   // 形状侧的训练起始角；界面用的是 -180
 double g_contrast = 0.0;        // 形状侧的 Contrast（0 = 自动）
 int g_reduceArea = 256;         // NCC 的 MinReduceArea，界面默认 256
-double g_minContrast = 0.0;     // 形状侧的 MinContrast（0 = 自动，映射到 weak_threshold）
+double g_minContrast = -1.0;    // 形状侧的 MinContrast（<0 = 自动；>=0 字面值）
 bool g_gray = false;            // 按灰度读图（界面就是这样读的）
 
 double nowMs(const std::chrono::steady_clock::time_point& t0)

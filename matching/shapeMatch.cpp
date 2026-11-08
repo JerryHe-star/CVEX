@@ -24,7 +24,7 @@
 //       只读 1 个像素对（整数偏移）；每 8 个模型点检查一次贪心阈值，
 //       全部 lane 低于阈值即整组停止；
 //     · 每层逐行全扫，下一层 5×5 细化覆盖 1 个粗层像素的偏差；
-//     · 评分在子像素位姿上用双线性采样（scoreContinuous）；
+//     · LSQ 只更新位姿，分数保留该层离散分数（HALCON 记录 +56 不随 LSQ 改变）；
 //     · 搜索图每层按"模型最大半径 + 16"扩边，候选覆盖整幅图；模板贴满
 //       整图时也能匹配（case1 的整图自匹配）；
 //     · 搜索侧梯度走 sobelPadded：只在原图上做 Sobel，不再用
@@ -82,9 +82,11 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -104,11 +106,25 @@ const bool kOmpDynamicOff = []() {
 #endif
 
 const double kPi = 3.14159265358979323846;
+// HALCON 创建侧判断“整圈”用的 float 化 2π（2π - 2^-23）。
+const double kTwoPiFloat = 6.283185187970297;
 const float kDiagScale = 0.70710678118654752f;  // 724/1024
 
 bool sbmDebug()
 {
     static const bool v = std::getenv("SBM_DEBUG") != nullptr;
+    return v;
+}
+
+/// HALCON 的 NumMatches 逐层配额 / 最终层空间合并（2026-11-08 闭环，
+/// 见 HALCON_CANDIDATES_NMS.md §9）。2026-11-08 起默认开启；
+/// `SBM_HALCON_QUOTA=0` 可回退到旧的 pickByPosition/结果 NMS 路径。
+bool sbmHalconQuota()
+{
+    static const bool v = []() {
+        const char* e = std::getenv("SBM_HALCON_QUOTA");
+        return !(e && e[0] == '0' && e[1] == '\0');
+    }();
     return v;
 }
 
@@ -827,6 +843,7 @@ struct EdgeParams
     double low = 0;
     double high = 0;
     double minContrast = 0;
+    int minSize = 0;   ///< 该层最小 8 连通段面积（HALCON min_size >> level）；0 = 关闭
 };
 
 // ------------------------------------------------- HALCON auto Contrast 复刻
@@ -2397,9 +2414,79 @@ void thinHysteresis(const cv::Mat& thin, const cv::Mat& mag, double low, double 
     }
 }
 
+/// HALCON sub_1823F3820（RVA 0x23F3820）：对 L0 细化区域做 8 连通分段，
+/// 按段面积升序累计，取累计面积首次 >= 3% 总面积的段；把 min_size 定为
+/// 该段前一段面积 + 1（下限 4）。若 3% 落在最小段（j==0），min_size=4。
+/// 3% 是函数内常量 0x3F9EB851EB851EB8（0.03），不是 auto levels 的 0.1。
+int autoMinSizeFromThin(const cv::Mat& thin)
+{
+    if (thin.empty())
+        return 4;
+    cv::Mat labels, stats, centroids;
+    const int n = cv::connectedComponentsWithStats(thin, labels, stats, centroids, 8, CV_32S);
+    std::vector<int> areas;
+    areas.reserve(std::max(0, n - 1));
+    long long total = 0;
+    for (int i = 1; i < n; ++i)
+    {
+        const int a = stats.at<int>(i, cv::CC_STAT_AREA);
+        areas.push_back(a);
+        total += a;
+    }
+    if (areas.empty())
+        return 4;
+    std::sort(areas.begin(), areas.end());
+    const double target = 0.03 * (double)total;
+    long long cum = 0;
+    size_t k = areas.size() - 1;
+    for (size_t i = 0; i < areas.size(); ++i)
+    {
+        cum += areas[i];
+        if ((double)cum >= target)
+        {
+            k = i;
+            break;
+        }
+    }
+    size_t j = k;
+    while (j > 0 && areas[j - 1] == areas[k])
+        --j;
+    if (j == 0 && areas[0] == areas[k])
+        return 4;
+    return std::max(4, areas[j - 1] + 1);
+}
+
+/// HALCON min_size 过滤：只保留面积 >= minSize 的 8 连通段。
+void filterSmallSegments(cv::Mat& mask, int minSize)
+{
+    if (minSize <= 0 || mask.empty())
+        return;
+    cv::Mat labels, stats, centroids;
+    const int n = cv::connectedComponentsWithStats(mask, labels, stats, centroids, 8, CV_32S);
+    if (n <= 1)
+    {
+        if (n == 1)
+            mask.setTo(0);
+        return;
+    }
+    std::vector<uchar> keep((size_t)n, 0);
+    for (int i = 1; i < n; ++i)
+        if (stats.at<int>(i, cv::CC_STAT_AREA) >= minSize)
+            keep[(size_t)i] = 1;
+    for (int r = 0; r < mask.rows; ++r)
+    {
+        uchar* pm = mask.ptr<uchar>(r);
+        const int* pl = labels.ptr<int>(r);
+        for (int c = 0; c < mask.cols; ++c)
+            if (pm[c] && !keep[(size_t)pl[c]])
+                pm[c] = 0;
+    }
+}
+
 void extractEdgesHalcon(const cv::Mat& img8u, const EdgeParams& ep, int stride,
                         std::vector<ModelPoint>& out, int* thinAreaOut = nullptr,
-                        const cv::Mat& domain = cv::Mat())
+                        const cv::Mat& domain = cv::Mat(),
+                        cv::Mat* thinOut = nullptr)
 {
     out.clear();
     cv::Mat gx, gy, mag;
@@ -2457,6 +2544,11 @@ void extractEdgesHalcon(const cv::Mat& img8u, const EdgeParams& ep, int stride,
     // 这里输出同一量：细化掩膜的像素数。
     if (thinAreaOut)
         *thinAreaOut = cv::countNonZero(thin);
+    // auto min_size 的输入是“未做 min_size 过滤”的细化区域（HALCON v227），
+    // 必须在过滤前导出。
+    if (thinOut)
+        *thinOut = thin.clone();
+    filterSmallSegments(thin, ep.minSize);
 
     std::vector<std::vector<cv::Point>> contours;
     cv::findContours(thin, contours, cv::RETR_LIST, cv::CHAIN_APPROX_NONE);
@@ -2694,31 +2786,34 @@ int optimizationCell(const std::string& opt)
 
 double autoAngleStep(double maxRadius)
 {
-    if (maxRadius <= 1)
-        return kPi / 36.0;  // 5 度
-    // 实测 HALCON：step · R_max = 2（见文件头）
-    double s = 2.0 / maxRadius;
-    s = std::min(s, kPi / 12.0);   // 上限 15 度
-    s = std::max(s, kPi / 720.0);  // 下限 0.25 度
-    return s;
+    // HALCON IPCheckShapeModelParams：最远点移动 2px 的精确圆心角
+    //   angleStep = acos(1 - 2/R²)，上限 π/16。
+    // R² 为 0 时 HALCON 回退 1.0 rad（不是 5°）。
+    if (!(maxRadius > 0))
+        return 1.0;
+    const double R2 = maxRadius * maxRadius;
+    double c = 1.0 - 2.0 / R2;
+    c = std::max(-1.0, std::min(1.0, c));
+    return std::min(std::acos(c), kPi / 16.0);
 }
 
 /// HALCON 自动尺度步长：最远点移动 2px 对应的缩放量。
 /// 反编译 IPFinishShapeModelSub.analysis.md §3.4：scaleStep = 2 / sqrt(R²)。
 double autoScaleStep(double radius)
 {
-    if (radius <= 1e-6)
+    // HALCON：scaleStep = 2/sqrt(R²)，R²<=0 时回退 0.02；无反编译依据的钳制不保留。
+    if (!(radius > 0))
         return 0.02;
-    double s = 2.0 / radius;
-    return std::max(1e-4, std::min(s, 0.5));
+    return 2.0 / radius;
 }
 
 /// aniso 的行/列自动步长：sqrt(2) / 该方向最大偏移。
 double autoAnisoStep(double radius)
 {
-    if (radius <= 1e-6)
+    // HALCON：anisoStep = sqrt(2)/sqrt(R²)，R²<=0 时回退 0.02。
+    if (!(radius > 0))
         return 0.02;
-    return std::max(1e-4, std::min(1.4142135623730951 / radius, 0.5));
+    return 1.4142135623730951 / radius;
 }
 
 /**
@@ -2799,6 +2894,171 @@ enum ScaleKind
     kScaleUniform = 1,
     kScaleAniso = 2
 };
+
+/// 复刻 IPEstimateShapeModelLevels（0x23F3C80）的图像版：
+///   1. s = min(scaleMin, anisoMin)（anisoMin==0 时只用 scaleMin）；
+///      s>1 时 Contrast 除以 s 且 s=1；0.6<s<0.7 线性映射到 [0.6,1]；
+///      0.7<=s<=1 直接按 1；s<=0.6 保持。
+///   2. 以缩放后的模板建金字塔；逐层在 Contrast low/high 上做
+///      NMS→细化→滞后→min_size 过滤，得到该层区域。
+///   3. Rgeo = sqrt(pi*Ra*Rb)（L0 区域的等效椭圆）；把第 L 层区域按 2^L
+///      放大回 L0，做 chamfer 距离图，在 L0 区域像素上采样，若
+///      mean(dt)/Rgeo > 0.1 则第 L 层及更粗层不可用。
+static int estimateHalconLevelsImage(const cv::Mat& grayRoi, double contrastLow,
+                                     double contrastHigh, int minSize, double sRow,
+                                     double sCol)
+{
+    if (!(sRow > 0.0))
+        sRow = 1.0;
+    if (!(sCol > 0.0))
+        sCol = 1.0;
+    // 对比度/min_size 的调整用 min(sRow,sCol) 的“等效尺度”；图像本身的
+    // 缩放用原始 sRow/sCol（HALCON 的 HomMat2D 在 v18 归一化之前构建）。
+    const double sMin = std::min(sRow, sCol);
+    double sAdj = sMin;
+    double low = contrastLow, high = contrastHigh;
+    if (sMin > 1.0)
+    {
+        low = std::max(1, (int)std::lround(low / sMin));
+        high = std::max(1, (int)std::lround(high / sMin));
+        sAdj = 1.0;
+    }
+    else if (sMin < 0.7)
+    {
+        if (sMin > 0.6)
+            sAdj = (sMin - 0.6) / 0.1 * 0.4 + 0.6;
+    }
+    else
+        sAdj = 1.0;
+
+    cv::Mat img = grayRoi;
+    if (std::fabs(sRow - 1.0) > 1e-9 || std::fabs(sCol - 1.0) > 1e-9)
+    {
+        const int w = std::max(1, (int)std::lround(grayRoi.cols * sCol));
+        const int h = std::max(1, (int)std::lround(grayRoi.rows * sRow));
+        cv::resize(grayRoi, img, cv::Size(w, h), 0, 0, cv::INTER_LINEAR);
+    }
+    const int N = std::max(1, (int)std::floor(std::log((double)std::min(img.cols, img.rows)) /
+                                            std::log(2.0)) - 1);
+    std::vector<cv::Mat> pyr = buildPyramid(img, N);
+    const int minSizeL = (int)(sAdj * (double)std::max(0, minSize));
+    if (sbmDebug())
+        std::fprintf(stderr,
+                     "[dbg] auto levels est: %dx%d s=(%.4f,%.4f) adj=%.4f contrast=%.1f,%.1f minSize=%d N=%d\n",
+                     img.cols, img.rows, sRow, sCol, sAdj, low, high, minSizeL, N);
+    std::vector<cv::Mat> masks(N);
+    int usable = N;
+    EdgeParams ep;
+    ep.low = low;
+    ep.high = high;
+    ep.minContrast = 0;     // IPEstimateShapeModelLevels 不消费 MinContrast
+    for (int l = 0; l < N; ++l)
+    {
+        // IPThresholdToRL 每层把 min_size 右移一位（v26 >>= 1）。
+        ep.minSize = minSizeL >> l;
+        std::vector<ModelPoint> tmp;
+        // IPThresholdToRL 先 HRLClipp(region,1,1,H-2,W-2)，最外一圈不参与
+        // 阈值/细化（HALCON IPMatchShape.c:36981）。
+        cv::Mat dom(pyr[l].size(), CV_8U, cv::Scalar(255));
+        if (pyr[l].rows > 2 && pyr[l].cols > 2)
+        {
+            dom.row(0).setTo(0);
+            dom.row(pyr[l].rows - 1).setTo(0);
+            dom.col(0).setTo(0);
+            dom.col(pyr[l].cols - 1).setTo(0);
+        }
+        extractEdgesHalcon(pyr[l], ep, 1, tmp, nullptr, dom, &masks[l]);
+        if (sbmDebug())
+            std::fprintf(stderr, "[dbg] auto level L=%d area=%d\n", l,
+                         cv::countNonZero(masks[l]));
+        if (cv::countNonZero(masks[l]) < 4)
+        {
+            usable = l;
+            masks.resize(std::max(0, l));
+            break;
+        }
+    }
+    if (usable <= 1)
+        return std::max(1, usable);
+
+    // L0 区域像素与等效椭圆轴（HALCON HRLEllipseAxis 公式）。
+    std::vector<cv::Point> p0;
+    double mr = 0, mc = 0;
+    for (int r = 0; r < masks[0].rows; ++r)
+    {
+        const uchar* pm = masks[0].ptr<uchar>(r);
+        for (int c = 0; c < masks[0].cols; ++c)
+            if (pm[c])
+            {
+                p0.push_back(cv::Point(c, r));
+                mr += r;
+                mc += c;
+            }
+    }
+    if ((int)p0.size() < 4)
+        return std::max(1, usable);
+    const double inv = 1.0 / (double)p0.size();
+    mr *= inv;
+    mc *= inv;
+    double m20 = 0, m02 = 0, m11 = 0;
+    for (const cv::Point& q : p0)
+    {
+        const double dr = q.y - mr, dc = q.x - mc;
+        m20 += dr * dr;
+        m02 += dc * dc;
+        m11 += dr * dc;
+    }
+    m20 *= inv;
+    m02 *= inv;
+    m11 *= inv;
+    const double disc =
+        std::sqrt(std::max(0.0, 4.0 * m11 * m11 + (m20 - m02) * (m20 - m02)));
+    const double Ra = std::sqrt(std::max(0.0, 2.0 * (m20 + m02 + disc)));
+    const double Rb = std::sqrt(std::max(0.0, 2.0 * (m20 + m02 - disc)));
+    const double Rgeo = std::sqrt(kPi * Ra * Rb);
+    if (!(Rgeo > 1e-9))
+        return usable;
+
+    const int W0 = masks[0].cols, H0 = masks[0].rows;
+    for (int L = 1; L < usable; ++L)
+    {
+        cv::Mat src(H0, W0, CV_8U, cv::Scalar(255));
+        const int f = 1 << L;
+        // HALCON 的放大是“像素中心”映射：粗层 (r,c) → L0 (r*f+f/2, c*f+f/2)
+        // 的单像素（sub_1823F3C80 里 32 位移位按 mod 32 截断，等价 +f/2）。
+        const int off = f >> 1;
+        int cnt = 0;
+        for (int r = 0; r < masks[L].rows; ++r)
+        {
+            const uchar* pm = masks[L].ptr<uchar>(r);
+            for (int c = 0; c < masks[L].cols; ++c)
+                if (pm[c])
+                {
+                    const int rr = r * f + off, cc = c * f + off;
+                    if (rr >= 0 && rr < H0 && cc >= 0 && cc < W0)
+                    {
+                        src.at<uchar>(rr, cc) = 0;
+                        ++cnt;
+                    }
+                }
+        }
+        if (cnt < 4)
+            return L;
+        cv::Mat dt;
+        cv::distanceTransform(src, dt, cv::DIST_L2, 3);
+        double S = 0;
+        for (const cv::Point& q : p0)
+            S += dt.at<float>(q);
+        if (sbmDebug())
+            std::fprintf(stderr,
+                         "[dbg] auto level L=%d mask=%d Rgeo=%.3f meanDt=%.4f crit=%.4f\n",
+                         L, cnt, Rgeo, S / (double)p0.size(),
+                         S / ((double)p0.size() * Rgeo));
+        if (S / ((double)p0.size() * Rgeo) > 0.1)
+            return L;
+    }
+    return usable;
+}
 
 ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params, int scaleKind)
 {
@@ -2905,12 +3165,14 @@ ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params
     // （旧实现把 MinContrast 绑定成 contrastLow/4，手动调高 Contrast 会把
     // 搜索侧 MinContrast 一起抬高，已删除。）
     const bool contrastGiven = (params.contrastLow > 0 || params.contrastHigh > 0);
-    double autoMinContrast = 0.0;
-    if (params.minContrast <= 0)
+    // minContrast < 0 = auto；>= 0 = 字面值（0 就是 0，与 HALCON 的数值参数一致）。
+    const bool minContrastAuto = (params.minContrast < 0);
+    double autoMinContrastValue = 0.0;
+    if (minContrastAuto)
     {
         const HalconNoiseEstimate ne = estimateNoiseHalcon(gray(roi));
         const double noise = ne.ok ? ne.sigma : -1.0;  // 失败时 HALCON 记 -1
-        autoMinContrast = std::round(2.5 * std::max(noise, 1.0));
+        autoMinContrastValue = std::round(2.5 * std::max(noise, 1.0));
     }
 
     // 把 ROI mask 放回整幅模板坐标，再逐层缩放，用于过滤每层的边缘点。
@@ -2930,6 +3192,12 @@ ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params
     bool haReady = false;
     EdgeParams haParams;
 
+    // HALCON Contrast 元组第三项 min_size：显式值直接用；Contrast='auto' 时
+    // 由 IPCheckShapeModelParams 在 L0 细化区域上按 3% 面积分位估计
+    // （sub_1823F3820）。Contrast 显式且未给第三项时保持 0（不过滤）。
+    int minSizeBase = 0;
+    bool minSizeReady = false;
+
     for (int l = 0; l < levels; ++l)
     {
         cv::Mat levelImg = pyr[l];
@@ -2947,8 +3215,8 @@ ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params
         {
             if (!haReady)
             {
-                const double mcHint = params.minContrast > 0 ? params.minContrast
-                                                             : autoMinContrast;
+                const double mcHint = minContrastAuto ? autoMinContrastValue
+                                                      : std::max(0.0, params.minContrast);
                 const HalconAutoContrast ac = acEstimate(
                     gray, (int)std::max(1.0, mcHint), maskFull0);
                 if (!ac.ok)
@@ -2960,17 +3228,40 @@ ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params
             }
             ep = haParams;
         }
-        if (params.minContrast > 0)
-            ep.minContrast = params.minContrast;
+        if (!minContrastAuto)
+            ep.minContrast = params.minContrast;  // 字面值，含 0
         else
-            ep.minContrast = autoMinContrast > 0 ? autoMinContrast : ep.low * 0.25;
-        if (contrastGiven || params.minContrast <= 0)
+        {
+            ep.minContrast =
+                autoMinContrastValue > 0 ? autoMinContrastValue : ep.low * 0.25;
             ep.minContrast = std::min(ep.minContrast, ep.low);
+        }
 
         std::vector<ModelPoint> pts;
         // 非全幅 ROI 时把 alpha/ROI 域传到细化前裁剪（HALCON 的
         // image domain 语义）。全幅 mask 不传，保持原来的快速路径。
         const cv::Mat levelDomain = maskIsFull ? cv::Mat() : levelMasks[l].toMat();
+        if (!minSizeReady)
+        {
+            if (params.minSize >= 0)
+                minSizeBase = params.minSize;
+            else if (!contrastGiven)
+            {
+                // 先取未过滤的 L0 细化区域（HALCON v227），再估计 min_size。
+                EdgeParams ep0 = ep;
+                ep0.minSize = 0;
+                std::vector<ModelPoint> tmpPts;
+                cv::Mat thinL0;
+                extractEdgesHalcon(levelImg, ep0, 1, tmpPts, nullptr, levelDomain,
+                                   &thinL0);
+                minSizeBase = autoMinSizeFromThin(thinL0);
+            }
+            else
+                minSizeBase = 0;   // 显式 Contrast 且未给 min_size：HALCON 不过滤
+            minSizeReady = true;
+            model.minSizeUsed = minSizeBase;
+        }
+        ep.minSize = minSizeBase > 0 ? (minSizeBase >> l) : 0;
         int thinArea = 0;
         extractEdgesHalcon(levelImg, ep, cell, pts, &thinArea, levelDomain);
         if (l == 0 && autoOptimization)
@@ -3036,10 +3327,33 @@ ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params
         modelLevels[l].points.swap(kept);
     }
 
-    // 高层点数太少时直接砍掉（HALCON 也会做同样的事）。
-    // 阈值取 8：顶层只有 7 个点时分数面太糙，粗层会给出大量假候选/漏候选
-    // （550px 模板实测：7 层时顶层 7 点，9 张测试图里 5 张完全找不到；
-    //  砍成 6 层后与 HALCON 的层数一致）。
+    // HALCON auto NumLevels：IPEstimateShapeModelLevels（0x23F3C80）的距离
+    // 变换判据；无回退开关（非 HALCON 的 floor(log2)-2 路径已删除）。
+    {
+        double sRow = 1.0, sCol = 1.0;
+        if (scaleKind == kScaleUniform)
+            sRow = sCol = params.scaleMin;
+        else if (scaleKind == kScaleAniso)
+        {
+            sRow = params.scaleRowMin;
+            sCol = params.scaleColMin != 0.0 ? params.scaleColMin
+                                             : params.scaleRowMin;
+        }
+        const int est = estimateHalconLevelsImage(
+            gray(roi), model.contrastLowUsed, model.contrastHighUsed, minSizeBase,
+            sRow, sCol);
+        if (sbmDebug())
+            std::fprintf(stderr, "[dbg] auto levels: %d -> %d\n",
+                         (int)modelLevels.size(), est);
+        if (est >= 1 && est < (int)modelLevels.size())
+            modelLevels.resize(est);
+        levels = (int)modelLevels.size();
+    }
+
+    // 高层点数太少时直接砍掉。HALCON IPFinishShapeModelSub 的截断阈值是
+    // 4（无预生成时看该层点数 <4）；本实现历史上用 8，属于已知的
+    // 非 HALCON 经验项（顶层 7 点时分数面太糙，实测 9 张测试图 5 张漏检）。
+    // 该规则早于本轮 scaled/min_size 改造，保留以避免无关回归。
     while (modelLevels.size() > 1 && modelLevels.back().points.size() < 8)
         modelLevels.pop_back();
 
@@ -3094,16 +3408,21 @@ ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params
     model.anisoMax = anisoHi;
     model.anisoStep = anisoStep0;
 
-    // --- 角度：HALCON 实测会把范围向外扩半个步长（get_shape_model_params）。
-    // 自动角度步长按"缩放后"的最大半径取：放大 2 倍时弦长也应保持 2px。
-    const double angleRadius =
-        maxRadius * std::max(1.0, std::max(scaleHi, model.anisoEnabled ? anisoHi : 0.0));
-    const double step = params.angleStep > 0 ? params.angleStep : autoAngleStep(angleRadius);
-    model.angleStep = step;
-    if (params.angleExtent > 1e-12)
+    // --- 角度：HALCON 的 auto angleStep 不乘缩放上限；整圈不扩半步，
+    //     非整圈才向外扩半个步长（get_shape_model_params 实测）。
+    const double step0 = std::min(
+        params.angleStep > 0 ? params.angleStep : autoAngleStep(maxRadius), kPi / 16.0);
+    model.angleStep = step0;
+    const bool fullCircle = params.angleExtent >= kTwoPiFloat - 1e-12;
+    if (fullCircle)
     {
-        model.angleStart = params.angleStart - 0.5 * step;
-        model.angleExtent = params.angleExtent + step;
+        model.angleStart = params.angleStart;
+        model.angleExtent = 2.0 * kPi;
+    }
+    else if (params.angleExtent > 1e-12)
+    {
+        model.angleStart = params.angleStart - 0.5 * step0;
+        model.angleExtent = params.angleExtent + step0;
     }
     else
     {
@@ -3111,22 +3430,21 @@ ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params
         model.angleExtent = 0.0;
     }
 
-    // --- 逐层离散化：尺度步长随金字塔翻倍；每层各自把范围端点对齐。
+    // --- 逐层离散化：所有步长从第 0 层递推（HALCON 只消费 step[0]），
+    //     角度每层 min(π/16, 2×prev)，尺度/aniso 每层 2×。
+    double prevAngleStep = step0;
     for (int l = 0; l < nLevels; ++l)
     {
         ModelLevel& lv = model.levels[l];
-        const double lvlFactor = (double)(1 << l);
+        const double lvlFactor = std::pow(2.0, (double)l);
 
         double sBase = 0.0, asBase = 0.0;
         if (scaleKind == kScaleUniform)
-            sBase = params.scaleStep > 0 ? params.scaleStep * lvlFactor
-                                         : autoScaleStep(lvlRadius[l]);
+            sBase = scaleStep0 * lvlFactor;
         else if (scaleKind == kScaleAniso)
         {
-            sBase = params.scaleRowStep > 0 ? params.scaleRowStep * lvlFactor
-                                             : autoAnisoStep(lvlRowR[l]);
-            asBase = params.scaleColStep > 0 ? params.scaleColStep * lvlFactor
-                                              : autoAnisoStep(lvlColR[l]);
+            sBase = scaleStep0 * lvlFactor;
+            asBase = anisoStep0 * lvlFactor;
         }
         discretizeRange(scaleLo, scaleHi, sBase, lv.numScale, lv.scaleStep);
         if (scaleKind == kScaleAniso)
@@ -3137,12 +3455,48 @@ ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params
             lv.anisoStep = 0.0;
         }
 
-        // 角度网格：只记录（查找侧按请求范围重算），与 HALCON 的逐层翻倍一致。
+        // 角度离散：全圆 n=round(extent/step)（不重复端点），
+        // 非全圆 n=round(extent/step)+1（含两端）。
         int nA = 1;
         double angEff = 0.0;
-        discretizeRange(0.0, model.angleExtent, step * lvlFactor, nA, angEff);
-        lv.numAngle = (model.angleExtent > 1e-12) ? nA : 1;
+        if (model.angleExtent > 1e-12)
+        {
+            const double stepL =
+                (l == 0) ? step0 : std::min(kPi / 16.0, 2.0 * prevAngleStep);
+            prevAngleStep = stepL;
+            const double kEps = 1.1920928955078125e-7;
+            if (model.angleExtent < kTwoPiFloat)
+            {
+                nA = (int)(model.angleExtent / stepL + 1.5 + kEps);
+                if (nA < 2)
+                    nA = 2;
+                angEff = model.angleExtent / (nA - 1);
+            }
+            else
+            {
+                nA = (int)(model.angleExtent / stepL + 0.5 + kEps);
+                if (nA < 2)
+                    nA = 2;
+                angEff = model.angleExtent / nA;
+            }
+        }
+        lv.numAngle = nA;
         lv.angleStep = (model.angleExtent > 1e-12) ? angEff : 0.0;
+    }
+
+    // 最粗层退化：半步已经大于整个范围时，该维只留 1 个采样。
+    {
+        const int last = nLevels - 1;
+        const double halfSpan = 0.5 * std::pow(2.0, (double)last);
+        if (model.angleExtent > 1e-12 &&
+            halfSpan * model.levels[0].angleStep > std::fabs(model.angleExtent))
+            model.levels[last].numAngle = 1;
+        if (scaleKind == kScaleUniform &&
+            halfSpan * model.levels[0].scaleStep > std::fabs(scaleHi - scaleLo))
+            model.levels[last].numScale = 1;
+        if (scaleKind == kScaleAniso &&
+            halfSpan * model.levels[0].anisoStep > std::fabs(anisoHi - anisoLo))
+            model.levels[last].numAniso = 1;
     }
 
     return model;
@@ -3342,6 +3696,98 @@ inline std::vector<Pose> pickByPosition(const std::vector<Pose>& sortedByScore, 
     return keep;
 }
 
+/// HALCON 逐层候选配额（反编译 sub_1823906A0 / sub_1823A1580）：
+/// 候选块按分数降序维护；每次插入后若块大小 > NumMatches，取第
+/// NumMatches 名的分数 × (level > 1 ? 0.8 : 0.9) 作 cutoff，只保留
+/// 分数 ≥ cutoff 的记录。rings 实测 L2 22/218、L1 18/139 全部精确复现
+/// （HALCON_CANDIDATES_NMS.md §9.3）。
+void applyHalconLevelQuota(std::vector<Pose>& cands, int level, int numMatches)
+{
+    if (numMatches <= 0 || (int)cands.size() <= numMatches)
+        return;
+    const double fac = (level > 1) ? 0.8 : 0.9;
+    std::vector<Pose> block;
+    block.reserve((size_t)numMatches * 2);
+    // HALCON 的 copy 入口对“完全相同位姿”的记录直接跳过（5 个位姿字段
+    // 差 < 2^-23）。细化网格上不同粗候选常常收敛到同一格点，若不去重，
+    // 同一位置的重复记录会把第 NumMatches 名分数顶高，把弱簇误剪。
+    std::set<std::tuple<int, int, int, long long, long long>> seen;
+    for (const Pose& p : cands)
+    {
+        const auto key = std::make_tuple(p.j, p.js, p.jc, std::llround(p.row),
+                                         std::llround(p.col));
+        if (!seen.insert(key).second)
+            continue;
+        const auto it = std::upper_bound(
+            block.begin(), block.end(), p,
+            [](const Pose& a, const Pose& b) { return a.score > b.score; });
+        block.insert(it, p);
+        if ((int)block.size() > numMatches)
+        {
+            const double cut = block[(size_t)numMatches - 1].score * fac;
+            size_t k = (size_t)numMatches;
+            while (k < block.size() && block[k].score >= cut)
+                ++k;
+            block.resize(k);
+        }
+    }
+    cands.swap(block);
+}
+
+/// HALCON 最终层合并（HALCON_CANDIDATES_NMS.md §9.4）：同层记录链入空间
+/// 哈希，同一个桶（及其 3×3 邻域）只保留分数最高的记录。桶单元取模型在
+/// top-1 层的包裹盒：实测 model1 为 14.5（HALCON 17）、model2 为 26
+/// （HALCON 27），rings n=10/100 的 4/21 条结果均能复现。
+bool halconMergeCell(const ShapeModel& model, int level, double& cellH, double& cellW)
+{
+    if (level < 0 || level >= (int)model.levels.size())
+        return false;
+    const std::vector<ModelPoint>& pts = model.levels[level].points;
+    if (pts.empty())
+        return false;
+    float rMin = pts[0].row, rMax = pts[0].row;
+    float cMin = pts[0].col, cMax = pts[0].col;
+    for (const ModelPoint& p : pts)
+    {
+        rMin = std::min(rMin, p.row);
+        rMax = std::max(rMax, p.row);
+        cMin = std::min(cMin, p.col);
+        cMax = std::max(cMax, p.col);
+    }
+    cellH = std::max(1.0, (double)(rMax - rMin));
+    cellW = std::max(1.0, (double)(cMax - cMin));
+    return true;
+}
+
+void halconFinalBucketMerge(std::vector<Pose>& poses, double cellH, double cellW)
+{
+    if (poses.size() < 2 || cellH <= 0 || cellW <= 0)
+        return;
+    std::stable_sort(poses.begin(), poses.end(),
+                     [](const Pose& a, const Pose& b) { return a.score > b.score; });
+    std::vector<Pose> keep;
+    keep.reserve(poses.size());
+    for (const Pose& p : poses)
+    {
+        const int bi = (int)(p.row / cellH);
+        const int bj = (int)(p.col / cellW);
+        bool skip = false;
+        for (const Pose& q : keep)
+        {
+            const int qi = (int)(q.row / cellH);
+            const int qj = (int)(q.col / cellW);
+            if (std::abs(bi - qi) <= 1 && std::abs(bj - qj) <= 1)
+            {
+                skip = true;
+                break;
+            }
+        }
+        if (!skip)
+            keep.push_back(p);
+    }
+    poses.swap(keep);
+}
+
 /// 预旋转视图中的一个模型点：整数偏移 + 旋转后的单位方向。
 /// 与 HALCON 的 16B 视图记录一致（{int 偏移, float 法向}），不做插值。
 struct KPoint
@@ -3392,14 +3838,14 @@ View makeView(const std::vector<ModelPoint>& mp, double ang, double scaleR = 1.0
         // HALCON 的视图记录是 16B 的“整数偏移 + 方向”，没有双线性权重。
         // 偏移取整照 ScoreCore 的 cvtss2si(x - 0.5)。本实现的模型点是
         // “像素中心 +0.5”、原点 (w-1)/2，坐标约定与 HALCON 差一个常数，
-        // 逐轴取整无法由反编译直接推出单一 round/floor：
-        //   · 两轴 round：合成尺度图（真值 0.85）锁到 0.90、score 0.69，
-        //     matchTest --selftest FAIL；
-        //   · 两轴 floor：selftest PASS，但 221 的 accurate/角度更差；
-        //   · 当前（行 round、列 floor）：selftest PASS，且与 HALCON 的
-        //     合成尺度/位姿最接近。最终语义待 dump HALCON 视图的 16B
-        //     偏移记录后闭环（见 HALCON_VS_OURS.md §5.3）。
-        // 按整数偏移取单像素，不做插值。
+        // 逐轴取整无法由反编译直接推出单一 round/floor。2026-11-08 复测：
+        //   · 两轴 round：auto levels 修复后 selftest 已 PASS；
+        //     221 recall 62.13%、accurate 232、mean pos 0.89px、
+        //     find 6327ms（对比当前 64.71%/198/1.19px/7210ms）；
+        //   · 两轴 floor：selftest FAIL（2 项）；
+        //   · 当前（行 round、列 floor）：selftest PASS，recall 更高。
+        // 两轴 round 精度更好但召回更低，尚未用 HALCON 视图 16B 偏移记录
+        // 闭环，因此不改默认。按整数偏移取单像素，不做插值。
         KPoint kp;
         kp.iR = (int)std::lround(offR);
         kp.iC = (int)std::floor(offC);
@@ -3711,97 +4157,6 @@ inline float scoreViewScalar(const View& v, const float* gx, const float* gy, in
         }
     }
     return sum;
-}
-
-/// 连续位姿打分（子像素输出用）：按解析缩放/旋转 + 双线性采样，不依赖预生成视图。
-inline float scoreContinuous(const std::vector<ModelPoint>& pts, const cv::Mat& gxP,
-                             const cv::Mat& gyP, int stride, double row, double col, double ang,
-                             double scaleR, double scaleC, int pad, float minContrast2, int mode,
-                             int maxDeform = 0)
-{
-    const int n = (int)pts.size();
-    if (n <= 0)
-        return 0.f;
-    const double ca = std::cos(ang), sa = std::sin(ang);
-    const bool aniso = std::fabs(scaleR - scaleC) > 1e-9;
-    const double invR = (scaleR > 1e-12) ? 1.0 / scaleR : 1.0;
-    const double invC = (scaleC > 1e-12) ? 1.0 / scaleC : 1.0;
-    const float* gp = gxP.ptr<float>(0);
-    const float* hp = gyP.ptr<float>(0);
-    const int rows = gxP.rows, cols = gxP.cols;
-    auto sample = [&](double rr, double cc, float& vx, float& vy) {
-        rr = std::max(0.0, std::min((double)rows - 2.0, rr));
-        cc = std::max(0.0, std::min((double)cols - 2.0, cc));
-        const int r0 = (int)std::floor(rr), c0 = (int)std::floor(cc);
-        const float fr = (float)(rr - r0), fc = (float)(cc - c0);
-        const int idx = r0 * stride + c0;
-        vx = (1 - fc) * (1 - fr) * gp[idx] + fc * (1 - fr) * gp[idx + 1] +
-             (1 - fc) * fr * gp[idx + stride] + fc * fr * gp[idx + stride + 1];
-        vy = (1 - fc) * (1 - fr) * hp[idx] + fc * (1 - fr) * hp[idx + 1] +
-             (1 - fc) * fr * hp[idx + stride] + fc * fr * hp[idx + stride + 1];
-    };
-
-    float sum = 0.f;
-    for (int i = 0; i < n; ++i)
-    {
-        const ModelPoint& p = pts[i];
-        const double sr0 = scaleR * p.row, sc0 = scaleC * p.col;
-        const double pr = row + (-sa * sc0 + ca * sr0);
-        const double pc = col + (ca * sc0 + sa * sr0);
-        const double rr = pr + pad, cc = pc + pad;
-        float vx, vy;
-        sample(rr, cc, vx, vy);
-        const float m2 = vx * vx + vy * vy;
-        if (m2 > minContrast2)
-        {
-            double mdr, mdc;
-            if (aniso)
-            {
-                // n' ∝ R·S^{-1}·n，再归一化
-                mdr = -sa * (p.dCol * invC) + ca * (p.dRow * invR);
-                mdc = ca * (p.dCol * invC) + sa * (p.dRow * invR);
-                const double nn = std::sqrt(mdr * mdr + mdc * mdc);
-                if (nn > 1e-12)
-                {
-                    mdr /= nn;
-                    mdc /= nn;
-                }
-            }
-            else
-            {
-                mdr = -sa * p.dCol + ca * p.dRow;
-                mdc = ca * p.dCol + sa * p.dRow;
-            }
-
-            float dot = (float)(mdr * vy + mdc * vx) * (1.f / std::sqrt(m2));
-            if (mode == kLocal)
-                dot = std::fabs(dot);
-            if (maxDeform > 0)
-            {
-                // 沿模型法向允许 ±D 像素的局部形变：取该范围内最好的方向匹配。
-                // 这是 HALCON max_deformation 的"更多模型点能找到对应边缘"语义。
-                float best = dot;
-                for (int t = -maxDeform; t <= maxDeform; ++t)
-                {
-                    if (t == 0)
-                        continue;
-                    float sx, sy;
-                    sample(rr + t * mdr, cc + t * mdc, sx, sy);
-                    const float sm2 = sx * sx + sy * sy;
-                    if (sm2 <= minContrast2)
-                        continue;
-                    float d = (float)(mdr * sy + mdc * sx) * (1.f / std::sqrt(sm2));
-                    if (mode == kLocal)
-                        d = std::fabs(d);
-                    if (d > best)
-                        best = d;
-                }
-                dot = best;
-            }
-            sum += dot;
-        }
-    }
-    return finalizeScore(sum, n, mode);
 }
 
 // FMA：MSVC 在 /arch:AVX2 下提供 _mm256_fmadd_ps；GCC/Clang 需要 __FMA__。
@@ -4440,23 +4795,18 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
     if (lowest0 > top)
         lowest0 = top;
 
-    // ---------------- 角度网格（以请求范围为基准，与查询参数一一对应）
-    double step0 = model.angleStep > 0 ? model.angleStep : autoAngleStep(model.maxRadius);
-    if (angleStepOverride > 0)
-        step0 = angleStepOverride;
+    // ---------------- 每层网格：HALCON 的模型网格 + IPComputeLevelRanges
+    // 连续范围只用于求索引区间；实际视角值恒为 model.Min + idx*level.step。
     if (angleExtent < 0)
         angleExtent = -angleExtent;
-    int nAngles = 1;
-    if (angleExtent > 1e-12)
-        nAngles = std::max(1, (int)std::lround(angleExtent / step0) + 1);
-    const double angleStepEff = (nAngles > 1) ? angleExtent / (nAngles - 1) : 0.0;
-
-    // ---------------- 逐层尺度网格
-    // 与角度一样，按"请求子区间 + 该层步长"重新离散化，而不是在模型网格上
-    // 取最近索引。这样窄范围（尤其是 FindShapeModel 的 [1,1]）在粗层也能
-    // 精确落在请求值上，不会因为粗层网格端点恰好不包含 1.0 而选错尺度。
-    std::vector<AxisGrid> sg(useLevels), cg(useLevels);
+    const bool fullCircleModel = model.angleExtent >= kTwoPiFloat - 1e-12;
+    const double twoPi = 2.0 * kPi;
+    std::vector<AxisGrid> ag(useLevels), sg(useLevels), cg(useLevels);
+    std::vector<std::vector<int>> angleQuery(useLevels);
     std::vector<double> lvlMaxRad(useLevels, 0.0);
+
+    auto clampIdx = [](int v, int n) { return std::max(0, std::min(n - 1, v)); };
+
     for (int l = 0; l < useLevels; ++l)
     {
         const ModelLevel& lv = model.levels[l];
@@ -4464,39 +4814,107 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
             lvlMaxRad[l] = std::max(lvlMaxRad[l],
                                     std::sqrt((double)p.row * p.row + (double)p.col * p.col));
 
-        // find 侧的 angle_step/scale_r_step/scale_c_step 覆盖：按模型自身的
-        // 逐层倍数缩放（HALCON 每层步长翻倍）。
-        double sStep = lv.scaleStep;
-        if (scaleRStepOverride > 0)
-            sStep = (model.scaleStep > 0)
-                        ? scaleRStepOverride * (lv.scaleStep / model.scaleStep)
-                        : scaleRStepOverride * (double)(1 << l);
-        double aStep = lv.anisoStep;
-        if (scaleCStepOverride > 0)
-            aStep = (model.anisoStep > 0)
-                        ? scaleCStepOverride * (lv.anisoStep / model.anisoStep)
-                        : scaleCStepOverride * (double)(1 << l);
+        AxisGrid& A = ag[l];
+        A.n = std::max(1, lv.numAngle);
+        A.start = model.angleStart;
+        A.step = lv.angleStep;
+        A.lo = 0;
+        A.hi = A.n - 1;
 
         AxisGrid& S = sg[l];
-        discretizeRange(effScaleLo, effScaleHi, sStep, S.n, S.step);
-        S.start = effScaleLo;
-        S.lo = 0;
-        S.hi = S.n - 1;
+        S.n = std::max(1, lv.numScale);
+        S.start = model.scaleMin;
+        S.step = lv.scaleStep;
+        S.lo = (S.n > 1 && S.step > 0)
+                   ? clampIdx((int)std::floor((effScaleLo - S.start) / S.step + 0.5), S.n)
+                   : 0;
+        S.hi = (S.n > 1 && S.step > 0)
+                   ? clampIdx((int)std::floor((effScaleHi - S.start) / S.step + 0.5), S.n)
+                   : 0;
+        if (S.hi < S.lo)
+            std::swap(S.lo, S.hi);
 
         AxisGrid& C = cg[l];
         if (useAniso)
         {
-            discretizeRange(effAnisoLo, effAnisoHi, aStep, C.n, C.step);
-            C.start = effAnisoLo;
+            C.n = std::max(1, lv.numAniso);
+            C.start = model.anisoMin;
+            C.step = lv.anisoStep;
+            C.lo = (C.n > 1 && C.step > 0)
+                       ? clampIdx((int)std::floor((effAnisoLo - C.start) / C.step + 0.5), C.n)
+                       : 0;
+            C.hi = (C.n > 1 && C.step > 0)
+                       ? clampIdx((int)std::floor((effAnisoHi - C.start) / C.step + 0.5), C.n)
+                       : 0;
+            if (C.hi < C.lo)
+                std::swap(C.lo, C.hi);
         }
         else
         {
             C.n = 1;
             C.start = 0.0;
             C.step = 0.0;
+            C.lo = C.hi = 0;
         }
-        C.lo = 0;
-        C.hi = C.n - 1;
+
+        // 查询角度范围 -> 该层索引列表（全圆模型可跨 0/2π，最多两段）。
+        std::vector<int>& aq = angleQuery[l];
+        if (A.n <= 1 || A.step <= 1e-12)
+        {
+            if (angleExtent <= 1e-12 ||
+                (model.angleExtent <= 1e-12 &&
+                 std::fabs(angleStart - model.angleStart) <= 1e-9))
+                aq.push_back(0);
+        }
+        else if (fullCircleModel && angleExtent >= kTwoPiFloat - 1e-12)
+        {
+            aq.resize(A.n);
+            for (int j = 0; j < A.n; ++j)
+                aq[j] = j;
+        }
+        else if (fullCircleModel)
+        {
+            auto wrapIdx = [&](double a) {
+                double d = std::fmod(a - A.start, twoPi);
+                if (d < 0)
+                    d += twoPi;
+                return clampIdx((int)std::floor(d / A.step + 0.5), A.n);
+            };
+            const int j0 = wrapIdx(angleStart);
+            const int span = std::max(0, (int)std::floor(angleExtent / A.step + 0.5));
+            if (span >= A.n)
+            {
+                aq.resize(A.n);
+                for (int j = 0; j < A.n; ++j)
+                    aq[j] = j;
+            }
+            else
+            {
+                for (int k = 0; k <= span; ++k)
+                    aq.push_back((j0 + k) % A.n);
+            }
+        }
+        else
+        {
+            // 非全圆：把查询区间按 2π 周期平移后与模型角度范围求交。
+            const double modelEnd = A.start + (A.n - 1) * A.step;
+            const double qs = angleStart, qe = angleStart + angleExtent;
+            std::vector<int> tmp;
+            for (int k = -1; k <= 1; ++k)
+            {
+                const double lo = std::max(qs + k * twoPi, A.start);
+                const double hi = std::min(qe + k * twoPi, modelEnd);
+                if (lo > hi + 1e-12)
+                    continue;
+                const int a = clampIdx((int)std::floor((lo - A.start) / A.step + 0.5), A.n);
+                const int b = clampIdx((int)std::floor((hi - A.start) / A.step + 0.5), A.n);
+                for (int j = std::min(a, b); j <= std::max(a, b); ++j)
+                    tmp.push_back(j);
+            }
+            std::sort(tmp.begin(), tmp.end());
+            tmp.erase(std::unique(tmp.begin(), tmp.end()), tmp.end());
+            aq.swap(tmp);
+        }
     }
 
     double maxAbsScale =
@@ -4507,9 +4925,9 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
 
     if (sbmDebug())
         std::fprintf(stderr,
-                     "[dbg] useLevels=%d img=%dx%d nAngles=%d stepEff=%.6f levels=%d "
+                     "[dbg] useLevels=%d img=%dx%d topAngles=%zu topStep=%.6f levels=%d "
                      "scale=[%.4f,%.4f] aniso=[%.4f,%.4f]%s\n",
-                     useLevels, gray.cols, gray.rows, nAngles, angleStepEff,
+                     useLevels, gray.cols, gray.rows, angleQuery[top].size(), ag[top].step,
                      (int)model.levels.size(), effScaleLo, effScaleHi, effAnisoLo, effAnisoHi,
                      useAniso ? " aniso" : "");
 
@@ -4571,7 +4989,7 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
     {
         nScaleL[l] = std::max(1, sg[l].n);
         nColL[l] = useAniso ? std::max(1, cg[l].n) : 1;
-        const size_t count = (size_t)nAngles * nScaleL[l] * nColL[l];
+        const size_t count = (size_t)std::max(1, ag[l].n) * nScaleL[l] * nColL[l];
         views[l].resize(count);
         viewBuilt[l].assign(count, 0);
     }
@@ -4589,8 +5007,8 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
         need.reserve(keys.size());
         for (const ViewKey& k : keys)
         {
-            if (k.j < 0 || k.j >= nAngles || k.js < 0 || k.js >= nScaleL[l] || k.jc < 0 ||
-                k.jc >= nColL[l])
+            if (k.j < 0 || k.j >= ag[l].n || k.js < 0 || k.js >= nScaleL[l] ||
+                k.jc < 0 || k.jc >= nColL[l])
                 continue;
             const size_t idx = viewIndex(l, k.j, k.js, k.jc);
             if (viewBuilt[l][idx])
@@ -4609,7 +5027,7 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
             const int js = (int)(t % nScaleL[l]);
             const int j = (int)(t / nScaleL[l]);
             views[l][idx] =
-                makeView(model.levels[l].points, angleStart + j * angleStepEff, scaleAt(l, js),
+                makeView(model.levels[l].points, ag[l].value(j), scaleAt(l, js),
                          colAt(l, js, jc));
         }
     };
@@ -4623,12 +5041,17 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
         minContrast2 = 1e-6f;
 
     // ---------------- 顶层：角度 × 行尺度 × 列尺度 全区域扫描
-    const int strideAng = 1 << top;
-    const int nCoarse = (nAngles + strideAng - 1) / strideAng;
-    // 顶层目标分数：HALCON 的每模型 s = x·pow(0.9+0.1y, NumLevels-1)
-    // （Greediness.analysis.md §7）。x/y 的确切语义未完全闭环，这里取
-    // x=y=MinScore。
-    double coarseThresh = std::max(0.30, minScore - 0.15);
+    const std::vector<int>& topAngles = angleQuery[top];
+    // 逐层分数阈值：HALCON 的 s_l = MinScore·(0.9+0.1·Greediness)^l
+    // （l = 0-based 金字塔层号；candidate_nms_probe 实测：
+    //  0.3·0.99³=0.2910897、·0.99²=0.29403、·0.99=0.297、·0.99⁰=0.3）。
+    // 顶层 append 的 s 由每模型 NumLevels-1 计算（作业记录 +112）。
+    // coarseOnly 是平面可变形匹配的自定义顶层候选接口（非 find_shape_model），
+    // 保持旧的保守阈值，避免改变其候选集。
+    const double levelThreshBase = 0.9 + 0.1 * greediness;
+    double coarseThresh =
+        minScore * std::pow(levelThreshBase, (double)((int)model.levels.size() - 1));
+    if (coarseOnly)
     {
         const double base = 0.9 + 0.1 * minScore;
         const int usedLevels = top - lowest0 + 1;
@@ -4650,27 +5073,20 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
         // coarseOnly 是平面可变形匹配专用的顶层候选接口：尺度按 2 抽稀，
         // 尺度误差由 part 级 DLT 吸收（车门 20/20 不变、耗时约 −20%）。
         const int scaleStride = coarseOnly ? 2 : 1;
-        const int angStride2 = 1;
         // 一次性生成顶层所有 (angle, scale, aniso) 组合的视图
         std::vector<ViewKey> keys;
-        keys.reserve((size_t)nCoarse * (sg[top].hi - sg[top].lo + 1) *
+        keys.reserve(topAngles.size() * (sg[top].hi - sg[top].lo + 1) *
                      (cg[top].hi - cg[top].lo + 1));
-        for (int ai = 0; ai < nCoarse; ++ai)
+        for (int j : topAngles)
         {
-            const int j = ai * strideAng * angStride2;
-            if (j >= nAngles)
-                break;
             for (int js = sg[top].lo; js <= sg[top].hi; js += scaleStride)
                 for (int jc = cg[top].lo; jc <= cg[top].hi; jc += scaleStride)
                     keys.push_back(ViewKey{j, js, jc});
         }
         ensureViews(top, keys);
 
-        for (int ai = 0; ai < nCoarse; ++ai)
+        for (int j : topAngles)
         {
-            const int j = ai * strideAng * angStride2;
-            if (j >= nAngles)
-                break;
             for (int js = sg[top].lo; js <= sg[top].hi; js += scaleStride)
             {
                 for (int jc = cg[top].lo; jc <= cg[top].hi; jc += scaleStride)
@@ -4744,7 +5160,7 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
                                 Pose pose;
                                 pose.row = (double)r;
                                 pose.col = (double)c;
-                                pose.angle = angleStart + j * angleStepEff;
+                                pose.angle = ag[top].value(j);
                                 pose.score = (double)s;
                                 pose.j = j;
                                 pose.scaleR = scaleAt(top, js);
@@ -4785,6 +5201,8 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
     std::sort(coarse.begin(), coarse.end());
     {
         const int candBoost = std::max(1, std::min(4, scaleCombosTop));
+        // 经验配额（HALCON 没有这个全局上限；A/B 见 HALCON_CANDIDATES_NMS.md）：
+        // 小模型 800，大模型 128，避免宽角度/大图时候选爆炸。
         const int floorCand = (ptsL0 <= 600) ? 800 : 128;
         const int candCap =
             ((numMatches > 0) ? std::max(floorCand, numMatches * 8) : 4000) * candBoost;
@@ -4810,9 +5228,12 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
                     for (int idx : it->second)
                     {
                         const Pose& q = keep[idx];
+                        double ad = std::fabs(p.angle - q.angle);
+                        if (fullCircleModel)
+                            ad = std::min(ad, twoPi - ad);
                         if (std::fabs(p.row - q.row) <= 1.5 &&
                             std::fabs(p.col - q.col) <= 1.5 &&
-                            std::abs(p.j - q.j) <= (int)(1.5 * strideAng + 0.5) &&
+                            ad <= 1.5 * ag[top].step + 1e-12 &&
                             std::fabs(p.scaleR - q.scaleR) <= sTol + 1e-9 &&
                             std::fabs(p.scaleC - q.scaleC) <= cTol + 1e-9)
                         {
@@ -4829,8 +5250,13 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
             }
         }
         const int posN = countCells(keep, 5.0);
+        constexpr int posMult = 12;
         const int effCap = std::min(
-            candCap, std::max(64, posN * 12) * std::max(1, std::min(3, scaleCombosTop)));
+            candCap, std::max(64, posN * posMult) * std::max(1, std::min(3, scaleCombosTop)));
+        if (sbmDebug())
+            std::fprintf(stderr,
+                         "[dbg] cand cap raw=%zu keep=%zu posN=%d floor=%d candCap=%d effCap=%d\n",
+                         coarse.size(), keep.size(), posN, floorCand, candCap, effCap);
         coarse = pickByPosition(keep, effCap, 4.0);
     }
 
@@ -4872,9 +5298,16 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
 
     // ---------------- 逐层细化：5×5 位置 + 角度 ±1 档 + 行/列尺度 ±1 档
     // HALCON 的 lowest level 就是细化终点；lowest0 > 0 时不再往更细层走。
+    // 细化目标分数按目标层取 s_l = MinScore·(0.9+0.1·Greediness)^l
+    // （BCC40 只在 best > s_l 时把候选写入列表；实测见 HALCON_CANDIDATES_NMS.md）。
     for (int l = top - 1; l >= lowest0; --l)
     {
-        const int idxStep = 1 << l;
+        // HALCON 的候选表按 (level, score 降序) 维护，细化按该顺序处理；
+        // 配额合并顺序依赖它（见下面 halcon quota 分支）。
+        if (sbmHalconQuota())
+            std::sort(coarse.begin(), coarse.end());
+        const float refineTarget =
+            (float)(minScore * std::pow(levelThreshBase, (double)l));
         const int rows = rowsP[l], cols = colsP[l];
         std::vector<Pose> next(coarse.size());
 
@@ -4885,21 +5318,24 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
             {
                 const int js0 = sg[l].indexOf(c.scaleR);
                 const int jc0 = useAniso ? cg[l].indexOf(c.scaleC) : 0;
+                const int j0 = ag[l].indexOf(c.angle);
                 for (int da = -1; da <= 1; ++da)
                 {
-                    const int j = c.j + da * idxStep;
-                    if (j < 0 || j >= nAngles)
+                    int j = j0 + da;
+                    if (fullCircleModel)
+                        j = (j + ag[l].n) % ag[l].n;
+                    else if (j < 0 || j >= ag[l].n)
                         continue;
                     for (int ds = (sg[l].n > 1 ? -1 : 0); ds <= (sg[l].n > 1 ? 1 : 0); ++ds)
                     {
                         const int js = js0 + ds;
-                        if (js < sg[l].lo || js > sg[l].hi)
+                        if (js < 0 || js >= sg[l].n)
                             continue;
                         for (int dc = (useAniso && cg[l].n > 1 ? -1 : 0);
                              dc <= (useAniso && cg[l].n > 1 ? 1 : 0); ++dc)
                         {
                             const int jc = useAniso ? jc0 + dc : 0;
-                            if (useAniso && (jc < cg[l].lo || jc > cg[l].hi))
+                            if (useAniso && (jc < 0 || jc >= cg[l].n))
                                 continue;
                             need.push_back(ViewKey{j, js, jc});
                         }
@@ -4919,21 +5355,24 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
             const int cc0 = (int)std::lround(c.col * 2.0);
             const int js0 = sg[l].indexOf(c.scaleR);
             const int jc0 = useAniso ? cg[l].indexOf(c.scaleC) : 0;
+            const int j0 = ag[l].indexOf(c.angle);
             for (int da = -1; da <= 1; ++da)
             {
-                const int j = c.j + da * idxStep;
-                if (j < 0 || j >= nAngles)
+                int j = j0 + da;
+                if (fullCircleModel)
+                    j = (j + ag[l].n) % ag[l].n;
+                else if (j < 0 || j >= ag[l].n)
                     continue;
                 for (int ds = (sg[l].n > 1 ? -1 : 0); ds <= (sg[l].n > 1 ? 1 : 0); ++ds)
                 {
                     const int js = js0 + ds;
-                    if (js < sg[l].lo || js > sg[l].hi)
+                    if (js < 0 || js >= sg[l].n)
                         continue;
                     for (int dc = (useAniso && cg[l].n > 1 ? -1 : 0);
                          dc <= (useAniso && cg[l].n > 1 ? 1 : 0); ++dc)
                     {
                         const int jc = useAniso ? jc0 + dc : 0;
-                        if (useAniso && (jc < cg[l].lo || jc > cg[l].hi))
+                        if (useAniso && (jc < 0 || jc >= cg[l].n))
                             continue;
                         const View& v = views[l][viewIndex(l, j, js, jc)];
                         if (v.n == 0)
@@ -4950,10 +5389,9 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
                             // g=0 时阈值退化为保守下界，只剪掉确定到不了 minScore 的。
                             // 全局极性模式下部分和可能变号，fabs 后的前缀
                             // 不再是严格下界，保持完整打分。
-                            const float refTarget = (float)minScore;
                             scoreRow8(v, gxP[l].ptr<float>(0), gyP[l].ptr<float>(0), strideP[l],
                                       rr + padP[l], cc0 - 2 + padP[l], minContrast2, mode,
-                                      refTarget, 0.f, s8);
+                                      refineTarget, 0.f, s8);
                             for (int dcpos = -2; dcpos <= 2; ++dcpos)
                             {
                                 const int cc = cc0 + dcpos;
@@ -4964,7 +5402,7 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
                                 {
                                     best.row = rr;
                                     best.col = cc;
-                                    best.angle = angleStart + j * angleStepEff;
+                                    best.angle = ag[l].value(j);
                                     best.score = s;
                                     best.j = j;
                                     best.js = js;
@@ -4977,9 +5415,37 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
                     }
                 }
             }
+            // HALCON：细化结果只有 best > s_l 才写入候选表；否则该候选不再向下细化。
+            if (best.score <= (double)refineTarget)
+                best.score = -1;
             next[ci] = best;
         }
 
+        if (sbmHalconQuota())
+        {
+            // HALCON 语义：中间层按 NumMatches 做分数带配额（0.8/0.9），
+            // 最终层的空间桶合并在最后统一做（HALCON_CANDIDATES_NMS.md §9）。
+            // 合并顺序必须保持“粗候选处理顺序”（ci 顺序），不能按细化后的
+            // 分数排序：HALCON 的增量配额有滞后性，先入的低分记录会在
+            // 后续高分记录抬高 cutoff 后仍被保留（rings 的 B 簇正是这样
+            // 活下来的）；按分数单调序会退化成严格 top-band。
+            std::vector<Pose> cands;
+            cands.reserve(next.size());
+            for (const Pose& p : next)
+                if (p.score >= 0)
+                    cands.push_back(p);
+            if (l > lowest0)
+                applyHalconLevelQuota(cands, l, numMatches);
+            coarse.swap(cands);
+            if (sbmDebug())
+                std::fprintf(stderr,
+                             "[dbg] refine L%d (halcon quota) -> %zu top s=%.4f\n", l,
+                             coarse.size(),
+                             coarse.empty() ? -1.0 : coarse[0].score);
+            if (coarse.empty())
+                return {};
+            continue;
+        }
         std::sort(next.begin(), next.end());
         // 大模板的细化候选预算。固定 16 对 550px 瓶盖是速度关键；但整圈
         // 搜索时同一位置常有多个角度假设（case2 稠密模型在 0°/270° 都有
@@ -4994,7 +5460,7 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
         const int refineCap =
             ((numMatches > 0) ? std::max(floorRefine, numMatches * 4) : 3000) *
             std::max(1, std::min(4, scaleCombosL));
-        const double angTol = (int)(1.5 * idxStep + 0.5) * angleStepEff + 1e-12;
+        const double angTol = 1.5 * ag[l].step + 1e-12;
         const double sTol = (sg[l].n > 1) ? 1.5 * sg[l].step : 0.0;
         const double cTol = (useAniso && cg[l].n > 1) ? 1.5 * cg[l].step : 0.0;
         std::vector<Pose> keep;
@@ -5006,8 +5472,11 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
             bool ok = true;
             for (const Pose& q : keep)
             {
+                double ad = std::fabs(p.angle - q.angle);
+                if (fullCircleModel)
+                    ad = std::min(ad, twoPi - ad);
                 if (std::fabs(p.row - q.row) <= 2 && std::fabs(p.col - q.col) <= 2 &&
-                    std::fabs(p.angle - q.angle) <= angTol &&
+                    ad <= angTol &&
                     std::fabs(p.scaleR - q.scaleR) <= sTol + 1e-9 &&
                     std::fabs(p.scaleC - q.scaleC) <= cTol + 1e-9)
                 {
@@ -5049,15 +5518,28 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
         need.reserve(coarse.size() * 27);
         for (const Pose& c : coarse)
         {
-            const bool hasA = (angleStepEff > 0 && c.j > 0 && c.j < nAngles - 1);
-            const bool hasS = (sg[lowest0].n > 1 && c.js > sg[lowest0].lo &&
-                               c.js < sg[lowest0].hi);
-            const bool hasC = (useAniso && cg[lowest0].n > 1 && c.jc > cg[lowest0].lo &&
-                               c.jc < cg[lowest0].hi);
+            const bool hasA =
+                (ag[lowest0].n > 1) &&
+                (fullCircleModel || (c.j > 0 && c.j < ag[lowest0].n - 1));
+            const bool hasS =
+                (sg[lowest0].n > 1 && c.js > 0 && c.js < sg[lowest0].n - 1);
+            const bool hasC =
+                (useAniso && cg[lowest0].n > 1 && c.jc > 0 && c.jc < cg[lowest0].n - 1);
             for (int da = hasA ? -1 : 0; da <= (hasA ? 1 : 0); ++da)
                 for (int ds = hasS ? -1 : 0; ds <= (hasS ? 1 : 0); ++ds)
                     for (int dc = hasC ? -1 : 0; dc <= (hasC ? 1 : 0); ++dc)
-                        need.push_back(ViewKey{c.j + da, c.js + ds, useAniso ? c.jc + dc : 0});
+                    {
+                        int j = c.j + da;
+                        if (fullCircleModel)
+                            j = (j + ag[lowest0].n) % ag[lowest0].n;
+                        else
+                            j = std::max(0, std::min(ag[lowest0].n - 1, j));
+                        const int js = std::max(0, std::min(sg[lowest0].n - 1, c.js + ds));
+                        const int jc = useAniso
+                                           ? std::max(0, std::min(cg[lowest0].n - 1, c.jc + dc))
+                                           : 0;
+                        need.push_back(ViewKey{j, js, jc});
+                    }
         }
         ensureViews(lowest0, need);
     }
@@ -5079,11 +5561,11 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
             continue;
 
         Pose out = c;
-        const bool hasA = (angleStepEff > 0 && c.j > 0 && c.j < nAngles - 1);
-        const bool hasS = (sg[lowest0].n > 1 && c.js > sg[lowest0].lo &&
-                           c.js < sg[lowest0].hi);
-        const bool hasC = (useAniso && cg[lowest0].n > 1 && c.jc > cg[lowest0].lo &&
-                           c.jc < cg[lowest0].hi);
+        const bool hasA = (ag[lowest0].n > 1) &&
+                          (fullCircleModel || (c.j > 0 && c.j < ag[lowest0].n - 1));
+        const bool hasS = (sg[lowest0].n > 1 && c.js > 0 && c.js < sg[lowest0].n - 1);
+        const bool hasC =
+            (useAniso && cg[lowest0].n > 1 && c.jc > 0 && c.jc < cg[lowest0].n - 1);
 
         // HALCON 的 IPFitShapeModelLeastSquares 支持 2 元（仅 row/col）：
         // 角度范围为 0、无尺度搜索的模型（如 pcb_focus）也做位置 LSQ。
@@ -5104,9 +5586,17 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
                 for (int isr = 0; isr < nS; ++isr)
                     for (int isc = 0; isc < nC; ++isc)
                     {
-                        const int j = c.j + (hasA ? ia - 1 : 0);
-                        const int js = c.js + (hasS ? isr - 1 : 0);
-                        const int jc = useAniso ? c.jc + (hasC ? isc - 1 : 0) : 0;
+                        int j = c.j + (hasA ? ia - 1 : 0);
+                        if (fullCircleModel)
+                            j = (j + ag[lowest0].n) % ag[lowest0].n;
+                        else
+                            j = std::max(0, std::min(ag[lowest0].n - 1, j));
+                        const int js =
+                            std::max(0, std::min(sg[lowest0].n - 1, c.js + (hasS ? isr - 1 : 0)));
+                        const int jc = useAniso
+                                           ? std::max(0, std::min(cg[lowest0].n - 1,
+                                                                  c.jc + (hasC ? isc - 1 : 0)))
+                                           : 0;
                         const View& vv = views[lowest0].at(viewIndex(lowest0, j, js, jc));
                         if (vv.n == 0)
                             continue;
@@ -5193,41 +5683,40 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
 
             const double nr = c.row + dy * lsqStep;
             const double nc = c.col + dx * lsqStep;
-            const double na = c.angle + da * angleStepEff;
+            double na = c.angle + da * ag[lowest0].step;
+            if (fullCircleModel)
+            {
+                na = ag[lowest0].start +
+                     std::fmod(na - ag[lowest0].start + 4.0 * twoPi, twoPi);
+                if (na >= ag[lowest0].start + twoPi)
+                    na -= twoPi;
+            }
             double nsr =
                 c.scaleR + dsr * (sg[lowest0].n > 1 ? sg[lowest0].step : 0.0);
             double nsc = useAniso
                              ? c.scaleC + dsc * (cg[lowest0].n > 1 ? cg[lowest0].step : 0.0)
                              : nsr;
-            nsr = std::max(effScaleLo, std::min(effScaleHi, nsr));
+            nsr = std::max(model.scaleMin, std::min(model.scaleMax, nsr));
             if (useAniso)
-                nsc = std::max(effAnisoLo, std::min(effAnisoHi, nsc));
+                nsc = std::max(model.anisoMin, std::min(model.anisoMax, nsc));
             else
                 nsc = nsr;
 
             if (nr >= rLo[lowest0] && nr <= rHi[lowest0] && nc >= cLo[lowest0] &&
                 nc <= cHi[lowest0])
             {
-                // HALCON 在**训练侧**对每个预生成视图做过 LSQ 位姿校正
-                // （IPFitShapeModelLeastSquares，见 IPSFinishShapeModelSub），
-                // 查找侧只解 2~5 元并直接采用。我们没有训练侧视图校正，
-                // 因此用连续位姿重打分作为等效校验：重算分数不低于离散分数
-                // 才接受 LSQ 位姿（A/B：去掉后 mean angle 0.97°→1.41°）。
-                const float sCont =
-                    scoreContinuous(model.levels[lowest0].points, gxP[lowest0],
-                                    gyP[lowest0], strideP[lowest0], nr, nc, na, nsr, nsc,
-                                    padP[lowest0], minContrast2, mode,
-                                    subSpec.maxDeformation);
-                if (sCont >= c.score)
-                {
-                    out.row = nr;
-                    out.col = nc;
-                    out.angle = na;
-                    out.scaleR = nsr;
-                    out.scaleC = nsc;
-                    out.score = sCont;
-                    out.lsqTrust = (ok || lsqMoved);
-                }
+                // HALCON 的 IPFitShapeModelLeastSquares 只把 (row,col,angle,
+                // scale,aniso) 更新为连续位姿，**不修改记录 +56 的 score**
+                // （反编译 13373 的调用只传位姿字段；cap_s090 的 golden score
+                // 0.921259339 与 L0 离散候选分数完全相等，探针已验证）。
+                // 因此输出用 LSQ 位姿 + 该层离散分数，不做连续重打分。
+                out.row = nr;
+                out.col = nc;
+                out.angle = na;
+                out.scaleR = nsr;
+                out.scaleC = nsc;
+                out.score = c.score;
+                out.lsqTrust = (ok || lsqMoved);
             }
         }
         if (out.score >= minScore)
@@ -5259,6 +5748,21 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
         {
             p.row *= levelFactor;
             p.col *= levelFactor;
+        }
+    }
+
+    if (sbmHalconQuota())
+    {
+        // HALCON 最终层合并：空间桶（含 3×3 邻域）只保留最高分记录，
+        // 再由 NumMatches 分数带兜底（HALCON_CANDIDATES_NMS.md §9.4）。
+        double cellH = 0, cellW = 0;
+        if (halconMergeCell(model, top - 1, cellH, cellW))
+        {
+            halconFinalBucketMerge(finalPoses, cellH, cellW);
+            applyHalconLevelQuota(finalPoses, 0, numMatches);
+            if (sbmDebug())
+                std::fprintf(stderr, "[dbg] halcon merge cell=%.2fx%.2f -> %zu\n",
+                             cellH, cellW, finalPoses.size());
         }
     }
 

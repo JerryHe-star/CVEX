@@ -1,6 +1,6 @@
 # HALCON 20.11 形状匹配 vs 本实现：逐项对照
 
-> 日期：2026-11-07
+> 日期：2026-11-08
 > 范围：`create_shape_model` / `find_shape_model`（含 scaled / aniso）的完整链路。
 > 不含平面可变形匹配（`planarDeformMatch.cpp`）与 NCC（`nccMatch.cpp`），这两块另有文档。
 > HALCON 版本：20.11 x64（`halcon.dll`），RVA 均相对模块基址。
@@ -34,12 +34,13 @@
 | 模型侧亚像素 | 3×3 幅值二次曲面，沿梯度方向，`\|t*\|>1.5` 放弃 | `gradientSubpixel` | **一致** |
 | 细化 | `IPThinning`（CIPSkel.c） | `regionMorphology::Thinning` 逐像素复刻 | **一致**（117 组输入 0 差异） |
 | 滞后 | low 阈值 NMS → 细化 → high→low 8 邻域生长 | 同序 | **一致** |
+| min_size 过滤 | 细化后 8 连通段面积 `< (min_size>>L)` 或无 high 像素的段丢弃（`sub_1823D7100`，`sub_1823F3820` 自动估） | 同（`autoMinSizeFromThin` + `filterSmallSegments`） | **bigModel2 逐层点数完全一致**；wire 因 auto Contrast low 偏差 4 vs 5 |
 | 点缩减 | `Optimization` 按细化面积选 stride 1/2/3/4 | 同规则 | **一致** |
-| 模型点坐标 | XLD 轮廓，像素中心 `+0.5`；3 度分叉点重复 3 次 | 同 | **一致**（wire 774/393/172/60 vs 777/390/172/61） |
-| auto Contrast | 阈值稳定性扫描（`sub_1823EDC80`） | 逐行复刻 | **25/25 一致** |
+| 模型点坐标 | XLD 轮廓，像素中心 `+0.5`；3 度分叉点重复 3 次 | 同 | **一致**（bigModel2 609/304/151/75/36/16 完全相同） |
+| auto Contrast | 阈值稳定性扫描（`sub_1823EDC80`） | 逐行复刻 | **25/25 的 MinContrast 一致**；low 端少数模板仍有偏差（wire 1 vs 17） |
 | auto MinContrast | `IPEstimateNoise`（foerstner → immerkaer）+ `round(2.5σ)` | 逐行复刻 | **25/25 一致** |
-| auto NumLevels | `floor(log2(max_extent))−2`；另有 `IPEstimateShapeModelLevels` 距离变换判据 | 只用前者 | **有差异**（wire 5 vs 4 层） |
-| auto AngleStep | `acos(1−2/R²)`，钳制 ≤ π/16 | `2/R`，钳制 [0.25°,15°] | **一阶近似差 ~1.2%** |
+| auto NumLevels | `IPEstimateShapeModelLevels`：尺度预处理 + 逐层区域 + 像素中心放大 + chamfer DT + 椭圆轴判据 | 已逐行复刻（`estimateHalconLevelsImage`） | **8/8 模板一致**（含 cap 0.8、brake 0.3） |
+| auto AngleStep | `acos(1−2/R²)`，钳制 ≤ π/16 | 同式（`autoAngleStep`） | **一致**（cap 0.007257 vs 0.007255） |
 | 视图生成 | **训练期**按 (angle, scale, aniso) 预生成点集 + 每视图 LSQ 校正 | **查找期**按请求角度解析旋转（`makeView`） | **机制不同** |
 | 视图点记录 | 16B：整数偏移 + float 法向，偏移 `cvtss2si(x−0.5)` | 整数偏移（行 round、列 floor）+ float 法向 | **取整细节待闭环** |
 | 搜索侧梯度 | 两平面 **int32**，stride=width，RL + `vmaskmovps`，内核里 `vcvtdq2ps` | 两平面 **float32**，padded，replicate 边界 | **数值等价，内存布局不同** |
@@ -50,8 +51,8 @@
 | 顶层扫描 | 按行/RL 段扫描，分数图取局部极大 | 按视角逐行扫 + 3×3 局部极大 | **结构等价** |
 | 候选管理 | `HMatchInfoList`（136B/条），每层插入排序 | `vector<Pose>` + 排序 + 按位置轮转 | **策略不同** |
 | 逐层细化 | 5×5 位置（粗层×2 ±2）、角度 ±1 档（环形回绕）、尺度 ±1 档 | 同位置/角度/尺度，角度越界跳过 | **基本一致** |
-| 亚像素 | 27/81/243 个离散分数 + 二次曲面 LU 解 2~5 元；无连续重打分 | 同网格 + `fitQuadraticND`；**另加连续位姿重打分** | **多一步校验** |
-| 训练侧视图 LSQ | 每个预生成视图求 `(x,y,angle,scale,aniso)` 校正 | 未复刻，用连续重打分补偿 | **已知差异** |
+| 亚像素 | 27/81/243 个离散分数 + 二次曲面 LU 解 2~5 元；输出分数不变 | 同网格 + `fitQuadraticND`；LSQ 位姿 + 离散分数（2026-11-08 起） | **一致** |
+| 训练侧视图 LSQ | 每个预生成视图求 `(x,y,angle,scale,aniso)` 校正 | 未复刻（不再用连续重打分补偿） | **已知差异** |
 | 结果 NMS | `HRectangleOverlap` 旋转矩形 + AABB 预筛，组内 + 跨模型两轮 | 精确凸多边形交集 / min(面积)，一轮 | **语义一致，细节不同** |
 
 ---
@@ -93,6 +94,9 @@ HALCON 不是分位数，也不是 Otsu，而是**按阈值扫描轮廓的稳定
 6. `IPCheckShapeModelParams` 先 mode 0（percent 20），失败才 mode 1；
    `σ0==0` 时取第二输出 `σ1`；两者失败 `σ=-1`；
 7. `minContrast = round(2.5·max(σ,1))`，再钳到 `contrastLow`。
+8. 参数语义：只有字符串 `'auto'` 走上面的估计；数值（含 0）是字面值。
+   本实现用 `minContrast < 0` 表示 auto、`>= 0` 表示字面值；221 套件的
+   `halcon_ref` 默认是 `0`，因此对比时也传字面 0。
 
 本实现：[estimateNoiseHalcon](shapeMatch.cpp#L387)，噪声在**模板 bbox** 上估计
 （不是整幅原图，也不按 alpha 域）。25 个模板 `min_contrast` **25/25 一致**；
@@ -101,23 +105,54 @@ HALCON 不是分位数，也不是 Otsu，而是**按阈值扫描轮廓的稳定
 
 ### 2.3 auto NumLevels
 
-- HALCON `create_shape_model` 主流程（反编译 `decompiled.c:1085-1106`）：
-  `maxLevels = floor(log2(max_extent))`，auto 时 `levels = maxLevels − 2`
-  （`maxLevels ≤ 3` 时取 1）。本实现同式（[shapeMatch.cpp:2872-2878](shapeMatch.cpp#L2872-L2878)）。
-- HALCON 另有 `IPEstimateShapeModelLevels`：用距离变换 + 椭圆轴估计
-  “最细结构能保留几层”。本实现**未复刻**。
-- 实测差异：wire 模板 HALCON 4 层、我们 5 层（第 5 层只有 13 点）。
-  这会影响粗层候选生成，是当前已知差异之一。
+HALCON 主流程先给 `floor(log2(max_extent))−2`，再由
+`IPEstimateShapeModelLevels`（0x23F3C80）用距离变换收窄。2026-11-08
+逐行闭环后的完整语义：
+
+1. **尺度预处理**：`s = scaleMin`；若 `anisoMin != 0` 则 `s = min(anisoMin, scaleMin)`。
+   图像按**原始** `sRow/sCol` 做 `IPImageTransform`（缩放到 `round(w·sCol)×round(h·sRow)`，
+   各向异性时行列分别缩）。对比度与 min_size 的调整另用等效尺度：
+   `s>1` → `Contrast /= s` 且等效尺度置 1；`0.6<s<0.7` → 等效尺度线性映射到
+   `[0.6,1]`；`0.7≤s≤1` → 等效尺度置 1（**图像仍然按 s 缩放**）；
+   `s≤0.6` → 保持。`min_size` 乘以等效尺度。
+2. **逐层区域**：`IPThresholdToRL`（0x23E6500）在缩放后的模板上逐层
+   low 阈值 NMS → `IPThinning` → 8 连通段过滤：段面积 `>= min_size>>L`
+   且段内存在 `>= high` 的像素。最外一圈先 `HRLClipp(1,1,H-2,W-2)`。
+   任一层面积 `<4` 即截断。
+3. **判据**：`Rgeo = sqrt(π·Ra·Rb)` 由 L0 区域的等效椭圆（`HRLEllipseAxis`）给出；
+   第 L 层区域回放大到 L0 用**像素中心**约定 `r·2^L + 2^(L-1)`（单像素，
+   不是块放大）；`HRLDistanceTransform(...,3,0)` 是 int4 chamfer-3-4 距离
+   （公开 `distance_transform('chamfer-3-4')` 可逐值复现）。在 L0 区域**全部**
+   像素上采样 `S=ΣDT`、`C=像素数`；`S/(C·Rgeo) > 0.1` 时返回 L。
+
+本实现 [estimateHalconLevelsImage](shapeMatch.cpp#L2893) 复刻以上全部步骤；
+min_size 的自动值来自 `sub_1823F3820`（0x23F3820）：对 L0 细化区域做
+8 连通分段，按面积升序累计，取累计面积首次 `>= 3%` 的段，`min_size` =
+前一段面积 + 1（下限 4；3% 落在最小段时取 4）。该值在
+[extractEdgesHalcon](shapeMatch.cpp#L2472) 里按 `min_size >> level` 过滤。
+
+实测层数（2026-11-08，同一模板/参数）：
+
+| 模板 | HALCON | 本实现 |
+|---|---:|---:|
+| 合成十字 256 | 5 | 5 |
+| cap（plain） | 6 | 6 |
+| cap（scale 0.8–1.2） | 5 | 5 |
+| bigModel2 | 6 | 6 |
+| wire | 4 | 4 |
+| case2 | 4 | 4 |
+| brake（plain） | 5 | 5 |
+| brake（scale 0.3–0.5） | 3 | 3 |
 
 ### 2.4 auto AngleStep
 
 - HALCON：`acos(1 − 2/R²)`，即“最远模型点移动 2px”的**精确**圆心角；
-  上限 `π/16`（11.25°），逐层翻倍。
-- 本实现：`2/R`（一阶近似），钳制 [0.25°, 15°]，逐层 stride 翻倍
-  （[autoAngleStep](shapeMatch.cpp#L2696)）。
-- 两者在 R=24 时：`acos` 给 0.08271 rad，`2/R` 给 0.08368 rad，差 1.2%。
-- 模型角度范围会向外扩半个步长（HALCON `get_shape_model_params` 实测行为），
-  本实现相同（[shapeMatch.cpp:3098-3108](shapeMatch.cpp#L3098-L3108)）。
+  上限 `π/16`，只消费第 0 层，粗层 `min(π/16, 2×prev)`。
+- 本实现：[autoAngleStep](shapeMatch.cpp#L2696) 同式；不再乘 `scaleHi`，
+  也不再有 0.25° 下限。模型头与 golden 对齐：cap 0.007257 vs 0.007255、
+  case2 0.026687 vs 0.026566。
+- 整圈模型：`start=angleStart`、`extent=2π`，**不扩半步**；非整圈才
+  `start−=0.5·step`、`extent+=step`（HALCON `get_shape_model_params`）。
 
 ### 2.5 auto Optimization
 
@@ -159,7 +194,7 @@ case2 608→1、印刷瓶盖 22306→4，四项全部一致。
 
 - HALCON 顺序：low 阈值 NMS → `IPThinning` → 以 high 为种子、在 low 的细化
   轮廓内做 8 邻域生长（`sub_1823F1660` / `sub_1823F0C80`）。
-- 本实现 [extractEdgesHalcon](shapeMatch.cpp#L2401)：同序；
+- 本实现 [extractEdgesHalcon](shapeMatch.cpp#L2472)：同序；
   细化调用 [thinMaskDispatch](shapeMatch.cpp#L2346)，内部是
   `regionMorphology::Thinning`——按 `CIPSkel.c` 逐像素复刻的 `IPThinning`
   （0/1/2 网格、8 邻域两趟删除、4 邻域提升、2×2 角点预清理、楼梯端点清理）。
@@ -168,7 +203,7 @@ case2 608→1、印刷瓶盖 22306→4，四项全部一致。
 
 ### 3.4 轮廓采样与点表
 
-本实现 [extractEdgesHalcon](shapeMatch.cpp#L2401)：
+本实现 [extractEdgesHalcon](shapeMatch.cpp#L2472)：
 
 ```
 findContours(RETR_LIST, CHAIN_APPROX_NONE)
@@ -186,10 +221,17 @@ HALCON 的 out40 点表是 16B 记录 `{x, y, dr, dc}`（float），来自细化
 
 - 3 度分叉像素会被每个分支各收录一次。dump 实测 wire L0：649 个不同像素、
   777 条记录，64 个 3 度像素 ×3，其余 ×1（度分布 2:583、3:64、1:6）。
-- 本实现原来按像素去重，复刻后 wire 各层点数
-  **774/393/172/60** vs HALCON **777/390/172/61**（改前 648/322/148/60）。
-- bigModel2 各层 **618/306/151/75/36/16** vs HALCON **609/304/151/75/36/16**；
-  整体平移后最近邻误差 **0.02–0.04px**。
+- **min_size 过滤**（2026-11-08 起）：`IPShapeModelExtractLevelPoints`
+  对细化区域做 8 连通分段，段面积 `< (min_size >> level)` 或段内无
+  `>= high` 像素的段整段丢弃（`sub_1823D7100`，过滤点在细化之后、
+  XLD 采样之前）。这解释了粗层点数下降：
+  bigModel2 各层 **609/304/151/75/36/16**，与 HALCON **逐层完全相同**；
+  wire **771/397/182/70** vs HALCON **777/390/172/61**（我们的 auto
+  Contrast low=1，HALCON=17，导致 auto min_size 4 vs 5）；
+  case2 **581/283/121/42** vs **584/284/131/54**。
+- cap 的点数仍是 3431 vs HALCON 2424：本实现默认把 PNG alpha 作为模板域，
+  HALCON 的 `ReadImage` 不消费 alpha；这是产品侧的 mask 语义差异，
+  不是点提取公式差异。
 
 > 平移量是每层坐标原点约定差 `δ_l = 1 − 0.5/2^l`：
 > HALCON 用 `cx=(center+0.5)/2^l−0.5` 的 +0.5 中心约定，我们用 `(w−1)/2`。
@@ -233,7 +275,7 @@ offsetC =  cos(a)·col·scaleC + sin(a)·row·scaleR
 |---|---|---|
 | 视图生成时机 | 训练期，全部预生成 | 查找期，按需生成并缓存 |
 | 内存 | 视角数 × 点数 × 16B | 只存当前层用到的视图 |
-| 离散视角误差 | 训练期 LSQ 校正 | 亚像素阶段连续重打分补偿 |
+| 离散视角误差 | 训练期 LSQ 校正 | 未复刻（2026-11-08 起不再用连续重打分补偿） |
 | 宽角度启动成本 | 建模慢、查找快 | 建模快、查找按需付 `makeView` |
 
 这是**结构性差异**，不是参数差异。我们的 `makeView` 解析旋转在数学上更连续，
@@ -307,6 +349,14 @@ score = metric(sum) / n               // 分母恒为 n，未通过阈值的点�
 位置，221 指标也更差。最终逐轴语义需要 dump HALCON 视图的 16B
 偏移记录来闭环（§7 第 2 条）。
 
+> 上表是旧网格（请求区间重新离散）下的 A/B。2026-11-08 改成模型网格
+> + auto levels 后，当前实现为 64.71% / 198 / 1.19px。
+> **复核更新**：两轴 round 在 auto levels 修复后 selftest 已 **PASS**
+> （合成尺度 0.8492 / score 0.9985），221 为 recall **62.13%**、
+> accurate **232**、mean pos **0.89px**、find 6327ms；行 round/列 floor
+> 仍为 64.71% / 198 / 1.19px。两轴 round 明显更适合“位置精度”，
+> 但召回更低；尚未用 HALCON 视图 16B 偏移记录闭环，默认不改。
+
 ### 5.4 贪心早停
 
 HALCON（`Greediness.analysis.md`，已确证）：
@@ -319,28 +369,44 @@ thr(k) = min(k·s, k·e + (s−1)·n)     // k = 0, 8, 16, …, n
 
 - `k < (1−g)n`：宽容期，阈值多为负，几乎不剪枝；
 - `k ≥ (1−g)n`：要求运行平均分 ≥ s。
-- 每模型目标分数 `s = MinScore · pow(0.9 + 0.1·y, NumLevels−1)`；
-  `y` 的确切语义尚未完全闭环。
+- 阈值已闭环（2026-11-08 运行时探针）：
+  `s_l = MinScore · pow(0.9 + 0.1·Greediness, l)`，`l` 为 0-based 层号；
+  顶层用 `l = NumLevels(model)−1`，细化到层 l 时用该层指数重算。
 
 本实现 [scoreRow8](shapeMatch.cpp#L3841) 同式，每 8 点检查；
 细化阶段固定 `greediness=0`（保守下界，避免剪掉“粗层低、细层反超”的真候选）；
-顶层粗阈值取 `s = MinScore·pow(0.9+0.1·MinScore, levels−1)`，并钳到
-`[0.30, MinScore]`（[shapeMatch.cpp:4622-4631](shapeMatch.cpp#L4622-L4631)）。
+顶层与细化阈值均按上式（[shapeMatch.cpp:5036-5038](shapeMatch.cpp#L5036-L5038)、
+[shapeMatch.cpp:5290-5291](shapeMatch.cpp#L5290-L5291)、
+[shapeMatch.cpp:5400](shapeMatch.cpp#L5400)）。
 
-### 5.5 顶层扫描与候选管理
+#### 5.5 顶层扫描与候选管理
 
 | 项 | HALCON | 本实现 |
 |---|---|---|
+| 候选来源 | 顶层全图扫描 append，之后**细化级联**逐层写入存活候选（不是每层独立扫描） | 顶层 ScoreMap 局部极大，再逐层细化；2026-11-08 起按层阈值淘汰 |
 | 顶层分数图 | 按行/RL 段扫描，内核内归一化/阈值 | 按视角逐行扫，写 `scoreMap` |
-| 局部极大 | 未在反编译中看到显式 3×3 NMS | 3×3 `>=` 局部极大 + 粗阈值 |
-| 候选表 | `HMatchInfoList`（136B/条），每层插入排序 | `vector<Pose>` + 排序 |
-| 名额 | 未见显式全局名额 | `candCap=max(800,8N)`；细化下限按点数/角度分档 |
+| 局部极大 | 结果 RL 只含过阈值点；同一视图内 append 点无 4 邻接（等价 3×3 局部极大） | 3×3 `>=` 局部极大 + 粗阈值 |
+| 顶层阈值 | `MinScore·(0.9+0.1·Greediness)^(NumLevels−1)`（实测，误差<1e-4） | 同左（2026-11-08 起）；此前用 MinScore 当 G 且钳到 0.30 |
+| 逐层阈值 | 细化到层 l 用 `MinScore·(0.9+0.1·G)^l`，best 不达标即淘汰 | 同左（2026-11-08 起） |
+| 候选表 | `HMatchInfoList`（136B/条，初始 5000，+5000/翻倍） | `vector<Pose>` + 排序 |
+| 空间去重 | 空间哈希（单元=模型 bbox，双向链），下一层收敛；最终层同桶 3×3 邻域只留最高分 | 默认复刻最终层桶邻域合并（`SBM_HALCON_QUOTA=0` 回退旧路径） |
+| 名额 | **NumMatches 逐层配额**：块 > NumMatches 时按第 N 名 × 0.8（层>1）/0.9（层≤1）截断（2026-11-08 闭环） | 同左（2026-11-08 起默认） |
 | 角度分段 | 查询范围按 2π 分 1–3 段与模型范围求交 | 单一线性网格，不做环形回绕 |
-| 位置轮转 | 无 | `pickByPosition`：4px 格先发最高分，再发次高 |
+| 候选细化 | 位置 5×5 + 角度/尺度/aniso ±1 档（≤27 组合） | 同左 |
 
-我们的 `pickByPosition` 是为宽角度（0–360°）加的：同一位置会有几十个角度副本，
-纯按分数截断会让少数目标吃光名额。HALCON 用 `HMatchInfoList` 的插入/排序
-策略，没有这个“位置轮转”概念，但两者都保证同位置多角度假设不会被过早全剪。
+我们的 `pickByPosition` 是为宽角度（0–360°）加的经验配额；HALCON 用
+`HMatchInfoList` + 空间哈希/层间收敛，没有这个“位置轮转”概念。
+逐层阈值、候选写入的两个入口、NMS 触发条件的完整分析见
+[HALCON_CANDIDATES_NMS.md](HALCON_CANDIDATES_NMS.md)。
+
+2026-11-08 补：HALCON 的 **NumMatches 是搜索预算**（文档明确写“逐层
+reject less promising matches based on NumMatches”），反编译为逐层
+分数带配额（第 N 名 × 0.8/0.9）+ 最终层空间桶邻域合并，已用探针候选流
+精确复现（L2 22/218、L1 18/139）。2026-11-08 起默认启用
+（`SBM_HALCON_QUOTA=0` 回退）的 221 A/B：
+extra 316→194、precision 52.55%→64.21%，matched 350→348、
+accurate 200→201。rings model1 自身仍差（我们顶层候选在对称位置的
+角度多样性更高，12 vs 6，配额把弱簇剪掉），属于顶层候选生成差异。
 
 ### 5.6 逐层细化
 
@@ -363,33 +429,43 @@ HALCON：
 
 本实现：
 
-1. 同样取 27/81/243 个分数（[shapeMatch.cpp:5082-5141](shapeMatch.cpp#L5082-L5141)）；
-2. [fitQuadraticND](shapeMatch.cpp#L4141)：利用 3 进制网格的正交性直接求
+1. 同样取 27/81/243 个分数（[shapeMatch.cpp:5445-5504](shapeMatch.cpp#L5445-L5504)）；
+2. [fitQuadraticND](shapeMatch.cpp#L4396)：利用 3 进制网格的正交性直接求
    二次项系数，LDL^T 检查正定，`|Δ|≤0.501` 才接受；
 3. 失败时逐轴 `parabPeak` 兜底；
-4. **额外**用连续位姿 `scoreContinuous` 双线性重打分，分数不低于离散分数
-   才接受 LSQ 位姿（[shapeMatch.cpp:5205-5225](shapeMatch.cpp#L5205-L5225)）。
+4. 2026-11-08 起与 HALCON 一致：**采用 LSQ 位姿，分数保留该层离散候选分数**，
+   不做连续位姿重打分（原 `scoreContinuous` 已删除）。
 
-为什么保留这“多出来的一步”：HALCON 在训练期对每个预生成视图做过 LSQ 校正，
-查找侧只解 2~5 元并直接采用；我们没有训练期校正，如果也直接采用离散 LSQ，
-A/B 显示 mean angle 从 0.97° 退化到 1.41°。连续重打分是**等效校验**，
-不是 HALCON 原语。A/B（旧基线）：
+HALCON 的记录 +56（score）不随 LSQ 改变，有两处运行时证据：
 
-| 配置 | recall | mean pos | mean angle | find |
-|---|---:|---:|---:|---:|
-| 连续重打分（保留） | 60.85% | 1.15px | **0.97°** | 2287ms |
-| 去掉连续重打分 | 60.66% | **1.13px** | 1.41° | **2145ms** |
+- LSQ 调用 `IPMatchShape.c:13373` 只传 `+16/+24/+32/+40/+48/+72`（row/col/
+  angle/scale/aniso 与保留字段），不传 +56；
+- cap_s090 golden score `0.921259339` 与探针抓到的 L0 候选分数
+  `0.921259` 完全相等；brake bike 01 的 L0 候选 `0.6998` 与 golden
+  `0.699809447` 也完全相等。
 
-因此保留连续重打分；它换来的是角度精度，代价约 140ms。
+A/B（2026-11-08，新逐层阈值基线）：
+
+| 配置 | recall | accurate | mean pos | mean angle | mean dscore | find |
+|---|---:|---:|---:|---:|---:|---:|
+| 连续重打分（旧） | **64.71%** | 198 | **1.19px** | **1.28°** | 0.0203 | ~7.0–8.3s |
+| LSQ 位姿+离散分数（当前） | 64.34% | **200** | 1.22px | 1.30° | **0.0032** | ~8.3–8.9s |
+
+分数一致性（dscore）提升约 6 倍，accurate +2，brake bike matched 4→6；
+matched −2、recall −0.37pp。剩余差距来自训练侧视图 LSQ 未复刻（见 §4.1/§7）。
 
 ### 5.8 结果 NMS
 
-- HALCON：`HRectangleOverlap`（旋转矩形）+ AABB 预筛；组内一轮 + 跨模型一轮；
-  `HQSort` 多键（`+0x40`、score、`+0x10`）。
-- 本实现：[rectOverlapRatio](shapeMatch.cpp#L4325) 精确凸多边形裁剪，
-  交集面积 / 较小矩形面积；按 score 降序、`NumMatches` 截断，**只有一轮**
-  （[shapeMatch.cpp:5259-5292](shapeMatch.cpp#L5259-L5292)）。
-- 语义一致（`MaxOverlap` 定义相同），差异在轮次和 tie-break 键。
+- HALCON：`IPRemoveOverlappingMatches`（旋转矩形 + AABB 预筛），**条件执行**：
+  组内/跨模型分支取决于多模型、角度段、层号差等（`a35<=1` 时跳过最终跨模型
+  NMS）。单模型单段的简单搜索在我们的探针中 0 次调用；`MaxOverlap` 在这些
+  路径上由候选局部极大/细化阈值承担。输出前 `score` 排序 → `NumMatches`
+  截断 → 多键稳定排序。
+- 本实现：[rectOverlapRatio](shapeMatch.cpp#L4670) 先 AABB 预筛，再精确凸
+  多边形裁剪，交集面积 / 较小矩形面积；按 score 降序、`NumMatches` 截断，
+  **只有一轮、每次 find 都执行**（[shapeMatch.cpp:5700-5733](shapeMatch.cpp#L5700-L5733)）。
+- 语义一致（`MaxOverlap` 定义相同），差异在**触发条件**、轮次和 tie-break 键。
+  详见 [HALCON_CANDIDATES_NMS.md](HALCON_CANDIDATES_NMS.md)。
 
 ---
 
@@ -409,29 +485,37 @@ A/B 显示 mean angle 从 0.97° 退化到 1.41°。连续重打分是**等效�
 | 灰度公式 | 44 张彩图 / 2358 万像素 | **0 差异** |
 | 模型梯度刻度 | `IPB3I2SobelXYOffs(...,2,...)` | 内部像素 100% 一致（边界舍入另计） |
 
-### 6.2 221 案例回归（2026-11-07，当前偏移规则）
+### 6.2 221 案例回归（2026-11-08，min_size + 图像版 auto NumLevels）
 
-- recall **61.03%**（旧基线 58.46%）
-- matched **332**，accurate **191**，precision **56.95%**
-- mean pos **1.13px**
-- mean angle **1.35°**；剔除唯一的对称歧义案例（src_dst Dst10）后 **0.17°**
-- find 总耗时 **2405ms**，**0 error**
+- recall **64.71%**（上一轮 HALCON 网格版 63.97%，旧基线 61.03%）
+- matched **352**，accurate **198**，precision **53.17%**
+- mean pos **1.19px**
+- mean angle **1.28°**；Dst10 的 180° 对称歧义把均值拉高，剔除后 **0.18°**
+  （上一轮剔除 Dst10 为 0.20°）
+- find 总耗时 **7210ms**（HALCON golden 同套件合计 **6873ms**），**0 error**
 
-补充：两轴 round 变体在 221 上是 61.58% / 335 / 218 / 0.97px，
-但它在合成尺度图上把真值 0.85 锁成 0.90（score 0.69），
-`matchTest --selftest` 直接失败，因此不采用（见 §5.3）。
+scaled 子集：case2 的 6 个 scaled/aniso 场景全部 ok；test_scale_rot 4/4；
+cap_s090/r25 仍 0 匹配（粗层峰偏，未做经验补偿）；brake bike 现在与
+HALCON 一样用 3 层（之前 5 层），部分场景开始命中（11 个里 5 个有匹配），
+总耗时 300–380ms/例，仍快于 HALCON 的 300–670ms/例。
+
+与上一轮相比：33 个变差/45 个变好（相对更旧的 baseline）；相对上一轮
+HALCON 网格版是 15 个变差/13 个变好，整体 matched +4、recall +0.74pp、
+mean pos 1.21→1.19、剔除 Dst10 的角度 0.20→0.18°。变差集中在
+pcb_focus 的 acc−1（亚像素位置小幅变化）与 wire（auto Contrast low
+偏差导致 min_size 4 vs 5，属已知的 auto Contrast 未闭环项）。
 
 ### 6.3 1105 电池托盘（360°，min-score 0.5，各取 50 个匹配，角度按 180° 对称折算）
 
 | 模板 | 平均角误差（mod 180°） | 中位角误差 | 我们 / HALCON 匹配数 |
 |---|---:|---:|---:|
-| bigModel1 | 0.23° | 0.15° | 50 / 80 |
-| bigModel2 | 0.18° | 0.18° | 41 / 46 |
-| bigModel3 | 0.93° | 0.67° | — |
-| bigModel4 | 2.29° | 1.41° | — |
+| bigModel1 | 0.34° | 0.19° | 50 / 50 |
+| bigModel2 | 0.45° | 0.29° | 50 / 46 |
+| bigModel3 | 1.11° | 1.06° | — |
+| bigModel4 | 2.78° | 1.59° | — |
 
-bigModel3/4 是弱纹理/重复纹理模板，位置配对本身存在歧义；bigModel1 的
-HALCON 匹配数包含较多重复/弱匹配。
+bigModel1/2 为 2026-11-08 复测（`cmp_1105.py --auto-halcon`）；bigModel3/4
+沿用上一轮测量。bigModel3/4 是弱纹理/重复纹理模板，位置配对本身存在歧义。
 
 ### 6.4 速度（历史同机基准，Ryzen 7 5800H，16 线程）
 
@@ -448,25 +532,64 @@ HALCON 匹配数包含较多重复/弱匹配。
 
 ## 7. 已知差异清单（按影响排序）
 
-1. **训练期视图 LSQ**：HALCON 对每个预生成视图求 `(x,y,angle,scale,aniso)`
-   校正；我们未复刻，改用亚像素连续重打分（A/B 见 §5.7）。
-2. **视图偏移逐轴取整**：HALCON 用 `cvtss2si(x−0.5)`；我们当前是
-   “行 round、列 floor”。两轴 round 会在合成尺度图上锁错尺度，
-   两轴 floor 的 221 指标更差；最终语义需要 dump HALCON 视图的
-   16B 偏移记录来闭环（§5.3）。
-3. **auto NumLevels**：`IPEstimateShapeModelLevels` 的距离变换/椭圆轴判据
-   未复刻；wire 5 层 vs HALCON 4 层。
-4. **候选管理**：HALCON `HMatchInfoList` 136B/条、每层插入排序、
-   角度范围 1–3 段求交；我们用 vector + 位置轮转 + 单一线性格。
-5. **打分数值细节**：HALCON int32 梯度 + 内核内转换、RL/掩码边界；
+1. **视图构造/坐标约定（当前主要缺口，2026-11-08 两次更正）**：
+   - ✅ 默认路径**不预生成视图**：运行时 `byte_183CAD600=0`；benchmark
+     参数创建 brake 模型时 `IPShapeModelGenerateView` 只被调用 9 次
+     （3 层 × {0,±step}，scale=1，dRow..dAniso 全 0）。搜索时按需构造视图，
+     与我们的 `makeView` 同架构；“训练期视图 LSQ”不是默认路径的一部分。
+   - ✅ 查找侧点变换的取整已反编译（`sub_1823A7180`，
+     `IPMatchShape.c:5437/5725`）：
+     `offset = cvtps_epi32(rotated − 0.5)`，两轴都是 floor。
+   - 我们的 `makeView` 是“行 round、列 floor”，且模型点坐标与 HALCON 差
+     逐层平移 `δ_l = 1 − 0.5/2^l`（L0 561 vs 540 点，89% 点在 0.5px 内）。
+   - A/B：把点平移 δ_l 并两轴 floor 后，brake bike 06 的第 2 名与 HALCON
+     对齐（我们 `0.6535 @ (273.37,530.66,123.20°)` vs HALCON
+     `0.6490 @ (273.31,530.82,123.27°)`），ground truth 5/5；但 selftest
+     “角度误差 <0.5°”1 项失败，且 #1/#3 仍不同，因此**未采用**。
+   - 近简并姿势上的分数差仍是 0.01–0.04 且随角度变号
+     （bike06：HALCON H1 `0.7181` vs 我们 `0.6708`；HALCON 的我们位姿
+     `0.6759` vs 我们 `0.707–0.720`），机制尚未完全闭环。
+   > 更正：早先“注入 HALCON 点表后 0.6818→0.7273”的实验是在受限
+   > 角度/尺度下做的，create 参数不同导致**模型不同**（层数/网格），
+   > 不能作为证据，该结论已撤销；完整 benchmark 模型下注入只 +0.013。
+2. **模型点表小缺口**：brake 模板（benchmark scaled 模型）L0 561 vs
+   我们 540 点；按逐层原点约定对齐后 89% 点在 0.5px 内（L1 77%、
+   L2 79%）。在完整 benchmark 模型上注入 HALCON 点表只把 top-1 分数
+   从 0.707 提到 0.720、**位姿不变**，因此它是 ~0.01 级的小项。
+   逐点对齐仍有价值（`IPShapeModelExtractLevelPoints` 的亚像素定位与
+   thinning/min_size 区域），但不是当前主要矛盾。
+3. **视图偏移逐轴取整（与第 1 条合并）**：HALCON 的精确公式已确认是
+   `cvtps_epi32(x−0.5)`（两轴 floor）；我们保持“行 round、列 floor”。
+   历史 A/B：两轴 round selftest PASS、221 accurate 232 / pos 0.89px
+   但 recall 62.13%；两轴 floor selftest FAIL。δ_l+floor 组合也因 selftest
+   角度项失败未采用。默认暂不改。
+4. **auto Contrast 的 low 端在少数模板上偏差**：25 模板 MinContrast 是
+   25/25，但 Contrast low 未做全量 oracle；wire 的 create 自动值是
+   17/18，我们给 1/18，导致 auto min_size 4 vs HALCON 5、模型点
+   771/397/182/70 vs 777/390/172/61。这属于 auto Contrast 机制
+   （0x23EDC80）尚未逐行闭环的部分，不是 min_size 公式的问题。
+5. **cap_s090/r25 的宽尺度范围**：粗层位置峰偏 1–2 个粗层像素，
+   5×5 细化窗覆盖不到真峰；按用户要求不做窗口/候选 bin 经验补偿，
+   在 HALCON 语义内仍未闭环。
+6. **候选管理**：HALCON 是“顶层全图扫描 + 细化级联”——顶层 SIMD 核
+   append 到 `HMatchInfoList`，之后每层只把 best > s_l 的细化候选取入表，
+   逐层收敛（不是每层独立全图扫描）；2026-11-08 已按实测阈值
+   `s_l = MinScore·(0.9+0.1·Greediness)^l` 对齐顶层与逐层淘汰。
+   剩余差异是候选表结构/空间哈希与我们的 vector + 位置轮转配额。
+   完整对照见 [HALCON_CANDIDATES_NMS.md](HALCON_CANDIDATES_NMS.md)。
+7. **打分数值细节**：HALCON int32 梯度 + 内核内转换、RL/掩码边界；
    我们 float32 padded 梯度 + replicate 边界。数值等价，累加顺序与
    FMA 收缩会带来 1e-7 级差异。
-6. **结果 NMS**：HALCON 组内 + 跨模型两轮、`HQSort` 多键；我们一轮、
-   score 降序 + 位置/角度 tie-break。
-7. **45° 方向过滤**：HALCON 只作用于全分辨率轮廓列表（`+0x48`），
+8. **结果 NMS 的触发条件**：HALCON 的 `IPRemoveOverlappingMatches` 是
+   条件执行（单模型/单段/同层可能一次都不调用）；我们每次 find 都做
+   一轮贪心。两者 `MaxOverlap` 定义相同，但触发/轮次/tie-break 不同。
+9. **45° 方向过滤**：HALCON 只作用于全分辨率轮廓列表（`+0x48`），
    匹配点（`+0x40`）不受影响；我们没有该列表，因此也没有这一步。
-8. **平面可变形匹配 / NCC**：不在本文范围，分别见
-   `planarDeformMatch.cpp` 与 `nccMatch.cpp`。
+10. **平面可变形匹配 / NCC**：不在本文范围，分别见
+    `planarDeformMatch.cpp` 与 `nccMatch.cpp`。
+11. **高层点数截断阈值**：HALCON 用 `<4`（无预生成时看该层点数），
+    本实现历史上用 `<8` 的经验阈值；这是已知的非 HALCON 项，早于本轮
+    scaled/min_size 改造，暂保留以避免无关回归。
 
 ---
 
@@ -474,27 +597,27 @@ HALCON 匹配数包含较多重复/弱匹配。
 
 | 功能 | 位置 |
 |---|---|
-| 灰度化（HALCON 整数公式） | [shapeMatch.cpp:229](shapeMatch.cpp#L229) |
-| 2×2 均值金字塔 | [shapeMatch.cpp:280](shapeMatch.cpp#L280) |
-| 金字塔构建 | [shapeMatch.cpp:302](shapeMatch.cpp#L302) |
-| IPEstimateNoise 复刻 | [shapeMatch.cpp:387](shapeMatch.cpp#L387) |
-| Sobel（整数 >>2） | [shapeMatch.cpp:576](shapeMatch.cpp#L576) |
-| padded 搜索梯度 | [shapeMatch.cpp:726](shapeMatch.cpp#L726) |
-| auto Contrast | [shapeMatch.cpp:1462](shapeMatch.cpp#L1462) |
-| 模型侧二次曲面亚像素 | [shapeMatch.cpp:2253](shapeMatch.cpp#L2253) |
-| IPThinning 调度 | [shapeMatch.cpp:2346](shapeMatch.cpp#L2346) |
-| 模型点提取（NMS/细化/滞后/抽样/分叉权重） | [shapeMatch.cpp:2401](shapeMatch.cpp#L2401) |
-| 建模主流程 | [shapeMatch.cpp:2804](shapeMatch.cpp#L2804) |
-| auto AngleStep | [shapeMatch.cpp:2696](shapeMatch.cpp#L2696) |
-| 视图生成（整数偏移 + 法向） | [shapeMatch.cpp:3360](shapeMatch.cpp#L3360) |
-| 连续位姿打分 | [shapeMatch.cpp:3711](shapeMatch.cpp#L3711) |
-| AVX2 打分核 + 贪心早停 | [shapeMatch.cpp:3829](shapeMatch.cpp#L3829) |
-| 二次曲面 LSQ | [shapeMatch.cpp:4141](shapeMatch.cpp#L4141) |
-| 查找主流程 | [shapeMatch.cpp:4376](shapeMatch.cpp#L4376) |
-| 顶层扫描 | [shapeMatch.cpp:4619](shapeMatch.cpp#L4619) |
-| 逐层细化 | [shapeMatch.cpp:4906](shapeMatch.cpp#L4906) |
-| 亚像素 LSQ + 连续重打分 | [shapeMatch.cpp:5082](shapeMatch.cpp#L5082) |
-| 结果 NMS | [shapeMatch.cpp:5259](shapeMatch.cpp#L5259) |
+| 灰度化（HALCON 整数公式） | [shapeMatch.cpp:249](shapeMatch.cpp#L249) |
+| 2×2 均值金字塔 | [shapeMatch.cpp:281](shapeMatch.cpp#L281) |
+| 金字塔构建 | [shapeMatch.cpp:303](shapeMatch.cpp#L303) |
+| IPEstimateNoise 复刻 | [shapeMatch.cpp:388](shapeMatch.cpp#L388) |
+| Sobel（整数 >>2） | [shapeMatch.cpp:676](shapeMatch.cpp#L676) |
+| padded 搜索梯度 | [shapeMatch.cpp:727](shapeMatch.cpp#L727) |
+| auto Contrast | [shapeMatch.cpp:1464](shapeMatch.cpp#L1464) |
+| 模型点提取（NMS/细化/滞后/抽样/分叉权重） | [shapeMatch.cpp:2472](shapeMatch.cpp#L2472) |
+| auto min_size（3% 面积分位） | [shapeMatch.cpp:2407](shapeMatch.cpp#L2407) |
+| min_size 8 连通段过滤 | [shapeMatch.cpp:2446](shapeMatch.cpp#L2446) |
+| 自动层数 `IPEstimateShapeModelLevels`（图像版） | [shapeMatch.cpp:2893](shapeMatch.cpp#L2893) |
+| 建模主流程 | [shapeMatch.cpp:3049](shapeMatch.cpp#L3049) |
+| auto AngleStep | [shapeMatch.cpp:2773](shapeMatch.cpp#L2773) |
+| 视图生成（整数偏移 + 法向） | [shapeMatch.cpp:3705](shapeMatch.cpp#L3705) |
+| 连续位姿打分 | [shapeMatch.cpp:3891](shapeMatch.cpp#L3891) |
+| AVX2 打分核 + 贪心早停 | [shapeMatch.cpp:4181](shapeMatch.cpp#L4181) |
+| 二次曲面 LSQ | [shapeMatch.cpp:4493](shapeMatch.cpp#L4493) |
+| 查找主流程 | [shapeMatch.cpp:4728](shapeMatch.cpp#L4728) |
+| 每层角度/尺度网格 + 顶层扫描 | [shapeMatch.cpp:4789](shapeMatch.cpp#L4789) |
+| 逐层细化 | [shapeMatch.cpp:5280](shapeMatch.cpp#L5280) |
+| 亚像素 LSQ + 连续重打分 | [shapeMatch.cpp:5553](shapeMatch.cpp#L5553) |
 
 ---
 
@@ -504,6 +627,8 @@ HALCON 匹配数包含较多重复/弱匹配。
 NMS/细化/滞后、点表、归一化点积、贪心早停、二次曲面 LSQ 和旋转矩形 NMS。
 剩余差异集中在**工程实现和训练侧预处理**：HALCON 预生成视图并做训练期 LSQ，
 我们用查找期解析旋转 + 连续重打分；HALCON 用 int32 梯度和 RL 掩码，
-我们用 float32 padded 梯度；自动层数与候选管理尚未逐行复刻。
-在 221 案例上，当前实现 recall 61.03%、mean pos 1.13px、mean angle 0.17°
-（剔除对称歧义案例）、0 error。
+我们用 float32 padded 梯度；候选管理与结果 NMS 仍是简化版。
+auto NumLevels（含低尺度预处理）与 min_size 已逐行复刻并在 8 个模板上
+逐层对齐。在 221 案例上，当前实现 recall 64.71%、mean pos 1.19px、
+剔除对称歧义后 mean angle 0.18°、0 error；cap_s090/r25 与 wire 的
+auto Contrast low 偏差仍是未闭环项。

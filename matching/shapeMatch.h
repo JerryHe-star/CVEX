@@ -60,7 +60,10 @@ struct CreateParams
     std::string metric = "use_polarity"; ///< use_polarity / ignore_global_polarity
     double contrastLow = 0.0;       ///< Contrast 低阈值；0 = auto
     double contrastHigh = 0.0;      ///< Contrast 高阈值；0 = auto
-    double minContrast = 0.0;       ///< MinContrast；0 = auto
+    /// Contrast 元组第三项（HALCON min_size）：每层按 >>level 过滤 8 连通段。
+    /// <0 = auto（仅 Contrast 为 auto 时按 3% 面积分位估计）；0 = 关闭；>0 = 字面值。
+    int minSize = -1;
+    double minContrast = -1.0;      ///< MinContrast；<0 = auto（IPEstimateNoise），>=0 = 字面值
     cv::Rect roi;                   ///< 模板 ROI；空 = 整幅图像
     /// 二值模板 mask（CV_8U，非 0 = 参与）。空 = ROI 内全 1。
     /// 尺寸可以是整幅 templ，也可以是 ROI 尺寸；内部会裁到 ROI 并转 RLE。
@@ -144,6 +147,7 @@ struct ShapeModel
 
     double contrastLowUsed = 0;         ///< 实际使用的阈值（auto 解析后）
     double contrastHighUsed = 0;
+    int minSizeUsed = 0;                ///< 实际使用的 min_size（0 = 未启用）
     double minContrastUsed = 0;
 
     double minRadius = 0, maxRadius = 0;  ///< 特征点到参考点的距离范围
