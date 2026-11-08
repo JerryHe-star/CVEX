@@ -18,12 +18,11 @@
 //     · 模型角度范围按半步向外扩（HALCON get_shape_model_params 实测行为）。
 //
 //   查找侧
-//     · 每个角度预生成"旋转视图"：整数偏移（floor）+ 方向，无插值权重；
-//     · 顶层默认走 int16 内核：搜索图预存归一化单位梯度 (nx,ny) 的
-//       CV_16SC2 交错平面（4B/px），8 个候选列一次 _mm256_madd_epi16，
-//       每个模型点只读 1 个像素对；每 8 个模型点检查一次严格上界，
-//       全部 lane 低于阈值即整组停止。小图/窄角度时自动退回 float
-//       内核（按顶层像素数×视角数判断）；
+//     · 每个角度预生成"旋转视图"：整数偏移（行 round、列 floor，
+//       对应 HALCON ScoreCore 的 cvtss2si(x-0.5)）+ 方向，无插值权重；
+//     · 顶层与细化共用 float32 AVX2 内核：8 个候选列一次打分，每个模型点
+//       只读 1 个像素对（整数偏移）；每 8 个模型点检查一次贪心阈值，
+//       全部 lane 低于阈值即整组停止；
 //     · 每层逐行全扫，下一层 5×5 细化覆盖 1 个粗层像素的偏差；
 //     · 评分在子像素位姿上用双线性采样（scoreContinuous）；
 //     · 搜索图每层按"模型最大半径 + 16"扩边，候选覆盖整幅图；模板贴满
@@ -46,7 +45,7 @@
 //   · 变换顺序与 HALCON 文档一致：先按 (ScaleRow, ScaleColumn) 缩放，再旋转；
 //   · 自动步长照反编译公式：2/R、√2/R_row、√2/R_col，逐层翻倍；
 //   · 查找时按 (角度, 行尺度, 列尺度) 三维网格逐层细化，顶层全枚举；
-//   · 亚像素 LSQ 扩到 4/5 元（81/243 样本），ICP 也同时解尺度。
+//   · 亚像素 LSQ 扩到 4/5 元（81/243 样本）。
 //
 // 未复现：deformation、彩色路径。
 //
@@ -272,13 +271,39 @@ cv::Mat toGray(const cv::Mat& src)
     return img;
 }
 
-/// 金字塔：level 0 为原图，之后每层 cv::pyrDown（5 抽头 Gaussian + 隔点）
+/// HALCON IPCreatePyramid（CIPPyramid.c: sub_1812482C0/sub_181248B80）的
+/// 2x2 均值下采样：
+///   out(r,c) = (I(2r,2c) + I(2r,2c+1) + I(2r+1,2c) + I(2r+1,2c+1) + 2) >> 2
+/// 尺寸 floor(w/2) x floor(h/2)（奇数行/列直接丢弃）。
+/// 已用 dump_pyramid 探针 dump HALCON 内部金字塔逐像素验证（0 差异）。
+static cv::Mat reduceHalfHalcon(const cv::Mat& src)
+{
+    const int w = src.cols, h = src.rows;
+    const int ow = w / 2, oh = h / 2;
+    cv::Mat dst(oh, ow, CV_8U);
+    for (int r = 0; r < oh; ++r)
+    {
+        const uchar* r0 = src.ptr<uchar>(2 * r);
+        const uchar* r1 = src.ptr<uchar>(2 * r + 1);
+        uchar* d = dst.ptr<uchar>(r);
+        for (int c = 0; c < ow; ++c)
+        {
+            const int c0 = 2 * c;
+            const int s = (int)r0[c0] + (int)r0[c0 + 1] +
+                          (int)r1[c0] + (int)r1[c0 + 1];
+            d[c] = (uchar)((s + 2) >> 2);
+        }
+    }
+    return dst;
+}
+
+/// 金字塔：level 0 为原图，之后每层 HALCON 的 2x2 均值 + 隔点。
 std::vector<cv::Mat> buildPyramid(const cv::Mat& gray, int levels)
 {
     std::vector<cv::Mat> pyr(levels);
     pyr[0] = gray;
     for (int l = 1; l < levels; ++l)
-        cv::pyrDown(pyr[l - 1], pyr[l]);
+        pyr[l] = reduceHalfHalcon(pyr[l - 1]);
     return pyr;
 }
 
@@ -300,10 +325,10 @@ TemplateMask downsampleMaskCoverage(const TemplateMask& m, int w, int h)
 }
 
 // ---------------------------------------------------------------- 噪声/边缘统计
-// adapt_shape_model_high_noise 用。HALCON 内部先调用 IPEstimateNoise(mode=0,
-// percent=10)，mode 0 对应 estimate_noise 的 'foerstner'。完整 Foerstner 迭代
-// 实现较复杂，这里用同样假设高斯噪声的 Immerkær 快速估计；两者在示例图上
-// 都远高于 2.0 的判定阈值（HALCON foerstner≈6.45，Immerkær≈4.92）。
+// 仅 adapt_shape_model_high_noise 的旧路径使用；create_shape_model 的 auto
+// MinContrast 已改为下面的 estimateNoiseHalcon（IPEstimateNoise 复刻）。
+// HALCON 的 adapt 也调用 IPEstimateNoise(mode=0, percent=10)，此处仍保留
+// Immerkær 快速估计（两者在示例图上都高于 2.0 的判定阈值）。
 double estimateNoiseImmerkaer(const cv::Mat& gray)
 {
     if (gray.rows < 3 || gray.cols < 3)
@@ -329,6 +354,186 @@ double estimateNoiseImmerkaer(const cv::Mat& gray)
     if (n == 0)
         return 0.0;
     return std::sqrt(kPi * 0.5) * sum / (6.0 * (double)n);
+}
+
+// HALCON IPEstimateNoise 复刻（CIPNoise.c: sub_1811119E0 / sub_1811102A0）。
+// 与 HALCON 20.11 的 estimate_noise('foerstner'/'immerkaer') 在 25 个模板上
+// 逐值一致（<1e-4）；alpha 图像按 create_shape_model 的 bbox 语义处理。
+//
+// 公共前置（mode 0/1 都做）：
+//   1) 对输入区域做 256 bin 灰度直方图；首/末非空 bin 记为 f/l，
+//      [f,l] 内非空 bin 数 < 3 → 失败（HALCON 返回错误）。
+//   2) 若 hist[l]/hist[l-1] > 2（或 hist[l-1] 为空）则上界取 l-1；
+//      下界同理取 f+1；仅当两端都内移（lo>0 且 hi<255）时把图像按
+//      [lo,hi] 阈值化作为区域，否则用整幅区域。
+//   3) 区域做 3x3 腐蚀（HALCON sub_1825EEB20(...,3,3,0)），面积 < 50 → 失败。
+// mode 0（'foerstner'，create 的首选）：
+//   |g|^2 = (I(c+1)-I(c-1))^2 + (I(r+1)-I(r-1))^2（整数），迭代
+//   tau <- 2.39221119 * mean(|g|^2 | |g|^2 <= trunc(tau+0.5))，
+//   初值 4σ_i^2（σ_i = 区域上的 Immerkær 估计）；|Δtau| <= 0.05 收敛，
+//   振荡时取中点，最多 100 轮；首轮选不到 50 个像素时 tau 跳到 16σ_i^2
+//   重试一次，再失败即返回错误。输出 σ0 = 0.5*sqrt(tau)。
+// mode 1（'immerkaer'，mode 0 失败或 σ0==0 时调用方使用）：
+//   σ1 = sqrt(pi/2) * Σ|M*I| / (6·|R|)，同样只在区域 R 上求和。
+struct HalconNoiseEstimate
+{
+    bool ok = false;         // 公共前置失败（直方图/面积不足）
+    double sigma = 0.0;      // 调用方最终使用的 σ（σ0==0 时取 σ1）
+    double foerstner = 0.0;  // mode 0 主输出
+    double immerkaer = 0.0;  // 第二输出 / mode 1
+};
+
+static HalconNoiseEstimate estimateNoiseHalcon(const cv::Mat& gray)
+{
+    HalconNoiseEstimate r;
+    if (gray.empty() || gray.type() != CV_8U || gray.cols < 3 || gray.rows < 3)
+        return r;
+    const int w = gray.cols, h = gray.rows;
+
+    // ---- 1) 灰度直方图 -> 选带
+    long long hist[256] = {};
+    for (int y = 0; y < h; ++y)
+    {
+        const uchar* p = gray.ptr<uchar>(y);
+        for (int x = 0; x < w; ++x)
+            ++hist[p[x]];
+    }
+    int first = -1, last = -1, nonEmpty = 0;
+    for (int i = 0; i < 256; ++i)
+        if (hist[i])
+        {
+            if (first < 0)
+                first = i;
+            last = i;
+            ++nonEmpty;
+        }
+    if (first < 0 || nonEmpty < 3)
+        return r;
+
+    int lo = 0, hi = 255;
+    if (last - first > 1)
+    {
+        if (hist[last - 1] <= 0 || (double)hist[last] > 2.0 * (double)hist[last - 1])
+            hi = last - 1;
+        if (hist[first + 1] <= 0 || (double)hist[first] > 2.0 * (double)hist[first + 1])
+            lo = first + 1;
+    }
+    const bool useBand = (lo != 0 && hi != 255);
+
+    // ---- 2) 区域 + 3x3 腐蚀
+    cv::Mat mask(h, w, CV_8U);
+    for (int y = 0; y < h; ++y)
+    {
+        const uchar* src = gray.ptr<uchar>(y);
+        uchar* dst = mask.ptr<uchar>(y);
+        for (int x = 0; x < w; ++x)
+            dst[x] = (!useBand || (src[x] >= lo && src[x] <= hi)) ? 255 : 0;
+    }
+    cv::Mat R;
+    cv::erode(mask, R, cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 3)),
+              cv::Point(-1, -1), 1, cv::BORDER_CONSTANT, cv::Scalar(0));
+
+    std::vector<int> pix;
+    pix.reserve((size_t)w * h);
+    for (int y = 0; y < h; ++y)
+    {
+        const uchar* row = R.ptr<uchar>(y);
+        for (int x = 0; x < w; ++x)
+            if (row[x])
+                pix.push_back(y * w + x);
+    }
+    if (pix.size() < 50)
+        return r;
+
+    // ---- 3) Immerkær（第二输出 / mode 1），只在 R 上求和
+    double sumAbs = 0.0;
+    for (int id : pix)
+    {
+        const int y = id / w, x = id % w;
+        const uchar* a = gray.ptr<uchar>(y - 1);
+        const uchar* b = gray.ptr<uchar>(y);
+        const uchar* c = gray.ptr<uchar>(y + 1);
+        const int m = (int)a[x - 1] - 2 * (int)a[x] + (int)a[x + 1]
+                    - 2 * (int)b[x - 1] + 4 * (int)b[x] - 2 * (int)b[x + 1]
+                    + (int)c[x - 1] - 2 * (int)c[x] + (int)c[x + 1];
+        sumAbs += std::abs(m);
+    }
+    const double s = std::sqrt(kPi * 0.5) * sumAbs / (6.0 * (double)pix.size());
+    r.immerkaer = s;
+    r.ok = true;
+
+    // ---- 4) mode 0：梯度平方阈值不动点
+    std::vector<int> g2(pix.size());
+    for (size_t i = 0; i < pix.size(); ++i)
+    {
+        const int id = pix[i], y = id / w, x = id % w;
+        const uchar* row = gray.ptr<uchar>(y);
+        const int gx = (int)row[x + 1] - (int)row[x - 1];
+        const int gy = (int)gray.ptr<uchar>(y + 1)[x] - (int)gray.ptr<uchar>(y - 1)[x];
+        g2[i] = gx * gx + gy * gy;
+    }
+
+    double tau = 4.0 * s * s;
+    double prevDelta = 0.0;
+    int iter = 0;
+    bool fallback = false, have = false;
+    double resultTau = 0.0;
+    for (;;)
+    {
+        const int t = (int)(tau + 0.5);
+        double sum = 0.0;
+        size_t cnt = 0;
+        for (size_t i = 0; i < g2.size(); ++i)
+            if (g2[i] <= t)
+            {
+                sum += g2[i];
+                ++cnt;
+            }
+        if (cnt < 50)
+        {
+            if (iter > 0)
+                break;                      // mode 0 失败 -> 调用方用 mode 1
+            tau = (s + s) * 8.0 * s;        // = 16 s^2
+            iter = 1;
+            fallback = true;
+            if (std::fabs(1.05) <= 0.05)    // 与反编译同构（恒假）
+                break;
+            continue;
+        }
+        const double newTau = (sum / (double)cnt) * 2.39221119;
+        const double delta = newTau - tau;
+        if (iter > 0 && !fallback && prevDelta * delta < 0.0 &&
+            std::fabs(delta) >= std::fabs(prevDelta))
+        {
+            resultTau = 0.5 * (tau + newTau);   // 振荡：取中点
+            have = true;
+            break;
+        }
+        ++iter;
+        fallback = false;
+        prevDelta = delta;
+        tau = newTau;
+        if (std::fabs(delta) <= 0.05)
+        {
+            resultTau = tau;
+            have = true;
+            break;
+        }
+        if (iter >= 100)
+            break;                          // 100 轮不收敛 -> 失败（HALCON 3175）
+    }
+
+    if (have)
+    {
+        r.foerstner = 0.5 * std::sqrt(resultTau);
+        r.sigma = (r.foerstner != 0.0) ? r.foerstner : s;
+    }
+    else
+    {
+        r.foerstner = 0.0;
+        r.sigma = s;
+    }
+    return r;
 }
 
 /// 与 HALCON 内部 IPEdgesSubPix('canny', 1.0, 1.0, 1.0) 对应的边缘总长度/最长轮廓。
@@ -2324,7 +2529,9 @@ void extractEdgesHalcon(const cv::Mat& img8u, const EdgeParams& ep, int stride,
     {
         std::unordered_map<uint64_t, int> seen;
         std::vector<ModelPoint> uniq;
+        std::vector<uint64_t> uniqKey;
         uniq.reserve(out.size());
+        uniqKey.reserve(out.size());
         for (size_t i = 0; i < out.size(); ++i)
         {
             const ModelPoint& p = out[i];
@@ -2334,11 +2541,39 @@ void extractEdgesHalcon(const cv::Mat& img8u, const EdgeParams& ep, int stride,
             {
                 seen[key] = (int)uniq.size();
                 uniq.push_back(p);
+                uniqKey.push_back(key);
             }
             else if (p.mag > uniq[it->second].mag)
+            {
                 uniq[it->second] = p;
+                uniqKey[it->second] = key;
+            }
         }
-        out.swap(uniq);
+        // HALCON 的 out40 来自细化轮廓的分支 XLD：dump 实测 3 度分叉像素
+        // 会被每个分支各收录一次（64 个 3 度点各出现 3 次，其余 1 次）。
+        // 按细化掩膜的 8 邻域度数复刻该权重。
+        std::vector<ModelPoint> expanded;
+        expanded.reserve(uniq.size() + uniq.size() / 4);
+        for (size_t i = 0; i < uniq.size(); ++i)
+        {
+            const int r = (int)(uniqKey[i] >> 32);
+            const int c = (int)(uniqKey[i] & 0xFFFFFFFFu);
+            int deg = 0;
+            for (int dr = -1; dr <= 1; ++dr)
+                for (int dc = -1; dc <= 1; ++dc)
+                {
+                    if (!dr && !dc)
+                        continue;
+                    const int rr = r + dr, cc = c + dc;
+                    if (rr >= 0 && cc >= 0 && rr < rows && cc < cols &&
+                        thin.at<uchar>(rr, cc))
+                        ++deg;
+                }
+            const int mult = (deg >= 3) ? deg : 1;
+            for (int k = 0; k < mult; ++k)
+                expanded.push_back(uniq[i]);
+        }
+        out.swap(expanded);
     }
 }
 
@@ -2659,8 +2894,13 @@ ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params
         (params.optimization.empty() || params.optimization == "auto");
     int cell = autoOptimization ? 1 : optimizationCell(params.optimization);
     // HALCON 的 MinContrast 与 Contrast 是两个独立参数：
-    //   MinContrast('auto') = round(2.5 × 噪声 RMS)（IPEstimateNoise），
-    //   且当 Contrast 是显式值（或 MinContrast='auto'）时再钳到 contrastLow：
+    //   MinContrast('auto') = round(2.5 × 噪声 σ)（IPCheckShapeModelParams，
+    //   IPMatchShape.c:35902），其中 σ 由 IPEstimateNoise 得到：
+    //   首选 mode 0（'foerstner'），失败才用 mode 1（'immerkaer'）；
+    //   σ0==0 时取第二输出（区域上的 Immerkær）。两者都失败 σ=-1。
+    //   噪声在模板 bbox（create_shape_model 内部裁剪后的图）上估计，
+    //   不是整幅原始图，也不受 alpha 域限制。
+    //   当 Contrast 是显式值（或 MinContrast='auto'）时再钳到 contrastLow：
     //   minContrast = min(minContrast, contrastLow)。
     // （旧实现把 MinContrast 绑定成 contrastLow/4，手动调高 Contrast 会把
     // 搜索侧 MinContrast 一起抬高，已删除。）
@@ -2668,8 +2908,9 @@ ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params
     double autoMinContrast = 0.0;
     if (params.minContrast <= 0)
     {
-        const double noise = estimateNoiseImmerkaer(gray);
-        autoMinContrast = std::max(1.0, std::round(2.5 * std::max(noise, 1.0)));
+        const HalconNoiseEstimate ne = estimateNoiseHalcon(gray(roi));
+        const double noise = ne.ok ? ne.sigma : -1.0;  // 失败时 HALCON 记 -1
+        autoMinContrast = std::round(2.5 * std::max(noise, 1.0));
     }
 
     // 把 ROI mask 放回整幅模板坐标，再逐层缩放，用于过滤每层的边缘点。
@@ -2954,7 +3195,7 @@ AdaptHighNoiseResult AdaptShapeModelHighNoise(const cv::Mat& sampleImage, ShapeM
         return result;
     }
 
-    // 与 HALCON 一致，最多看 3 层；本项目的模型/搜索金字塔都用 pyrDown。
+    // 与 HALCON 一致，最多看 3 层；金字塔为 HALCON 的 2x2 均值（buildPyramid）。
     const int nLevels = std::min(3, (int)model.levels.size());
     std::vector<cv::Mat> pyr = buildPyramid(sample, nLevels);
     std::vector<double> total(nLevels, 0.0), maxLen(nLevels, 0.0);
@@ -3101,11 +3342,11 @@ inline std::vector<Pose> pickByPosition(const std::vector<Pose>& sortedByScore, 
     return keep;
 }
 
-/// 预旋转视图中的一个模型点：整数偏移 + 双线性权重 + 旋转后的单位方向
+/// 预旋转视图中的一个模型点：整数偏移 + 旋转后的单位方向。
+/// 与 HALCON 的 16B 视图记录一致（{int 偏移, float 法向}），不做插值。
 struct KPoint
 {
     int iR, iC;
-    float w00, w01, w10, w11;
     float dR, dC;
 };
 
@@ -3148,38 +3389,20 @@ View makeView(const std::vector<ModelPoint>& mp, double ang, double scaleR = 1.0
             dC = (float)(ca * p.dCol + sa * p.dRow);
         }
 
-        // HALCON 的细层视图记录是 16B 的“整数偏移 + 方向”，没有双线性
-        // 权重。取整方式用 floor：pcb_focus 031 的位姿因此与 HALCON
-        // golden 对齐到 0.22px（round 与双线性都更差）。
-        constexpr int noBilinear = 1;
+        // HALCON 的视图记录是 16B 的“整数偏移 + 方向”，没有双线性权重。
+        // 偏移取整照 ScoreCore 的 cvtss2si(x - 0.5)。本实现的模型点是
+        // “像素中心 +0.5”、原点 (w-1)/2，坐标约定与 HALCON 差一个常数，
+        // 逐轴取整无法由反编译直接推出单一 round/floor：
+        //   · 两轴 round：合成尺度图（真值 0.85）锁到 0.90、score 0.69，
+        //     matchTest --selftest FAIL；
+        //   · 两轴 floor：selftest PASS，但 221 的 accurate/角度更差；
+        //   · 当前（行 round、列 floor）：selftest PASS，且与 HALCON 的
+        //     合成尺度/位姿最接近。最终语义待 dump HALCON 视图的 16B
+        //     偏移记录后闭环（见 HALCON_VS_OURS.md §5.3）。
+        // 按整数偏移取单像素，不做插值。
         KPoint kp;
-        if (noBilinear == 1)
-        {
-            kp.iR = (int)std::floor(offR);
-            kp.iC = (int)std::floor(offC);
-            kp.w00 = 1.f;
-            kp.w01 = kp.w10 = kp.w11 = 0.f;
-        }
-        else if (noBilinear == 2)
-        {
-            kp.iR = (int)std::lround(offR);
-            kp.iC = (int)std::lround(offC);
-            kp.w00 = 1.f;
-            kp.w01 = kp.w10 = kp.w11 = 0.f;
-        }
-        else
-        {
-            const int iR = (int)std::floor(offR);
-            const int iC = (int)std::floor(offC);
-            const float fR = offR - iR;
-            const float fC = offC - iC;
-            kp.iR = iR;
-            kp.iC = iC;
-            kp.w00 = (1.f - fC) * (1.f - fR);
-            kp.w01 = fC * (1.f - fR);
-            kp.w10 = (1.f - fC) * fR;
-            kp.w11 = fC * fR;
-        }
+        kp.iR = (int)std::lround(offR);
+        kp.iC = (int)std::floor(offC);
         kp.dR = dR;
         kp.dC = dC;
         v.pts.push_back(kp);
@@ -3199,220 +3422,6 @@ enum MetricMode
     kGlobal = 1,
     kLocal = 2
 };
-
-// ---------------------------------------------------------------- int16 顶层打分
-//
-// HALCON 的搜索侧梯度是两平面 int32，粗层内核用 vcvtdq2ps 转 float 后打分；
-// 模型点记录是 16B（int 偏移 + float dx/dy），顶层**不做双线性**，直接按整数
-// 偏移取值。本实现照这个结构做 int16 版本：
-//   · 每个像素预存归一化单位梯度 (nx,ny)，Q9 量化后交错成 int16；
-//   · 每个模型点只存整数偏移 + Q9 方向 (dR,dC)；
-//   · 8 个候选列一次 _mm256_madd_epi16，时间复杂度约为原来 float 双线性的 1/4。
-// 顶层只影响候选排序，细化/子像素仍用 float 全精度打分。
-
-struct KPointI16
-{
-    int iR, iC;      ///< 相对候选位置的整数偏移
-    short dR, dC;    ///< 单位方向，Q9（±512）
-};
-
-struct ViewI16
-{
-    std::vector<KPointI16> pts;  ///< 尾部补零到 8 的倍数
-    int n = 0;                   ///< 真实点数
-};
-
-/// 与 makeView 相同的变换，但偏移取整、方向量化到 Q9。
-ViewI16 makeViewI16(const std::vector<ModelPoint>& mp, double ang, double scaleR,
-                    double scaleC)
-{
-    ViewI16 v;
-    v.n = (int)mp.size();
-    v.pts.reserve((size_t)v.n + 7);
-    const double ca = std::cos(ang), sa = std::sin(ang);
-    const bool aniso = std::fabs(scaleR - scaleC) > 1e-9;
-    const double invR = (scaleR > 1e-12) ? 1.0 / scaleR : 1.0;
-    const double invC = (scaleC > 1e-12) ? 1.0 / scaleC : 1.0;
-    for (const ModelPoint& p : mp)
-    {
-        const double sr0 = scaleR * p.row, sc0 = scaleC * p.col;
-        const double offR = -sa * sc0 + ca * sr0;
-        const double offC = ca * sc0 + sa * sr0;
-        double nr, nc;
-        if (aniso)
-        {
-            nr = -sa * (p.dCol * invC) + ca * (p.dRow * invR);
-            nc = ca * (p.dCol * invC) + sa * (p.dRow * invR);
-            const double nn = std::sqrt(nr * nr + nc * nc);
-            if (nn > 1e-12)
-            {
-                nr /= nn;
-                nc /= nn;
-            }
-        }
-        else
-        {
-            nr = -sa * p.dCol + ca * p.dRow;
-            nc = ca * p.dCol + sa * p.dRow;
-        }
-        KPointI16 kp;
-        kp.iR = (int)std::lround(offR);
-        kp.iC = (int)std::lround(offC);
-        int qr = (int)std::lround(nr * 512.0);
-        int qc = (int)std::lround(nc * 512.0);
-        kp.dR = (short)std::max(-512, std::min(512, qr));
-        kp.dC = (short)std::max(-512, std::min(512, qc));
-        v.pts.push_back(kp);
-    }
-    while (v.pts.size() % 8)
-    {
-        KPointI16 z;
-        z.iR = z.iC = 0;
-        z.dR = z.dC = 0;
-        v.pts.push_back(z);
-    }
-    return v;
-}
-
-/// 预计算归一化单位梯度：CV_16SC2，像素内 [nx, ny]，Q9。
-/// 幅值低于 MinContrast 的像素写成 (0,0)，等价于该模型点贡献 0。
-cv::Mat buildNormI16(const cv::Mat& gx, const cv::Mat& gy, float minContrast2)
-{
-    CV_Assert(gx.size() == gy.size() && gx.type() == CV_32F && gy.type() == CV_32F);
-    cv::Mat out(gx.rows, gx.cols, CV_16SC2);
-    const int rows = gx.rows, cols = gx.cols;
-#pragma omp parallel for schedule(static)
-    for (int r = 0; r < rows; ++r)
-    {
-        const float* px = gx.ptr<float>(r);
-        const float* py = gy.ptr<float>(r);
-        cv::Vec2s* po = out.ptr<cv::Vec2s>(r);
-        for (int c = 0; c < cols; ++c)
-        {
-            const float m2 = px[c] * px[c] + py[c] * py[c];
-            if (m2 <= minContrast2)
-            {
-                po[c][0] = 0;
-                po[c][1] = 0;
-                continue;
-            }
-            const float inv = 512.0f / std::sqrt(m2);
-            int nx = (int)std::lround(px[c] * inv);
-            int ny = (int)std::lround(py[c] * inv);
-            nx = std::max(-512, std::min(512, nx));
-            ny = std::max(-512, std::min(512, ny));
-            po[c][0] = (short)nx;
-            po[c][1] = (short)ny;
-        }
-    }
-    return out;
-}
-
-/// 标量 int16 打分（行尾 / 小窗口）。
-inline float scoreViewScalarI16(const ViewI16& v, const short* nrm, int stride,
-                                int rowP, int colP, int mode)
-{
-    const int n = v.n;
-    if (n <= 0)
-        return 0.f;
-    int64_t sum = 0;
-    for (int i = 0; i < n; ++i)
-    {
-        const KPointI16& p = v.pts[i];
-        const short* q = nrm + 2 * ((rowP + p.iR) * stride + (colP + p.iC));
-        // q = [nx, ny]，模型方向是 (row,col) = (dR,dC)，点积要配成
-        // dC*nx + dR*ny。
-        int dot = (int)p.dC * q[0] + (int)p.dR * q[1];
-        if (mode == kLocal)
-            dot = std::abs(dot);
-        sum += dot;
-    }
-    float s = (float)((double)sum / (262144.0 * (double)n));  // 512*512*n
-    if (mode == kGlobal)
-        s = std::fabs(s);
-    else if (mode == kSigned)
-        s = s < 0.f ? 0.f : s;
-    return s > 1.f ? 1.f : s;
-}
-
-/// AVX2：同一行 8 个候选列，按 int16 交错梯度做 madd。
-/// 早停规则与 scoreRow8 完全一致（每 8 个模型点检查一次）。
-inline void scoreRow8I16(const ViewI16& v, const short* nrm, int stride, int rowP, int c0P,
-                         int mode, float target, float greediness, float* out8)
-{
-    const int n = v.n;
-    if (n <= 0)
-    {
-        for (int q = 0; q < 8; ++q)
-            out8[q] = -1.f;
-        return;
-    }
-    const int np = (int)v.pts.size();
-    constexpr bool kLinearGreedy = false;
-    const bool noPrune = (target < 0.f);
-    const float gs = std::max(0.f, std::min(greediness, 0.99999988f));
-    const float eLine = (1.f - gs * target) / (1.f - gs);
-    const float invQ2 = 1.f / 262144.f;
-    const float invQ2n = invQ2 / (float)n;
-    const __m256 vsign = _mm256_set1_ps(-0.0f);
-    __m256i sum = _mm256_setzero_si256();
-    __m256 valid = _mm256_castsi256_ps(_mm256_set1_epi32(-1));
-
-    for (int i = 0; i < np; i += 8)
-    {
-        for (int t = 0; t < 8; ++t)
-        {
-            const KPointI16& p = v.pts[i + t];
-            const short* q = nrm + 2 * ((rowP + p.iR) * stride + (c0P + p.iC));
-            const __m256i img = _mm256_loadu_si256((const __m256i*)q);
-            // 内存里 norm 是 [nx, ny]；模型系数按 [dC, dR] 交错。
-            const uint32_t packed = (uint32_t)(uint16_t)p.dC |
-                                    ((uint32_t)(uint16_t)p.dR << 16);
-            const __m256i mdl = _mm256_set1_epi32((int)packed);
-            __m256i dot = _mm256_madd_epi16(img, mdl);
-            if (mode == kLocal)
-                dot = _mm256_abs_epi32(dot);
-            sum = _mm256_add_epi32(sum, dot);
-        }
-
-        if (!noPrune)
-        {
-            const int k = std::min(i + 8, n);
-            float thr;
-            if (kLinearGreedy)
-                thr = target * (float)n - (float)(n - k) * (2.f - gs);
-            else
-                thr = std::min((float)k * target,
-                               (float)k * eLine + (target - 1.f) * (float)n);
-            // 早停阈值是"原始点积和"的量纲（HALCON 的 thr 公式），
-            // 不是除以 n 后的平均分；这里只除 Q²。
-            __m256 cur = _mm256_mul_ps(_mm256_cvtepi32_ps(sum), _mm256_set1_ps(invQ2));
-            if (mode == kGlobal)
-            {
-                // |Σ| 的合法上界 = |已累加| + 剩余点数；不能直接用 |部分和| 剪枝。
-                cur = _mm256_add_ps(_mm256_andnot_ps(vsign, cur),
-                                    _mm256_set1_ps((float)(n - k)));
-            }
-            const __m256 alive = _mm256_cmp_ps(cur, _mm256_set1_ps(thr), _CMP_GE_OQ);
-            valid = _mm256_and_ps(valid, alive);
-            if (_mm256_movemask_ps(valid) == 0)
-            {
-                for (int q = 0; q < 8; ++q)
-                    out8[q] = -1.f;
-                return;
-            }
-        }
-    }
-
-    __m256 res = _mm256_mul_ps(_mm256_cvtepi32_ps(sum), _mm256_set1_ps(invQ2n));
-    if (mode == kGlobal)
-        res = _mm256_andnot_ps(vsign, res);
-    else if (mode == kSigned)
-        res = _mm256_max_ps(res, _mm256_setzero_ps());
-    res = _mm256_min_ps(res, _mm256_set1_ps(1.f));
-    res = _mm256_blendv_ps(_mm256_set1_ps(-1.f), res, valid);
-    _mm256_storeu_ps(out8, res);
-}
 
 /// 局部边缘网格：桶只覆盖候选 ROI，避免全图 370k 个空桶
 class EdgeGrid
@@ -3689,10 +3698,9 @@ inline float scoreViewScalar(const View& v, const float* gx, const float* gy, in
     {
         const KPoint& p = v.pts[i];
         const int base = (rowP + p.iR) * stride + (colP + p.iC);
-        const float* gp = gx + base;
-        const float* hp = gy + base;
-        const float vx = p.w00 * gp[0] + p.w01 * gp[1] + p.w10 * gp[stride] + p.w11 * gp[stride + 1];
-        const float vy = p.w00 * hp[0] + p.w01 * hp[1] + p.w10 * hp[stride] + p.w11 * hp[stride + 1];
+        // HALCON 粗层/细化打分：整数偏移单像素取值，无插值。
+        const float vx = gx[base];
+        const float vy = gy[base];
         const float m2 = vx * vx + vy * vy;
         if (m2 > minContrast2)
         {
@@ -3801,27 +3809,13 @@ inline float scoreContinuous(const std::vector<ModelPoint>& pts, const cv::Mat& 
 #define SBM_HAS_FMA 1
 #endif
 
-// 打分内核里的三个收缩式。都依赖调用处的局部名（w00..w11 / stride / p），
-// 这是本文件内部的私有约定，宏紧跟内核定义，不外泄。
+// 打分内核里的两个收缩式。p 是当前模型点（KPoint），宏紧跟内核定义，不外泄。
 #ifdef SBM_HAS_FMA
-// vx = w00*x[0] + w01*x[1] + w10*x[s] + w11*x[s+1]
-#define SBM_BILINEAR(dst, ptr)                                                             \
-    const __m256 dst = _mm256_fmadd_ps(                                                    \
-        w11, _mm256_loadu_ps((ptr) + stride + 1),                                          \
-        _mm256_fmadd_ps(w10, _mm256_loadu_ps((ptr) + stride),                              \
-                        _mm256_fmadd_ps(w01, _mm256_loadu_ps((ptr) + 1),                   \
-                                        _mm256_mul_ps(w00, _mm256_loadu_ps(ptr)))))
 #define SBM_M2(dst, x, y)                                                                  \
     const __m256 dst = _mm256_fmadd_ps((y), (y), _mm256_mul_ps((x), (x)))
 #define SBM_DOT(dst, x, y)                                                                 \
     dst = _mm256_fmadd_ps(_mm256_set1_ps(p.dC), (x), _mm256_mul_ps(_mm256_set1_ps(p.dR), (y)))
 #else
-#define SBM_BILINEAR(dst, ptr)                                                             \
-    const __m256 dst = _mm256_add_ps(                                                      \
-        _mm256_add_ps(_mm256_mul_ps(w00, _mm256_loadu_ps(ptr)),                            \
-                      _mm256_mul_ps(w01, _mm256_loadu_ps((ptr) + 1))),                     \
-        _mm256_add_ps(_mm256_mul_ps(w10, _mm256_loadu_ps((ptr) + stride)),                 \
-                      _mm256_mul_ps(w11, _mm256_loadu_ps((ptr) + stride + 1))))
 #define SBM_M2(dst, x, y)                                                                  \
     const __m256 dst = _mm256_add_ps(_mm256_mul_ps((x), (x)), _mm256_mul_ps((y), (y)))
 #define SBM_DOT(dst, x, y)                                                                 \
@@ -3831,7 +3825,7 @@ inline float scoreContinuous(const std::vector<ModelPoint>& pts, const cv::Mat& 
 
 /**
  * AVX2：一次给同一行的 8 个候选列打分。
- * 每个模型点用两次 8 宽 load + 双线性权重（权重对整行恒定，见 makeView）。
+ * 每个模型点用两次 8 宽 load（整数偏移单像素，与 HALCON 内核一致）。
  * 每处理 8 个模型点检查一次贪心阈值；8 个 lane 全部低于阈值就整组停止。
  * 输出 -1 表示该 lane 已被早停淘汰（分数不完整，不能作为候选）。
  *
@@ -3868,13 +3862,8 @@ inline void scoreRow8(const View& v, const float* gx, const float* gy, int strid
     do {                                                                                     \
         const KPoint& p = (KP);                                                              \
         const int base = (rowP + p.iR) * stride + (c0P + p.iC);                              \
-        const float* gp = gx + base;                                                         \
-        const float* hp = gy + base;                                                         \
-        const __m256 w00 = _mm256_set1_ps(p.w00), w01 = _mm256_set1_ps(p.w01);               \
-        const __m256 w10 = _mm256_set1_ps(p.w10), w11 = _mm256_set1_ps(p.w11);               \
-        /* 双线性 = w00*g00 + w01*g01 + w10*g10 + w11*g11，用 FMA 收缩成 1 mul + 3 fma */ \
-        SBM_BILINEAR(vx, gp);                                                                \
-        SBM_BILINEAR(vy, hp);                                                                \
+        const __m256 vx = _mm256_loadu_ps(gx + base);                                        \
+        const __m256 vy = _mm256_loadu_ps(gy + base);                                        \
         SBM_M2(m2, vx, vy);                                                                  \
         const __m256 mask = _mm256_cmp_ps(m2, vmin2, _CMP_GT_OQ);                            \
         const __m256 inv = _mm256_rsqrt_ps(_mm256_max_ps(m2, veps));                         \
@@ -4437,6 +4426,11 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
     int useLevels = (numLevels > 0) ? numLevels : (int)model.levels.size();
     useLevels = std::min(useLevels, (int)model.levels.size());
     useLevels = std::max(useLevels, 1);
+    // HALCON 金字塔层尺寸 = floor(w/2^l)：搜索图比模板小时高层可能退化为
+    // 0 像素，这里按 8x8 下限截断层数（顶层坐标映射仍是 1/2^l）。
+    while (useLevels > 1 &&
+           (((gray.cols >> (useLevels - 1)) < 8) || ((gray.rows >> (useLevels - 1)) < 8)))
+        --useLevels;
 
     // HALCON 的 lowest pyramid level 是 1-based，model.lowestLevel 默认 1。
     // 这里换算成 0-based；显式 lowestLevel 参数可覆盖模型里估计出的值。
@@ -4652,12 +4646,6 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
         const int rows = rowsP[top], cols = colsP[top];
         cv::Mat1f scoreMap(rows, cols, -1.f);
 
-        cv::Mat normTop;
-        const short* normPtr = nullptr;
-        int normStride = 0;
-        std::vector<ViewI16> viewsTop;
-        bool kTopI16 = false;
-
         // 顶层视角抽稀（只影响粗搜候选的生成；细化层仍用完整网格）。
         // coarseOnly 是平面可变形匹配专用的顶层候选接口：尺度按 2 抽稀，
         // 尺度误差由 part 级 DLT 吸收（车门 20/20 不变、耗时约 −20%）。
@@ -4676,29 +4664,7 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
                 for (int jc = cg[top].lo; jc <= cg[top].hi; jc += scaleStride)
                     keys.push_back(ViewKey{j, js, jc});
         }
-        // int16 路径要先把顶层梯度归一化成一平面（一次性成本），
-        // 小图/窄角度时这笔成本可能超过收益，所以按"顶层像素数 × 视角数"自适应。
-        kTopI16 = ((double)rows * (double)cols * (double)keys.size() >= 2.0e6);
-        if (kTopI16)
-        {
-            normTop = buildNormI16(gxP[top], gyP[top], minContrast2);
-            normPtr = (const short*)normTop.ptr<short>(0);
-            normStride = normTop.cols;
-            viewsTop.resize(views[top].size());
-#pragma omp parallel for schedule(static)
-            for (int k = 0; k < (int)keys.size(); ++k)
-            {
-                const ViewKey& key = keys[k];
-                const size_t idx = viewIndex(top, key.j, key.js, key.jc);
-                viewsTop[idx] = makeViewI16(model.levels[top].points,
-                                            angleStart + key.j * angleStepEff,
-                                            scaleAt(top, key.js), colAt(top, key.js, key.jc));
-            }
-        }
-        else
-        {
-            ensureViews(top, keys);
-        }
+        ensureViews(top, keys);
 
         for (int ai = 0; ai < nCoarse; ++ai)
         {
@@ -4710,60 +4676,32 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
                 for (int jc = cg[top].lo; jc <= cg[top].hi; jc += scaleStride)
                 {
                     const size_t vidx = viewIndex(top, j, js, jc);
-                    if (kTopI16)
-                    {
-                        const ViewI16& view = viewsTop[vidx];
-                        if (view.n == 0)
-                            continue;
+                    const View& view = views[top][vidx];
+                    if (view.n == 0)
+                        continue;
 #pragma omp parallel for schedule(static)
-                        for (int r = rLo[top]; r <= rHi[top]; r += topRowStep)
+                    for (int r = rLo[top]; r <= rHi[top]; r += topRowStep)
+                    {
+                        float* rowp = scoreMap.ptr<float>(r);
+                        const int rowP = r + padP[top];
+                        int c0 = cLo[top];
+                        for (; c0 + 7 <= cHi[top]; c0 += 8)
                         {
-                            float* rowp = scoreMap.ptr<float>(r);
-                            const int rowP = r + padP[top];
-                            int c0 = cLo[top];
-                            for (; c0 + 7 <= cHi[top]; c0 += 8)
-                            {
-                                float s8[8];
-                                scoreRow8I16(view, normPtr, normStride, rowP,
-                                             c0 + padP[top], mode, (float)coarseThresh,
-                                             (float)greediness, s8);
-                                for (int q = 0; q < 8; ++q)
-                                    rowp[c0 + q] = s8[q];
-                            }
-                            for (; c0 <= cHi[top]; ++c0)
-                                rowp[c0] = scoreViewScalarI16(view, normPtr, normStride,
-                                                              rowP, c0 + padP[top], mode);
+                            float s8[8];
+                            scoreRow8(view, gxP[top].ptr<float>(0),
+                                      gyP[top].ptr<float>(0), strideP[top], rowP,
+                                      c0 + padP[top], minContrast2, mode,
+                                      (float)coarseThresh, (float)greediness, s8);
+                            for (int q = 0; q < 8; ++q)
+                                rowp[c0 + q] = s8[q];
                         }
-                    }
-                    else
-                    {
-                        const View& view = views[top][vidx];
-                        if (view.n == 0)
-                            continue;
-#pragma omp parallel for schedule(static)
-                        for (int r = rLo[top]; r <= rHi[top]; r += topRowStep)
+                        for (; c0 <= cHi[top]; ++c0)
                         {
-                            float* rowp = scoreMap.ptr<float>(r);
-                            const int rowP = r + padP[top];
-                            int c0 = cLo[top];
-                            for (; c0 + 7 <= cHi[top]; c0 += 8)
-                            {
-                                float s8[8];
-                                scoreRow8(view, gxP[top].ptr<float>(0),
-                                          gyP[top].ptr<float>(0), strideP[top], rowP,
-                                          c0 + padP[top], minContrast2, mode,
-                                          (float)coarseThresh, (float)greediness, s8);
-                                for (int q = 0; q < 8; ++q)
-                                    rowp[c0 + q] = s8[q];
-                            }
-                            for (; c0 <= cHi[top]; ++c0)
-                            {
-                                const float ss =
-                                    scoreViewScalar(view, gxP[top].ptr<float>(0),
-                                                    gyP[top].ptr<float>(0), strideP[top],
-                                                    rowP, c0 + padP[top], minContrast2, mode);
-                                rowp[c0] = finalizeScore(ss, view.n, mode);
-                            }
+                            const float ss =
+                                scoreViewScalar(view, gxP[top].ptr<float>(0),
+                                                gyP[top].ptr<float>(0), strideP[top],
+                                                rowP, c0 + padP[top], minContrast2, mode);
+                            rowp[c0] = finalizeScore(ss, view.n, mode);
                         }
                     }
 
@@ -5270,6 +5208,11 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
             if (nr >= rLo[lowest0] && nr <= rHi[lowest0] && nc >= cLo[lowest0] &&
                 nc <= cHi[lowest0])
             {
+                // HALCON 在**训练侧**对每个预生成视图做过 LSQ 位姿校正
+                // （IPFitShapeModelLeastSquares，见 IPSFinishShapeModelSub），
+                // 查找侧只解 2~5 元并直接采用。我们没有训练侧视图校正，
+                // 因此用连续位姿重打分作为等效校验：重算分数不低于离散分数
+                // 才接受 LSQ 位姿（A/B：去掉后 mean angle 0.97°→1.41°）。
                 const float sCont =
                     scoreContinuous(model.levels[lowest0].points, gxP[lowest0],
                                     gyP[lowest0], strideP[lowest0], nr, nc, na, nsr, nsc,

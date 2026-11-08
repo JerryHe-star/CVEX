@@ -83,6 +83,7 @@
 #define IDC_COMBO_SUBPIXEL              1093
 #define IDC_STATIC_METRIC               1094
 #define IDC_COMBO_METRIC                1095
+#define IDC_BTN_CREATE_TEMPLATE         1096
 #define ID_32771                        32771
 #define ID_LOAD_SRC                     32772
 #define ID_32773                        32773
@@ -94,7 +95,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        134
 #define _APS_NEXT_COMMAND_VALUE         32775
-#define _APS_NEXT_CONTROL_VALUE         1096
+#define _APS_NEXT_CONTROL_VALUE         1097
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif

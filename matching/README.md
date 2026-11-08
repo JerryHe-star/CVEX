@@ -11,6 +11,8 @@ templateMask.h / .cpp          模板 mask：二值输入、行主序 RLE、旋�
 matchTest.cpp                  自检 + 两种算法的对照工具（--ncc / --mask）
 HALCON_GAP_AND_SPEEDUP.md         与反编译的逐项对比、速度差距归因、提速清单、
                                   scaled/aniso、NCC 与 SubPixel 的实现记录
+HALCON_VS_OURS.md                  HALCON 与我们逐阶段的详细对照（实现机制、
+                                  参数语义、已验证一致项与剩余差异）
 ```
 
 ## 0. 模板 mask / ROI
@@ -55,10 +57,10 @@ matchTest template.png search.png --ncc --mask mask.png \
 | 模型收尾 | `:1113` `IPFinishShapeModel` | 每层特征点 + 角度表 |
 | `find_shape_model` 主流程 | `decompiled.c:1358` | `FindShapeModel` |
 | 金字塔搜索骨架 | `:6875` `IPFindShapeModel_core` | 顶层穷举 + 逐层细化 |
-| 搜索图金字塔 | `:7986` `IPCreateSearchPyramid` | `buildPyramid()`（`cv::pyrDown`）+ `sobelBoth()`（AVX2 16 像素/轮 + NT store + OpenMP） |
-| 相似度计算 | `:9307` `IPMatchShapeSimilarity` | 顶层 `scoreRow8I16()`（int16 madd，8 候选/条）/ 细化 `scoreRow8()`（AVX2 float 8 lane）+ `scoreViewScalar()` |
+| 搜索图金字塔 | `:7986` `IPCreateSearchPyramid` | `buildPyramid()`（HALCON 2×2 均值，floor 尺寸）+ `sobelBoth()`（AVX2 16 像素/轮 + NT store + OpenMP） |
+| 相似度计算 | `:9307` `IPMatchShapeSimilarity` | 顶层/细化共用 `scoreRow8()`（AVX2 float 8 lane）+ `scoreViewScalar()` |
 | 候选/早停 | `:9307` 内核 a10 | 顶层分数图局部极大 + 8 点严格上界早停 + 跨角度 NMS |
-| 子像素几何 | `:12997-13170` `IPAngle_ll` / `IPAbstand_pl` / `IPAbstand_pp` / `IPProjection_pl` | 3×3×3 分数曲面 LSQ（`fitQuadratic`）+ Top-K 局部点到线 ICP（`refinePose`） |
+| 子像素几何 | `:12997-13170` `IPAngle_ll` / `IPAbstand_pl` / `IPAbstand_pp` / `IPProjection_pl` | 3×3×3 分数曲面 LSQ（`fitQuadraticND`）；**无**第二级 ICP |
 | 结果重叠抑制 | `IPRemoveOverlappingMatches` | 旋转矩形交集 / min(面积)，与 MaxOverlap 比较 |
 | 结果结构 136 字节/条 | `:12539` `HQSort(..., 136LL, ...)` | `Match` |
 | `create_scaled_shape_model` | `CIPMatchShape.c:1593-2426` | `CreateScaledShapeModel` |
@@ -81,6 +83,11 @@ matchTest template.png search.png --ncc --mask mask.png \
 | 512×512 圆 | 170.8 | 0.011706 | 0.0117 |
 
 ## 2. 相似度
+
+> **阅读提示（2026-11-07）**：§2.2–§2.4 保留的是 2026-11-06 的实现记录
+> （双线性视图权重、第二级点到线 ICP）。这些在 2026-11-07 的 HALCON 语义
+> 清理中已全部删除；当前实现见 §4.2 的「HALCON 语义默认值」以及
+> `HALCON_VS_OURS.md`。数学定义（下式）仍然有效。
 
 HALCON 文档给出的度量是方向向量的归一化点积均值：
 
@@ -231,8 +238,9 @@ HALCON 只有第一级分数曲面 LSQ；第二级 ICP 是本实现为实拍件/
    干净 XLD 轮廓；我们从模板图像提边，背景纹理/弱边/噪声都会进入模型。
    HALCON 还有 45° 方向过滤（`|gx·gmag|<=0.8 && |gy·gmag|<=0.8`），我们没有。
    模板 ROI、mask、Contrast 都会改变点集。
-2. **搜索梯度方向不同**：HALCON 内部导数滤波器 + int32 梯度 + 自己的金字塔；
-   我们是 `pyrDown` + Sobel 3×3。噪声/模糊图上 Sobel 方向误差更大，平均余弦更低。
+2. **搜索梯度方向不同**：HALCON 内部导数滤波器 + int32 梯度 + 2×2 均值金字塔；
+   我们已对齐为相同的 2×2 均值金字塔 + Sobel 3×3（2026-11-07），剩余差异在
+   粗层模型点中心映射与亚像素重采样。
 3. **MinContrast 口径**：低于 `minContrast2` 的模型点贡献 0，但分母仍是 `n`；
    我们只有一套来自第 0 层的 `minContrastUsed`，粗层弱边可能被大量置 0。
 4. **角度/尺度离散误差**：`SubPixel='none'` 时输出停在离散格点；
@@ -545,34 +553,79 @@ sigma 越大，Dst5/Src5 分数越接近 HALCON，但瓶盖纹理模板会先丢
   `(9797*R + 19234*G + 3735*B + 0x4000) >> 15`（44 张彩图 / 2358 万像素
   与 HALCON 0 差异）。
 - **梯度刻度**：与 `IPB3I2SobelXYOffs(..., 2, ...)` 一致，整数 `>>2`
-  （1/4 归一化）。`Contrast`/`MinContrast` 因此直接是 HALCON 的灰度刻度；
-  auto MinContrast = min(round(2.5 × Immerkær σ), contrastLow)。
+  （1/4 归一化）。`Contrast`/`MinContrast` 因此直接是 HALCON 的灰度刻度。
+- **auto MinContrast**：`IPEstimateNoise` 复刻（`CIPNoise.c` 的
+  sub_1811119E0 / sub_1811102A0）：灰度直方图选带 → 3×3 腐蚀 → 区域 R；
+  首选 mode 0（`foerstner`：|∇|² 阈值不动点
+  `τ ← 2.39221119·mean(|∇|² | |∇|²≤τ)`，σ=0.5·√τ），σ0==0 或 mode 0
+  失败时退回 mode 1（R 上的 Immerkær）；最后
+  `round(2.5·max(σ,1))` 并钳到 contrastLow。25 个模板的 `min_contrast`
+  与 `determine_shape_model_params` **25/25 完全一致**；与
+  `estimate_noise('foerstner'/'immerkaer')` 逐值误差 <1e-4（alpha 图按
+  create 的 bbox 语义）。
 - **模型点提取**：原始图梯度（无预平滑）→ low 阈值 NMS → `IPThinning`
   （regionMorphology 复刻）→ high→low 滞后 → 轮廓按 stride 抽样 →
   `IPGradientSubpixel` 亚像素（原始 Sobel 法向）；`Optimization='auto'`
   按细化面积选档（≤1400→1、≤2100→2、≤2800→3、else 4）；无弱纹理过滤；
-  按像素去重；原点 (w−1)/2；模型点为像素中心 +0.5 坐标。
-- **搜索/位姿**：细层视图用整数偏移（floor）+ 方向（HALCON 的 16B 视图
-  记录）；每层逐行全扫；HALCON 的 greedy 早停公式；2 元 LSQ（无角度搜索
-  时也做）+ 1px 采样；**没有第二级图像 ICP**（HALCON 的 find_shape_model
-  只有评分采样 + 二次曲面 LSQ）。
+  按像素去重后，再按细化骨架的 8 邻域度数复刻 HALCON 的分支权重
+  （dump 实测：3 度分叉像素在 HALCON 点表里出现 3 次，其余 1 次）；
+  复刻后各层点数与 HALCON 几乎相同（wire：774/393/172/60 vs
+  HALCON 777/390/172/61）；原点 (w−1)/2；模型点为像素中心 +0.5 坐标。
+- **搜索/位姿**：细层视图用整数偏移（**行 round、列 floor**；对应 HALCON
+  ScoreCore 的 `cvtss2si(x-0.5)`，逐轴语义待闭环）+ 方向（HALCON 的 16B
+  视图记录）；每层逐行全扫；HALCON 的 greedy 早停公式；2 元 LSQ（无角度
+  搜索时也做）+ 1px 采样；**没有第二级图像 ICP**（HALCON 的
+  find_shape_model 只有评分采样 + 二次曲面 LSQ）。
+- **打分核**：搜索梯度与 HALCON 同刻度（整数 Sobel >>2 存成 float，
+  数值等同 HALCON 的 int32 平面）；模型点按整数偏移（行 round、列 floor）
+  取单像素，
+  内核只发一次 load（与 HALCON 的整数偏移记录一致，无插值）；逐点
+  `(g·n)/|g|`（AVX2 用 `rsqrtps`，标量用精确 `1/sqrt`），
+  `|g|² > MinContrast²` 才计入（分母仍为 n）；Metric 0 有符号、1 取 |Σ|、
+  2 逐点绝对值；每 8 点用 HALCON 的 greedy 阈值剪枝。原先的 Q9 int16
+  顶层近似路径（归一化梯度表 + `madd`，偏移用 lround）不是 HALCON
+  行为，已删除。
+- **图像金字塔**：HALCON `IPCreatePyramid` 的 2×2 均值下采样
+  `(a+b+c+d+2)>>2`、尺寸 floor(w/2)×floor(h/2)（奇数行列丢弃）。
+  已用 `dump_pyramid` 探针 dump HALCON 内部金字塔（模型侧与查找侧）
+  逐像素比对，0 差异；`cv::pyrDown`（5×5 高斯）已移除。
 - **剩余研究探针**（不影响结果）：`SBM_DEBUG`、`SBM_DUMP`、
   `SBM_DUMP_ACF`、`SBM_DUMP_THIN`、`SBM_LSQ_TRACE`；matchTest 独占
   `SBM_MODEL_POINTS_DIR`。NCC 匹配器的 4 个 `SBM_NCC_*` 属于另一套
   算法，后续单独清理。
 
-**默认套件 221**（2026-11-07 清理后）：recall **64.71%**（旧基线 58.46%，
-+6.25pp），matched 318→352，accurate 199→206，mean pos 1.32→1.19px，
-mean angle **2.20→0.80°**，**0 error**。1105 电池托盘强匹配（score>0.9）
-角度误差：bigModel1 0.13°、bigModel2 0.22°、bigModel3 0.38°、
-bigModel4 0.80°（max 2.14°），bigModel2 找到 48 个（HALCON 46）。
+**默认套件 221**（2026-11-07，当前偏移规则 + 分叉权重）：
+recall **61.03%**（旧基线 58.46%），matched 332，accurate 191，
+mean pos **1.13px**，precision 56.95%，**0 error**；
+find 总耗时 **2405ms**。
+mean angle 1.35° 被唯一的对称歧义案例（src_dst Dst10）拉高；
+剔除该案例后 **0.17°**。
+关于视图偏移取整：HALCON 用 `cvtss2si(x−0.5)`。我们试过两轴 round 和
+两轴 floor。两轴 round 在合成尺度图（真值 0.85）会锁到 0.90、score 0.69，
+`matchTest --selftest` 直接失败；两轴 floor 通过 selftest，但 221 的
+accurate 179、mean angle 2.00°（剔除 Dst10 0.24°），比当前差。
+当前保留“行 round、列 floor”的混合规则（selftest PASS，且与 HALCON 的
+合成尺度/位姿最接近），并把它列为**待闭环项**：最终需要 dump HALCON
+视图的 16B 偏移记录，确定逐轴取整语义。
+剩余差距集中在 1105 bigModel3/4 等弱匹配的**位姿细化**与训练侧视图 LSQ，
+不在金字塔或模型点（两者均已逐像素验证一致）。
+
+1105 电池托盘（360°、min-score 0.5、各取 50 个匹配，角度按模板 180°
+对称折算）：bigModel1 平均 0.23°/中位 0.15°、bigModel2 0.18°/0.18°、
+bigModel3 0.93°/0.67°、bigModel4 2.29°/1.41°；bigModel2 找到 41 个
+（HALCON 46），bigModel1 找到 50 个（HALCON 80，我们多出的多为重复/弱匹配）。
 
 仍保留的差异：
-1. `IPEstimateNoise`（MinContrast 自动值，0x1740 SIMD）未复刻，用
-   Immerkær 近似；
-2. 搜索侧打分核与 HALCON 的 int32 梯度 / 1/|g| 表 / 点偏移实现仍有差异
-   （pcb_focus 的 974 点 vs 我们约 930）；
+1. 打分累加顺序（我们按视角，HALCON 按行列位置并行）只影响浮点舍入；
+   HALCON 的 AVX2 档用未精化的 `rsqrtps`，我们 AVX2 相同、标量档用
+   精确 `1/sqrt`（与 HALCON 标量档一致）；
+2. 亚像素阶段：我们用连续位姿双线性重算分数，HALCON 的 LSQ 在 27 个
+   离散参数点上重采样分数（`SubPixelLeastSquares.analysis.md`）；
 3. 平面可变形匹配（planarDeformMatch.cpp）与 NCC 不在本轮清理范围。
+
+模型点已用新探针 `dump_model_points` 与 HALCON 内部 out40 点表逐点
+核对（bigModel2 各层点数 609/304/151/75/36/16 vs 我们 618/306/151/75/36/16，
+平移后最近邻误差 0.02–0.04px）；平移量是每层坐标原点约定差，不是几何误差。
 
 MatchTool 的 **Shape → Search** 组新增两个下拉框，便于直接对比：
 `SubPixel`（none / interp / LSQ / LSQ hi / LSQ vhi）和

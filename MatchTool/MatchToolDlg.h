@@ -125,21 +125,22 @@ public:
 	CString m_strAlgoHint;   // 状态栏里显示当前算法
 	CString AlgoName () const;
 
-	// shapeMatch 模型（值对象，每次 Execute 按界面参数重建）
+	// shapeMatch 模型（值对象；参数签名没变时 Execute 直接复用）
 	match::shapeMatch::ShapeModel m_shapeMatchModel;
 	int m_iShapeMatchLevelsUsed = 0;
 	double m_dShapeMatchLearnMs = -1.0;
-	BOOL TrainShapeMatchModel ();
+	BOOL TrainShapeMatchModel (bool bForce = false);
 
-	// nccMatch 模型（学习后复用；模板/算法变化时重建）
+	// nccMatch 模型（学习后复用；模板/mask/metric 变化时重建）
 	match::nccMatch::NccModel m_nccMatchModel;
 	int m_iNccMatchLevelsUsed = 0;
 	double m_dNccMatchLearnMs = -1.0;
-	BOOL TrainNccMatchModel ();
+	BOOL TrainNccMatchModel (bool bForce = false);
 
 	// ---- Shape 建模参数（右侧新增一列，控件全部动态建立）----
-	// 这几个参数是**烘进模型里**的，改了必须重建模型才生效，
-	// 所以 Match() 在每次 Execute 前都按界面上的值重建一次（建模只要十几毫秒）。
+	// 这几个参数是**烘进模型里**的，改了必须重建模型才生效。
+	// 现在不再每次 Execute 都重建：Train* 函数用参数签名比对，没变就直接复用；
+	// 参数变了会自动重建，点 "Create Template" 也会强制重建并显示特征点。
 	// 只在 Shape 模式下有效，切到 NCC 时这些控件会置灰。
 	int m_iShapeLevels;          // 金字塔层数，0 = 自动
 	double m_dShapeStepDeg;      // 角度步长（度），0 = 自动
@@ -165,7 +166,7 @@ public:
 	void SetShapeParamLabels ();
 	void UpdateAlgoEnabledState ();   // 按当前算法置灰另一侧的参数控件
 	afx_msg void OnCbnSelchangeComboMetric ();
-	BOOL TrainShapeModel ();
+	BOOL TrainShapeModel (bool bForce = false);
 	int ReadIntEdit (UINT nID, int nDefault);
 	double ReadDoubleEdit (UINT nID, double dDefault);
 
@@ -190,6 +191,22 @@ public:
 	CButton m_ckBitwiseNot;
 	afx_msg void OnLvnKeydownListMsg (NMHDR *pNMHDR, LRESULT *pResult);
 	CButton m_bSubPixel;
+
+	// ---- 显式创建模板（Create Template 按钮）----
+	// 模型参数（层数/步长/对比度/抽稀/尺度/mask...）都烘进模型里，但不需要每次
+	// Execute 都重建：各 Train* 函数会按参数签名判断，没变就直接复用。
+	// 按钮以 bForce=true 强制重建，并在模板图上叠加本次模型的全部特征点。
+	CButton m_btnCreateTemplate;
+	bool m_bShowTemplatePoints = false;   // Dst 视图是否叠加模型特征点
+	int m_nMaskVersion = 0;               // mask 修改计数（参与模型签名）
+	CString m_strSigShapeModel;           // Linemod 模型签名
+	CString m_strSigShapeMatchModel;      // shapeMatch 模型签名
+	CString m_strSigNccMatchModel;        // nccMatch 模型签名
+	CString m_strSigNccModel;             // NCC 模型签名
+	afx_msg void OnBnClickedButtonCreateTemplate ();
+	BOOL CreateTemplateModel (bool bForce);   // 按当前算法创建/复用模型
+	BOOL TrainNccModel (bool bForce = false); // NCC（原 LearnPattern 里的内联代码）
+	void DrawTemplateFeaturePoints (cv::Mat& matDraw, double dScale);
 
 	afx_msg void OnBnClickedButtonChangeToleranceMode ();
 	BOOL m_bToleranceRange;

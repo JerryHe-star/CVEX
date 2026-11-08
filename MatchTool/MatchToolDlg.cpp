@@ -170,6 +170,7 @@ BEGIN_MESSAGE_MAP(CMatchToolDlg, CDialogEx)
 	ON_WM_DROPFILES ()
 	ON_WM_MOUSEMOVE ()
 	ON_BN_CLICKED (IDC_BUTTON_EXECUTE, &CMatchToolDlg::OnBnClickedButtonExecute)
+	ON_BN_CLICKED (IDC_BTN_CREATE_TEMPLATE, &CMatchToolDlg::OnBnClickedButtonCreateTemplate)
 	ON_WM_MOUSEWHEEL ()
 	ON_WM_HSCROLL ()
 	ON_WM_VSCROLL ()
@@ -341,6 +342,17 @@ BOOL CMatchToolDlg::OnInitDialog()
 		m_cbAlgo.SetCurSel (0);
 		m_cbAlgo.SetFont (&m_font);
 		m_iAlgo = 0;
+	}
+	// “Create Template” 按鈕：放在 Execute 正下方（.rc 裡 Execute 是 445,98..123）。
+	// 模板建好一次後 Execute 直接複用模型，不必每次搜索前重建。
+	// 同樣動態建立、不進 m_listRect（理由見下面 InitShapeParamControls 的註解）。
+	{
+		CRect rcCreate (445, 127, 549, 149);   // 對話框單位
+		MapDialogRect (&rcCreate);
+		VERIFY (m_btnCreateTemplate.Create (L"Create Template",
+			WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+			rcCreate, this, IDC_BTN_CREATE_TEMPLATE));
+		m_btnCreateTemplate.SetFont (&m_font);
 	}
 	// Shape 建模參數列。刻意建在 m_listRect 之後，理由和上面的 Algorithm 下拉框
 	// 一樣：OnSize 是按 m_listRect 裡記的原始座標等比縮放的，而它算出來的
@@ -520,6 +532,8 @@ void CMatchToolDlg::RefreshDstView (bool bLearn)
 		red.setTo (Scalar (0, 0, 255), maskResize == 0);
 		addWeighted (matResize, 0.55, red, 0.45, 0, matResize);
 	}
+	// 建模后叠加特征点（只画在显示用的副本上，不改 m_matDst 本身）
+	DrawTemplateFeaturePoints (matResize, m_dDstScale);
 	imshow ("DstView", matResize);
 	resizeWindow ("DstView", size.width, size.height);
 
@@ -559,6 +573,64 @@ void CMatchToolDlg::DrawMarkCross (Mat& matDraw, int iX, int iY, int iLength, Sc
 	Point ptC (iX, iY);
 	line (matDraw, ptC - Point (iLength, 0), ptC + Point (iLength, 0), color, iThickness);
 	line (matDraw, ptC - Point (0, iLength), ptC + Point (0, iLength), color, iThickness);
+}
+
+// 在模板图（Dst 视图的显示副本）上叠出当前模型的全部特征点。
+// 坐标系来源：
+//   Linemod   GetShapeModelContours(Level=1) 返回相对模板中心的坐标，平移回图像坐标；
+//   shapeMatch levels[0].points 相对参考点 (originRow/originCol)，加回去即可；
+//   NCC / nccMatch 是灰度模型，没有特征点，这里不画。
+void CMatchToolDlg::DrawTemplateFeaturePoints (cv::Mat& matDraw, double dScale)
+{
+	if (!m_bShowTemplatePoints || matDraw.empty () || m_matDst.empty () || dScale <= 0.0)
+		return;
+
+	std::vector<cv::Point2f> vecPts;
+	if (m_iAlgo == 1)
+	{
+		if (m_shapeModel == match::kInvalidModelID)
+			return;
+		try
+		{
+			match::GetShapeModelContours (m_shapeModel, 1, &vecPts);
+		}
+		catch (const std::exception&)
+		{
+			return;
+		}
+		const cv::Point2f ptOrigin ((float)(m_matDst.cols / 2.0), (float)(m_matDst.rows / 2.0));
+		for (size_t i = 0; i < vecPts.size (); ++i)
+			vecPts[i] += ptOrigin;
+	}
+	else if (m_iAlgo == 2)
+	{
+		if (m_shapeMatchModel.levels.empty ())
+			return;
+		const std::vector<match::shapeMatch::ModelPoint>& vecModelPts =
+			m_shapeMatchModel.levels[0].points;
+		vecPts.reserve (vecModelPts.size ());
+		for (size_t i = 0; i < vecModelPts.size (); ++i)
+			vecPts.push_back (cv::Point2f (
+				(float)(m_shapeMatchModel.originCol + vecModelPts[i].col),
+				(float)(m_shapeMatchModel.originRow + vecModelPts[i].row)));
+	}
+	else
+	{
+		return;   // NCC 系列没有特征点
+	}
+
+	for (size_t i = 0; i < vecPts.size (); ++i)
+	{
+		const int x = (int)std::lround (vecPts[i].x * dScale);
+		const int y = (int)std::lround (vecPts[i].y * dScale);
+		if (x < 0 || y < 0 || x >= matDraw.cols || y >= matDraw.rows)
+			continue;
+		cv::circle (matDraw, cv::Point (x, y), 1, colorGreen, cv::FILLED);
+	}
+
+	// 左上角标出点数：调 Contrast / Reduction 时最直观的反馈
+	string str = format ("features: %d", (int)vecPts.size ());
+	putText (matDraw, str, Point (4, 14), FONT_HERSHEY_PLAIN, 1, colorGreen, 1, LINE_AA);
 }
 // 形状匹配的结果换算成与 NCC 相同的结构（四角点 + 参考点），供统一显示。
 // corners 顺序：左上、右上、右下、左下（与 match::NccMatch 一致）
@@ -1236,6 +1308,7 @@ void CMatchToolDlg::UpdateMaskControls ()
 
 void CMatchToolDlg::ResetMaskFull ()
 {
+	++m_nMaskVersion;        // mask 变了，shapeMatch / nccMatch 的模型签名随之失效
 	if (m_matDst.empty ())
 	{
 		m_matMask = cv::Mat ();
@@ -1292,11 +1365,13 @@ void CMatchToolDlg::OnBnClickedMaskApply ()
 		return;
 	if (m_matMask.empty () || m_matMask.size () != m_matDst.size ())
 		ResetMaskFull ();
-	// 让 nccMatch 也用新 mask 重建；shapeMatch 在每次 Execute 时本来就会重建。
+	// mask 版本号已经变了，模型签名随之失效；这里立即重建当前算法的模型。
 	m_nccMatchModel = match::nccMatch::NccModel ();
 	m_iNccMatchLevelsUsed = 0;
 	m_dNccMatchLearnMs = -1.0;
 	LearnPattern ();
+	if (m_bShowTemplatePoints)
+		RefreshDstView (false);   // 按新模型重画特征点
 }
 
 void CMatchToolDlg::OnBnClickedMaskClear ()
@@ -1307,8 +1382,8 @@ void CMatchToolDlg::OnBnClickedMaskClear ()
 		m_nccMatchModel = match::nccMatch::NccModel ();
 		m_iNccMatchLevelsUsed = 0;
 		m_dNccMatchLearnMs = -1.0;
-		RefreshDstView (false);
 		LearnPattern ();
+		RefreshDstView (false);   // 放在建模之后：特征点按新模型重画
 	}
 }
 
@@ -1439,6 +1514,7 @@ void CMatchToolDlg::OnDstViewMouse (int event, int x, int y)
 		ResetMaskFull ();
 	cv::circle (m_matMask, cv::Point (px, py), BrushRadius (),
 		cv::Scalar (erase ? 0 : 255), cv::FILLED);
+	++m_nMaskVersion;        // 签名失效：Apply 或 Execute 时会按新 mask 重建
 	// mask 改了，nccMatch 模型失效；Apply 或 Execute 时重建。
 	m_nccMatchModel = match::nccMatch::NccModel ();
 	m_iNccMatchLevelsUsed = 0;
@@ -1601,17 +1677,11 @@ double CMatchToolDlg::ReadDoubleEdit (UINT nID, double dDefault)
 }
 
 // 按界面上的參數建立 Shape 模型；失敗彈提示並回傳 FALSE。
-// 每次 Execute 都呼叫一次：層數 / 角度步長 / 對比度 / 抽稀都是**烘進模型裡**的，
-// 界面上一改就必須重建，否則參數看著變了、結果卻沒變。建模只要十幾毫秒，
-// 每次都重建最省心，也省掉了"記一份參數快照來比對"的狀態。
-BOOL CMatchToolDlg::TrainShapeModel ()
+// 層數 / 角度步長 / 對比度 / 抽稀都是**烘進模型裡**的，界面上一改就必須重建，
+// 所以這裡記一份參數簽名：沒變就複用模型（Execute 不再每次重建），
+// 變了才重建；bForce=true（Create Template 按鈕）無條件重建。
+BOOL CMatchToolDlg::TrainShapeModel (bool bForce)
 {
-	if (m_shapeModel != match::kInvalidModelID)
-	{
-		match::ClearShapeModel (m_shapeModel);
-		m_shapeModel = match::kInvalidModelID;
-	}
-
 	// 界面上的值（超範圍一律回退到預設，避免把明顯不合理的值送進核心）
 	m_iShapeLevels = ReadIntEdit (IDC_EDIT_SHAPE_LEVELS, 0);
 	if (m_iShapeLevels < 0 || m_iShapeLevels > 5)
@@ -1637,6 +1707,22 @@ BOOL CMatchToolDlg::TrainShapeModel ()
 		"auto", "none", "point_reduction_low", "point_reduction_medium", "point_reduction_high"
 	};
 	const char* pszReduce = kReduce[m_iShapeReduction];
+
+	// 參數簽名：跟上次建模時一樣就直接複用模型，Execute 不必每次重建。
+	// "Create Template" 按鈕傳 bForce=true，強制重建並重新顯示特徵點。
+	CString strSig;
+	strSig.Format (L"linemod|%p|%d|%d|%d|%d|%.10g|%.10g|%.10g|%d",
+		(void*)m_matDst.data, m_matDst.cols, m_matDst.rows, m_matDst.type (),
+		m_iShapeLevels, m_dShapeStepDeg, m_dShapeContrast, m_dShapeMinContrast,
+		m_iShapeReduction);
+	if (!bForce && m_shapeModel != match::kInvalidModelID && strSig == m_strSigShapeModel)
+		return TRUE;
+
+	if (m_shapeModel != match::kInvalidModelID)
+	{
+		match::ClearShapeModel (m_shapeModel);
+		m_shapeModel = match::kInvalidModelID;
+	}
 
 	m_strAlgoHint = L"";
 	const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now ();
@@ -1693,12 +1779,14 @@ BOOL CMatchToolDlg::TrainShapeModel ()
 	CString str;
 	str.Format (L"%d", m_iShapeLevels);
 	GetDlgItem (IDC_EDIT_SHAPE_LEVELS)->SetWindowText (str);
+
+	m_strSigShapeModel = strSig;     // 記住這次建模的參數，下次沒變就複用
 	return TRUE;
 }
 
-// 按界面参数建立 HALCON 形状模型。与 TrainShapeModel 一样每次 Execute 重建：
-// 层数/步长/对比度/抽稀都是烘进模型的，改了必须重建。
-BOOL CMatchToolDlg::TrainShapeMatchModel ()
+// 按界面参数建立 HALCON 形状模型。与 TrainShapeModel 一样用参数签名缓存：
+// 层数/步长/对比度/抽稀/mask/尺度范围没变就复用模型，变了才重建。
+BOOL CMatchToolDlg::TrainShapeMatchModel (bool bForce)
 {
 	// 与 Linemod 共用右侧 Shape Model 一列的控件，参数语义一一对应：
 	//   NumLevels -> CreateParams::numLevels（0 = auto）
@@ -1730,6 +1818,19 @@ BOOL CMatchToolDlg::TrainShapeMatchModel ()
 	static const char* kReduce[] = {
 		"auto", "none", "point_reduction_low", "point_reduction_medium", "point_reduction_high"
 	};
+
+	// 参数签名：mask 用版本号参与比对（涂刷会 +1），尺度范围也烘进模型。
+	CString strSig;
+	strSig.Format (L"shapeMatch|%p|%d|%d|%d|%d|%.10g|%.10g|%.10g|%d|%s|%d|"
+		L"%.10g|%.10g|%.10g|%.10g|%.10g|%.10g|%.10g|%.10g|%.10g|%d",
+		(void*)m_matDst.data, m_matDst.cols, m_matDst.rows, m_matDst.type (),
+		m_iShapeLevels, m_dShapeStepDeg, m_dShapeContrast, m_dShapeMinContrast,
+		m_iShapeReduction, (LPCTSTR)MetricMode (), m_iScaleMode,
+		m_dScaleMin, m_dScaleMax, m_dScaleStep,
+		m_dScaleRowMin, m_dScaleRowMax, m_dScaleRowStep,
+		m_dScaleColMin, m_dScaleColMax, m_dScaleColStep, m_nMaskVersion);
+	if (!bForce && !m_shapeMatchModel.levels.empty () && strSig == m_strSigShapeMatchModel)
+		return TRUE;
 
 	match::shapeMatch::CreateParams cp;
 	cp.numLevels = m_iShapeLevels;
@@ -1830,13 +1931,23 @@ BOOL CMatchToolDlg::TrainShapeMatchModel ()
 	CString str;
 	str.Format (L"%d", m_iShapeLevels);
 	GetDlgItem (IDC_EDIT_SHAPE_LEVELS)->SetWindowText (str);
+
+	m_strSigShapeMatchModel = strSig;    // 记住这次建模的参数，下次没变就复用
 	return TRUE;
 }
 
 // nccMatch：建 create_ncc_model 的复现模型。参数不在界面上单独暴露，
 // 用整圈 360° + 自动角度步长/层数；模型在模板载入或切换算法时建一次。
-BOOL CMatchToolDlg::TrainNccMatchModel ()
+BOOL CMatchToolDlg::TrainNccMatchModel (bool bForce)
 {
+	// metric 和 mask 都烘进模型，用参数签名判断是否需要重建。
+	CString strSig;
+	strSig.Format (L"nccMatch|%p|%d|%d|%d|%s|%d",
+		(void*)m_matDst.data, m_matDst.cols, m_matDst.rows, m_matDst.type (),
+		(LPCTSTR)MetricMode (), m_nMaskVersion);
+	if (!bForce && !m_nccMatchModel.levels.empty () && strSig == m_strSigNccMatchModel)
+		return TRUE;
+
 	m_strAlgoHint = L"";
 	match::nccMatch::NccCreateParams np;
 	np.numLevels = 0;
@@ -1862,7 +1973,56 @@ BOOL CMatchToolDlg::TrainNccMatchModel ()
 	m_dNccMatchLearnMs = std::chrono::duration<double, std::milli> (
 		std::chrono::steady_clock::now () - t0).count ();
 	m_iNccMatchLevelsUsed = (int)m_nccMatchModel.levels.size ();
+	m_strSigNccMatchModel = strSig;      // 记住这次建模的参数，下次没变就复用
 	return TRUE;
+}
+
+// NCC（Fastest_Image_Pattern_Matching 内核）：原来内联在 LearnPattern 里，
+// 拆出来才能和另外三套算法一样按签名复用模型。
+BOOL CMatchToolDlg::TrainNccModel (bool bForce)
+{
+	CString strSig;
+	strSig.Format (L"ncc|%p|%d|%d|%d|%d",
+		(void*)m_matDst.data, m_matDst.cols, m_matDst.rows, m_matDst.type (),
+		m_iMinReduceArea);
+	if (!bForce && m_nccModel != match::kInvalidNccModelID && strSig == m_strSigNccModel)
+		return TRUE;
+
+	if (m_nccModel != match::kInvalidNccModelID)
+	{
+		match::ClearNccModel (m_nccModel);
+		m_nccModel = match::kInvalidNccModelID;
+	}
+	match::CreateNccModel (m_matDst, /*NumLevels*/0,
+		-match::ncc::kPi, 2.0 * match::ncc::kPi, /*AngleStep auto*/0.0,
+		"use_polarity", &m_nccModel, m_iMinReduceArea);
+	m_strSigNccModel = strSig;
+	return TRUE;
+}
+
+// 按当前算法创建模型（bForce=false 时参数没变就直接复用）。
+// shape 三套在自己的 Train* 里处理异常并弹框；NCC 这里兜住。
+BOOL CMatchToolDlg::CreateTemplateModel (bool bForce)
+{
+	if (m_matDst.empty ())
+		return FALSE;
+	try
+	{
+		if (m_iAlgo == 1)
+			return TrainShapeModel (bForce);
+		if (m_iAlgo == 2)
+			return TrainShapeMatchModel (bForce);
+		if (m_iAlgo == 3)
+			return TrainNccMatchModel (bForce);
+		return TrainNccModel (bForce);
+	}
+	catch (const std::exception& e)
+	{
+		CString strMsg;
+		strMsg.Format (L"建模失败：%S", e.what ());
+		AfxMessageBox (strMsg);
+		return FALSE;
+	}
 }
 
 void CMatchToolDlg::LearnPattern ()
@@ -1872,49 +2032,9 @@ void CMatchToolDlg::LearnPattern ()
 		return;
 
 	m_strAlgoHint = L"";
-
-	// 控件与文档状态只能在 UI 执行绪读取。两套算法都走 match 命名空间下的
-	// 朴素类型接口（cv::Mat / double / int），不需要 HALCON，也没有 HObject/HTuple。
-	try
-	{
-		if (m_iAlgo == 1)
-		{
-			// ---- 形状匹配（Linemod）----
-			// 建模参数（层数/角度步长/对比度/抽稀）在右侧的 Shape Model 一列里，
-			// 读值、建模型、报错都在 TrainShapeModel 里（它自己也吞异常）。
-			TrainShapeModel ();
-		}
-		else if (m_iAlgo == 2)
-		{
-			// ---- shapeMatch ----
-			// 与 Linemod 共用右侧参数；核心是 shapeMatch.cpp，
-			// 每次 Execute 重建，改了参数立刻生效。
-			TrainShapeMatchModel ();
-		}
-		else if (m_iAlgo == 3)
-		{
-			// ---- nccMatch ----
-			TrainNccMatchModel ();
-		}
-		else
-		{
-			// ---- NCC（Fastest_Image_Pattern_Matching 内核）----
-			if (m_nccModel != match::kInvalidNccModelID)
-			{
-				match::ClearNccModel (m_nccModel);
-				m_nccModel = match::kInvalidNccModelID;
-			}
-			match::CreateNccModel (m_matDst, /*NumLevels*/0,
-				-match::ncc::kPi, 2.0 * match::ncc::kPi, /*AngleStep auto*/0.0,
-				"use_polarity", &m_nccModel, m_iMinReduceArea);
-		}
-	}
-	catch (const std::exception& e)
-	{
-		CString strMsg;
-		strMsg.Format (L"建模失败：%S", e.what ());
-		AfxMessageBox (strMsg);
-	}
+	// 载入模板 / 切换算法 / 应用 mask 时调用：按当前算法建一次模型。
+	// 参数没变（例如只是重新载入同一张模板）时各 Train* 会直接复用。
+	CreateTemplateModel (false);
 
 	// 建模结果反映到状态栏（含"降对比度重试"的提示，不做静默兜底）
 	CString strPane;
@@ -2142,6 +2262,46 @@ void CMatchToolDlg::OnBnClickedButtonExecute ()
 	Match ();
 	return;
 }
+
+// “Create Template”：按当前算法强制重建模型，并在模板图上叠加特征点。
+// 之后 Execute 只要参数没变就直接复用这份模型（见 CreateTemplateModel 的签名检查）。
+void CMatchToolDlg::OnBnClickedButtonCreateTemplate ()
+{
+	if (m_matDst.empty ())
+	{
+		AfxMessageBox (L"请先载入模板图（Template）");
+		return;
+	}
+	if (!CreateTemplateModel (/*bForce*/ true))
+		return;   // 具体失败原因在 Train* 里已经弹过框
+
+	m_bShowTemplatePoints = true;
+	RefreshDstView (false);   // 重画模板图 + 特征点（不会再触发建模）
+
+	CString strPane;
+	if (m_iAlgo == 0)
+	{
+		strPane.Format (L"Template created: NCC (no feature points)");
+	}
+	else if (m_iAlgo == 1)
+	{
+		strPane.Format (L"Template created: Shape, %d levels, %d ms",
+			m_iShapeLevelsUsed, (int)m_dShapeLearnMs);
+	}
+	else if (m_iAlgo == 2)
+	{
+		const int nPts = m_shapeMatchModel.levels.empty ()
+			? 0 : (int)m_shapeMatchModel.levels[0].points.size ();
+		strPane.Format (L"Template created: shapeMatch, %d levels, %d pts, %d ms",
+			m_iShapeMatchLevelsUsed, nPts, (int)m_dShapeMatchLearnMs);
+	}
+	else
+	{
+		strPane.Format (L"Template created: nccMatch, %d levels (no feature points)",
+			m_iNccMatchLevelsUsed);
+	}
+	m_statusBar.SetPaneText (0, strPane);
+}
 BOOL CMatchToolDlg::Match ()
 {
 	// 早退一律给出原因：静默返回会让界面看起来"没反应"（既没结果也没耗时），
@@ -2162,16 +2322,6 @@ BOOL CMatchToolDlg::Match ()
 		AfxMessageBox (L"模板比搜索图还大");
 		return FALSE;
 	}
-	// Shape 模式不查这一条：它的模型在每次 Execute 时都会重建（见下面的
-	// TrainShapeModel），就算之前建失败过也该在这里重试一次并报出真正的原因，
-	// 而不是笼统地说"还没有建立模型"。
-	if (m_iAlgo == 0 && m_nccModel == match::kInvalidNccModelID)
-	{
-		AfxMessageBox (L"当前算法还没有建立模型：请点 Execute 前先执行一次 Learn，"
-			L"或重新载入一次模板图");
-		return FALSE;
-	}
-
 	UpdateData (1);
 
 	// ---------------- 角度区间（弧度，逆时针为正；最多两段） ----------------
@@ -2209,15 +2359,10 @@ BOOL CMatchToolDlg::Match ()
 	std::vector<match::NccCandidate> vecTopCand;
 
 	m_vecSingleTargetData.clear ();
-	// Shape 的建模放在计时之外：状态栏那格要报的是"查找"耗时，建模耗时单独显示。
-	// 每次 Execute 都重建，所以改了层数/步长/对比度立刻生效。
-	if (m_iAlgo == 1 && !TrainShapeModel ())
-		return FALSE;
-	if (m_iAlgo == 2 && !TrainShapeMatchModel ())
-		return FALSE;
-	// nccMatch 没有暴露会变的建模参数，模板不变就复用；模板载入/切换算法时
-	// LearnPattern 会重建。
-	if (m_iAlgo == 3 && m_nccMatchModel.levels.empty () && !TrainNccMatchModel ())
+	// 建模放在计时之外：状态栏那格要报的是"查找"耗时，建模耗时单独显示。
+	// CreateTemplateModel 内部按参数签名判断：点过 Create Template 且参数没改
+	// 就直接复用模型，不再每次 Execute 都重新建模。
+	if (!CreateTemplateModel (false))
 		return FALSE;
 	const auto tStart = std::chrono::steady_clock::now ();
 	try
@@ -2651,6 +2796,13 @@ void CMatchToolDlg::LoadDst ()
 	m_dShapeMatchLearnMs = m_dNccMatchLearnMs = -1.0;
 	m_bShowResult = FALSE;
 	m_vecSingleTargetData.clear ();
+
+	// 模板换了：特征点叠加和参数签名一起作废，等重建后再显示。
+	m_bShowTemplatePoints = false;
+	m_strSigShapeModel.Empty ();
+	m_strSigShapeMatchModel.Empty ();
+	m_strSigNccMatchModel.Empty ();
+	m_strSigNccModel.Empty ();
 
 	CRect rectDst;
 	::GetWindowRect (GetDlgItem (IDC_STATIC_DST_VIEW)->m_hWnd, rectDst);
@@ -3154,6 +3306,12 @@ void CMatchToolDlg::OnCbnSelchangeComboAlgo ()
 			bNeedLearn = m_nccMatchModel.levels.empty ();
 		if (bNeedLearn)
 			LearnPattern ();
+	}
+	// 上一个算法的特征点是按它的模型画的，切走后不能继续留在模板图上。
+	if (!m_matDst.empty ())
+	{
+		m_bShowTemplatePoints = false;
+		RefreshDstView (false);
 	}
 	RefreshSrcView ();
 }

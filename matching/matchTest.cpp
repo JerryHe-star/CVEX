@@ -913,6 +913,15 @@ int main(int argc, char** argv)
         if (!dumpLevel0.empty())
             match::shapeMatch::DumpModelPoints(model, 0, dumpLevel0);
 
+        // 调试探针：SBM_DUMP_LEVELS=<前缀> 时 dump 所有层的模型点
+        // （与 HALCON 内部 out40 点表对比用）。
+        if (const char* lvPrefix = std::getenv("SBM_DUMP_LEVELS"))
+        {
+            for (size_t li = 0; li < model.levels.size(); ++li)
+                match::shapeMatch::DumpModelPoints(
+                    model, (int)li, std::string(lvPrefix) + "_L" + std::to_string(li) + ".txt");
+        }
+
         std::vector<match::shapeMatch::Match> res;
         double tFind = 0;
         for (int rep = 0; rep < repeat; ++rep)
