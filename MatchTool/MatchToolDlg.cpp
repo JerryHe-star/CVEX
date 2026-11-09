@@ -136,7 +136,9 @@ void CMatchToolDlg::DoDataExchange(CDataExchange* pDX)
 {
 	CDialogEx::DoDataExchange (pDX);
 	DDX_Text (pDX, IDC_EDIT_MAX_POS, m_iMaxPos);
-	DDV_MinMaxInt (pDX, m_iMaxPos, 1, 1000);
+	// 0 = 不限制（HALCON NumMatches=0 的语义），上限放到 99999；
+	// 具体算法内部可能还有自己的上限（如 NCC 内核固定 200）。
+	DDV_MinMaxInt (pDX, m_iMaxPos, 0, 99999);
 	DDX_Text (pDX, IDC_EDIT_MAX_OVERLAP, m_dMaxOverlap);
 	DDV_MinMaxDouble (pDX, m_dMaxOverlap, 0, 1.0);
 	DDX_Text (pDX, IDC_EDIT_SCORE, m_dScore);
@@ -201,8 +203,19 @@ BOOL CMatchToolDlg::OnInitDialog()
 	// 框架會自動從事此作業
 	SetIcon(m_hIcon, TRUE);			// 設定大圖示
 	SetIcon(m_hIcon, FALSE);		// 設定小圖示
+	// 目标数量上限放开到 99999 后，.rc 里 21 个对话框单位宽放不下 5 位数：
+	// 向左加宽 12、右边界再外扩 2。必须在下面记录控件坐标的循环之前改，
+	// 否则 OnSize 会按旧宽度把它缩回去。
+	if (CWnd* pMaxPos = GetDlgItem (IDC_EDIT_MAX_POS))
+	{
+		CRect rcEdit;
+		pMaxPos->GetWindowRect (&rcEdit);
+		ScreenToClient (&rcEdit);
+		pMaxPos->SetWindowPos (nullptr, rcEdit.left - 12, rcEdit.top,
+			rcEdit.Width () + 14, rcEdit.Height (), SWP_NOZORDER | SWP_NOACTIVATE);
+	}
 	// TODO: 在此加入額外的初始設定
-	
+
 	namedWindow ("SrcView", WINDOW_AUTOSIZE);
 	HWND hWnd = (HWND)cvGetWindowHandle ("SrcView");
 	HWND hParent = (HWND)FindWindow (NULL, L"SrcView");
@@ -520,7 +533,9 @@ void CMatchToolDlg::RefreshDstView (bool bLearn)
 		cvtColor (m_matDst, dstColor, COLOR_BGRA2BGR);
 	else
 		dstColor = m_matDst;
-	Size size (int (m_dDstScale * m_matDst.cols), int (m_dDstScale * m_matDst.rows));
+	// 极端长宽比时某一维可能被取整成 0，resize 会失败，这里保底 1 像素
+	Size size (std::max (1, (int)(m_dDstScale * m_matDst.cols)),
+		std::max (1, (int)(m_dDstScale * m_matDst.rows)));
 	resize (dstColor, matResize, size);
 
 	// mask 覆盖：被排除的区域染红，便于涂刷时观察。
@@ -534,14 +549,77 @@ void CMatchToolDlg::RefreshDstView (bool bLearn)
 	}
 	// 建模后叠加特征点（只画在显示用的副本上，不改 m_matDst 本身）
 	DrawTemplateFeaturePoints (matResize, m_dDstScale);
-	imshow ("DstView", matResize);
-	resizeWindow ("DstView", size.width, size.height);
+
+	// 滚轮放大后模板图比视图大：只显示以 m_ptDstOrigin 为左上角的可见区域。
+	// 原先靠子窗口被 static 裁切，放大后看不到平移效果，这里主动裁剪。
+	ClampDstOrigin ();
+	CRect rcView;
+	GetDlgItem (IDC_STATIC_DST_VIEW)->GetClientRect (&rcView);
+	const int iViewW = std::max (1, rcView.Width ());
+	const int iViewH = std::max (1, rcView.Height ());
+	int iOffX = (int)std::lround (m_ptDstOrigin.x * m_dDstScale);
+	int iOffY = (int)std::lround (m_ptDstOrigin.y * m_dDstScale);
+	iOffX = std::min (iOffX, size.width - 1);
+	iOffY = std::min (iOffY, size.height - 1);
+	const Rect rcShow (iOffX, iOffY,
+		std::min (iViewW, size.width - iOffX),
+		std::min (iViewH, size.height - iOffY));
+	Mat matShow = matResize (rcShow).clone ();
+	imshow ("DstView", matShow);
+	resizeWindow ("DstView", rcShow.width, rcShow.height);
 
 	::ShowWindow (hWnd, SW_SHOW);
 	if (bLearn)
 		LearnPattern ();
 	pWnd->ReleaseDC (dc);
 }
+
+// 模板视图滚轮缩放：以鼠标位置为锚点，下限是"完整显示模板"，上限 8 倍。
+// 放大后可在模板图上左键拖动平移（见 OnDstViewMouse）。
+void CMatchToolDlg::ZoomDstView (CPoint ptScreen, int zDelta)
+{
+	if (m_matDst.empty () || zDelta == 0 || m_dDstScale <= 0.0)
+		return;
+
+	CRect rcView;
+	GetDlgItem (IDC_STATIC_DST_VIEW)->GetWindowRect (&rcView);
+	const int mx = ptScreen.x - rcView.left;
+	const int my = ptScreen.y - rcView.top;
+
+	const double dOld = m_dDstScale;
+	const double dMin = std::max (1e-6, m_dDstFitScale);
+	const double dMax = dMin * 8.0;   // 再放大窗口尺寸/内存都不划算
+	double dNew = dOld * pow (SCALE_RATIO, zDelta > 0 ? 1 : -1);
+	dNew = std::max (dMin, std::min (dMax, dNew));
+	if (std::fabs (dNew - dOld) < 1e-9)
+		return;
+
+	// 让鼠标下的图像点在缩放前后保持在同一屏幕位置
+	const double dImgX = m_ptDstOrigin.x + mx / dOld;
+	const double dImgY = m_ptDstOrigin.y + my / dOld;
+	m_dDstScale = dNew;
+	m_ptDstOrigin.x = dImgX - mx / dNew;
+	m_ptDstOrigin.y = dImgY - my / dNew;
+	ClampDstOrigin ();
+	RefreshDstView (false);
+}
+
+// 把平移量限制在模板图范围内（模板完整可见时只能是 0,0）
+void CMatchToolDlg::ClampDstOrigin ()
+{
+	if (m_matDst.empty () || m_dDstScale <= 0.0)
+	{
+		m_ptDstOrigin = cv::Point2d (0, 0);
+		return;
+	}
+	CRect rcView;
+	GetDlgItem (IDC_STATIC_DST_VIEW)->GetClientRect (&rcView);
+	const double dMaxX = std::max (0.0, m_matDst.cols - rcView.Width () / m_dDstScale);
+	const double dMaxY = std::max (0.0, m_matDst.rows - rcView.Height () / m_dDstScale);
+	m_ptDstOrigin.x = std::max (0.0, std::min (m_ptDstOrigin.x, dMaxX));
+	m_ptDstOrigin.y = std::max (0.0, std::min (m_ptDstOrigin.y, dMaxY));
+}
+
 void CMatchToolDlg::DrawDashLine (Mat& matDraw, Point ptStart, Point ptEnd, Scalar color1, Scalar color2)
 {
 	LineIterator itLine (matDraw, ptStart, ptEnd, 8, 0);
@@ -1487,7 +1565,41 @@ void CMatchToolDlg::OnSrcViewMouse (int event, int x, int y)
 
 void CMatchToolDlg::OnDstViewMouse (int event, int x, int y)
 {
-	if (!m_bBrushMode || m_matDst.empty () || !m_ckMaskErase.GetSafeHwnd ())
+	if (m_matDst.empty ())
+		return;
+
+	// 未进入涂刷模式时：左键拖动 = 平移放大后的模板视图（模板完整可见时不动）。
+	if (!m_bBrushMode)
+	{
+		if (event == cv::EVENT_LBUTTONDOWN)
+		{
+			m_bDstPanning = true;
+			m_ptDstPanStart = CPoint (x, y);
+			m_ptDstPanOrigin = m_ptDstOrigin;
+		}
+		else if (event == cv::EVENT_MOUSEMOVE && m_bDstPanning)
+		{
+			// 在窗口外松开收不到 LBUTTONUP，这里兜底结束拖动
+			if ((GetAsyncKeyState (VK_LBUTTON) & 0x8000) == 0)
+			{
+				m_bDstPanning = false;
+				return;
+			}
+			const cv::Point2d ptOld = m_ptDstOrigin;
+			m_ptDstOrigin.x = m_ptDstPanOrigin.x - (x - m_ptDstPanStart.x) / m_dDstScale;
+			m_ptDstOrigin.y = m_ptDstPanOrigin.y - (y - m_ptDstPanStart.y) / m_dDstScale;
+			ClampDstOrigin ();
+			if (m_ptDstOrigin != ptOld)   // 完整可见时平移量恒为 0，别白重绘
+				RefreshDstView (false);
+		}
+		else if (event == cv::EVENT_LBUTTONUP)
+		{
+			m_bDstPanning = false;
+		}
+		return;
+	}
+
+	if (!m_ckMaskErase.GetSafeHwnd ())
 		return;
 	if (event == cv::EVENT_LBUTTONUP || event == cv::EVENT_RBUTTONUP)
 	{
@@ -1505,8 +1617,9 @@ void CMatchToolDlg::OnDstViewMouse (int event, int x, int y)
 	if (!m_bPainting || (!down && !move))
 		return;
 	const double scale = std::max (1e-9, m_dDstScale);
-	const int px = (int)std::lround (x / scale);
-	const int py = (int)std::lround (y / scale);
+	// 视图坐标 -> 模板图像坐标（需加上当前缩放/平移的可见区域原点）
+	const int px = (int)std::lround (x / scale + m_ptDstOrigin.x);
+	const int py = (int)std::lround (y / scale + m_ptDstOrigin.y);
 	const bool right = (event == cv::EVENT_RBUTTONDOWN) ||
 		(event == cv::EVENT_MOUSEMOVE && (GetAsyncKeyState (VK_RBUTTON) & 0x8000));
 	const bool erase = right ? false : (m_ckMaskErase.GetCheck () != FALSE);
@@ -2808,7 +2921,11 @@ void CMatchToolDlg::LoadDst ()
 	::GetWindowRect (GetDlgItem (IDC_STATIC_DST_VIEW)->m_hWnd, rectDst);
 	double dScaleX = rectDst.Width () / (double)m_matDst.cols;
 	double dScaleY = rectDst.Height () / (double)m_matDst.rows;
-	m_dDstScale = min (dScaleX, dScaleY);
+	// 换了模板就复位视图缩放：先按"完整显示"的比例
+	m_dDstFitScale = std::max (1e-6, min (dScaleX, dScaleY));
+	m_dDstScale = m_dDstFitScale;
+	m_ptDstOrigin = cv::Point2d (0, 0);
+	m_bDstPanning = false;
 	RefreshDstView ();
 	CString strSize;
 	strSize.Format (L"%s : %d X %d", m_strLanDstImageSize, m_matDst.cols, m_matDst.rows);
@@ -2819,6 +2936,18 @@ double g_dCompensationY = 0;
 #define BAR_SIZE 100
 BOOL CMatchToolDlg::OnMouseWheel (UINT nFlags, short zDelta, CPoint pt)
 {
+	// 滚轮在模板视图上：缩放模板；其它位置仍然缩放原图
+	if (!m_matDst.empty () && zDelta != 0)
+	{
+		CRect rcDst;
+		GetDlgItem (IDC_STATIC_DST_VIEW)->GetWindowRect (&rcDst);
+		if (rcDst.PtInRect (pt))
+		{
+			ZoomDstView (pt, zDelta);
+			return TRUE;
+		}
+	}
+
 	POINT pointCursor;
 	GetCursorPos (&pointCursor);
 	ScreenToClient (&pointCursor);

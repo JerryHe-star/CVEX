@@ -45,14 +45,16 @@
 
 | 配置 | HALCON find | 我们 total（内部计时） |
 |---|---|---|
-| 默认（3 层 + least_squares） | **26.8 / 27.6 / 25.9 ms** | **43.5 ms** |
+| 默认（3 层 + least_squares） | **26.8 / 27.6 / 25.9 ms** | **43.5 ms**（2026-11-08 速度第二轮后 39.5） |
 | SubPixel=none / interpolation | 22.6 ms | 34.8 ms |
 | NumMatches=1 | 23.5 ms | 35.5 ms |
 | NumLevels=2（只搜 0–1 层） | 60.2 ms | 203.4 ms |
 | NumLevels=1（只搜全分辨率） | 589.4 ms | 2705.5 ms |
 
-> HALCON 的 `find` 不含图像读入与灰度化；我们的 `total` 同样不含（命令行打印的
-> `find` 还多 ~11ms 的 BGR→GRAY）。进程端到端两者都在 195–215ms（读图占大头）。
+> HALCON 的 `find` 不含图像读入与灰度化；我们的 `total` 同样不含。2026-11-08
+> 之前命令行打印的 `find` 还多一笔 BGR→GRAY（8 位灰度图也被 `IMREAD_COLOR`
+> 展开再转回，13MP 时 ~35ms）；现在灰度图直读，两者一致。进程端到端两者都在
+> 195–215ms（读图占大头）。
 
 ### 1.2 case2（532×1445，40 角度）
 
@@ -71,6 +73,11 @@
 | 细化 | 3.0 | ~2 | +1 |
 | **亚像素** | **8.9（ICP 8.7）** | 6.4（纯 LSQ） | +2.5 |
 | 结果 NMS | 1.5 | 5.5 | **−4（我们更快）** |
+
+2026-11-08 速度第二轮后同一条命令的分解（`SBM_DEBUG=1`，同一台机器）：
+pyr 6.9 / grad 13.8 / top 10.6 / 跨角度 NMS 1.3 / refine 2.8 / sub 3.4 /
+nms2 0.8 = **39.5ms**。金字塔与梯度的数值与上表口径不同（上表是更早的
+一次测量，含当时不同的 padding/路径），以日期为准。
 
 HALCON 的 `NumMatches=1` 比 200 快 5.5ms，说明它的结果 NMS + 输出比我们贵；
 我们用精确凸多边形求交，它用 `HRectangleOverlap` + AABB 预筛 + 多轮排序。
@@ -899,6 +906,84 @@ HALCON 公式里的 `y` 语义尚未完全闭环（⚠️）。
 >   顶层候选的逐视角局部极大/角度收敛，属于候选生成侧，另开一轮。
 > - 1105 的 n=50 抽查：bigModel1 matched 33→34、bigModel2 26→24
 >   （ours_n 与 HALCON 一致都是 46）；基准配置 n=200 两项均改善。
+
+> 2026-11-08 第二十三轮（速度：有效位置范围 / 梯度 padding / 候选 NMS）：
+> - **HALCON 默认 border_shape_models=false**：模型必须完整落在图像内，
+>   只有显式打开 `set_shape_model_param(...,"border_shape_models","true")`
+>   才搜索部分出界位姿（文档原文；case0 的模型大于图像，HALCON 1.7ms
+>   返回 0 条）。我们此前固定扫 1..rows-2 全图，模型大于图像时白扫。
+> - **有效范围必须用视图的实际整数偏移包围盒（旋转后）**：评分核按
+>   `offR = cos·row − sin·col` 取梯度，45° 时未旋转的模型点包围盒会
+>   低估约 1.4 倍，读到图像外（pad=24 的崩溃即此原因，用
+>   `SBM_CHECK_READS` 定位）。`View` 现在记录 minR/maxR/minC/maxC。
+> - 顶层逐视角按自己的偏移包围盒扫描；细化/亚像素按候选视图的偏移
+>   包围盒钳制（不再用“最小尺度并集”，避免大尺度候选停在只对小尺度
+>   有效的位置）。
+> - **梯度 padding**：从“模型半径×最大尺度+16”（L0 可达几十 MB、逐行
+>   复制边缘）降到 16；范围收紧后评分核最多读到图像外 ~7px。
+> - **顶层候选 NMS**：`unordered_map+vector` 换成扁平网格 + 紧凑节点，
+>   内层改为整数判定（位置 ±1px、角度/尺度索引 ±1）。各向同性时旧实现
+>   的 aniso 检查容差是 0（scaleC 复用 scaleR），实际要求尺度索引完全
+>   相等——用参照实现逐候选对拍后精确复刻。
+> - **四关**：selftest PASS、ground truth 5/5、221 **find 5820→3620ms
+>   （−38%）**、extra 194→174、matched 348→349、accurate 201→202、
+>   precision 64.2→66.7%、recall 64.15%、0 error；1105（n=200）
+>   bigModel1 extra −3、bigModel2 accurate+1/extra −2；n=50 抽查
+>   bigModel1 matched 34、bigModel2 26→24（少 1 个边界实例）。
+> - 典型：case0 94→3ms（HALCON 1.7）、wafer mirror 01->04 118→5ms
+>   （HALCON 1.9）、pcb_focus 5.4→2.0ms（HALCON 1.9）、
+>   brake bike 04 264→150ms（HALCON 585）。
+
+> 2026-11-08 第二十四轮（速度第二轮：大图灰度直读 / AVX2 灰度 / 候选 NMS 扁平化）：
+> - **现象**：1105（4096×3000）bigModel1 360° find 71ms、bigModel4 116ms；
+>   Dst10/Src10（3648²，0–360°）212ms。HALCON 同参数 58 / 159 / 342ms；
+>   10-25 构建（更早的版本）74 / 105 / —。用户反馈"以前 ~10ms、现在 70–80ms"。
+> - **归因 1（+34ms，只有命令行/脚本链路）**：`matchTest` 用 `IMREAD_COLOR`
+>   读 8 位灰度 BMP（1105 与 Src10 都是 bpp=8），先展开成 BGR，再由
+>   `toGray` 按 HALCON 整数公式转回灰度。该公式自 2026-11-07（5b5eb7b）
+>   起是逐像素标量实现，13MP 固定 ~35ms。灰度图 R=G=B 时公式恒等于原值
+>   （(9797+19234+3735)·g+0x4000 >> 15 ≡ g），所以直读 8 位单通道与旧链路
+>   逐像素一致；`MatchTool` 本来就是 `IMREAD_GRAYSCALE`，没有这笔开销。
+> - **归因 2（~80ms）**：顶层候选 NMS 在 13.6 万候选（0–360°、MinScore 0.3、
+>   环件）时：`std::sort` 6ms + 邻域链 27ms + `countCells` 5ms +
+>   `pickByPosition` 19ms。后两者是 `unordered_set`/`unordered_map` +
+>   每个 bin 一个 `vector<int>`（7.9 万次小堆分配）。
+> - **修改（输出逐条保持不变）**：
+>   1. `matchTest` 对 8 位单通道图直接 `IMREAD_UNCHANGED`（`imreadGrayFast`），
+>      其它格式仍走 `IMREAD_COLOR`；
+>   2. `rgb1_to_gray` 的整数公式改 AVX2（每批 8 像素，3/4 通道各一套
+>      `pshufb` 解交织），随机彩色图与标量逐像素对拍 0 差异；
+>   3. `countCells`/`pickByPosition` 改扁平网格 + 计数排序，bin 编号顺序与
+>      轮转输出顺序和旧实现完全相同；
+>   4. 顶层 NMS 在 2^k 网格单元内再按"精确整数像素"分桶：|Δrow|,|Δcol|≤1
+>      由桶地址保证，链上只剩同一像素的角度/尺度副本（长度有界）；
+>      接受/拒绝判据与旧链表实现逐条等价。
+> - **四关**：selftest PASS、ground truth 5/5、221 **find 3301→2601ms
+>   （−21%）**，matched 349、accurate 202、extra 174、ours_n 523、
+>   precision 66.73%、recall 64.15% **与上一轮完全相同**，0 error。
+> - **单点（同参数，ours / HALCON）**：1105 bigModel1 35.5 / 57.9ms、
+>   bigModel4 62.1 / 159.0ms、Dst10/Src10 14 角度 n=200 39.9 / 27.5ms、
+>   Dst10/Src10 0–360° n=200 61.9 / 63.6ms。10-25 构建在同三条上是
+>   74.0 / 104.7 / 53.8ms —— 现在比旧版和 HALCON 都快（14 角度小图仍
+>   慢 1.45 倍，差在梯度/顶层内核）。
+
+> 2026-11-08 第二十五轮（NumMatches=0 语义修正）：
+> - **现象**：用 HALCON 原始参数
+>   `create_shape_model(Model,'auto',-3.14,6.28,'auto','auto','use_polarity','auto','auto',ID)`
+>   + `find_shape_model(Image,ID,-3.14,6.28,0.5,**0**,0.5,'least_squares',0,0.9,...)`
+>   在 Dst10/Src10 上 HALCON 返回 **161** 条，我们只有 159。
+> - **根因**：最终层空间桶合并没有挂在 NumMatches 上。HALCON 的
+>   `if (a13 > 0)`（a13 = NumMatches）守卫的是**整个候选管理**
+>   （逐层分数带配额 + 最终桶合并）；NumMatches=0 时直接返回全部
+>   过阈值候选。
+> - **修改**：`if (sbmHalconQuota() && numMatches > 0)`。
+> - **验证**：n=0 时全圆与 -30..60 两个角度窗，两边都是 **161**；
+>   n=200 全圆两边都是 **154**。221 套件没有 n=0 用例，指标不变；
+>   selftest PASS、ground truth 5/5。
+> - **余留**：n=200 + 窄角度窗 -30..+30（extent 60） 仍是 148 vs 152（4 条被 L1
+>   配额带剪掉、1 条被最终桶合并吃掉），详见
+>   `HALCON_CANDIDATES_NMS.md` §9.6 第 5 条；需要重新抓 HALCON 在
+>   该场景的候选流才能继续对齐。
 
 ### 2.9 结果 NMS
 

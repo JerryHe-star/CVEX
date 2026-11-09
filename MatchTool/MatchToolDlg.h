@@ -66,6 +66,17 @@ private:
 	void RefreshDstView (bool bLearn = true);
 	double m_dSrcScale;
 	double m_dDstScale;
+	// ---- 模板视图缩放/平移 ----
+	// 滚轮在模板区域上时缩放模板视图（其它位置仍然缩放原图）。
+	// m_ptDstOrigin 是当前可见区域左上角对应的模板图像坐标；
+	// 放大后可左键拖动平移（涂刷模式下左键仍用于刷 mask）。
+	double m_dDstFitScale = 1.0;      // 完整显示模板时的比例（滚轮缩放下限）
+	cv::Point2d m_ptDstOrigin;        // 可见区域左上角（图像坐标）
+	bool m_bDstPanning = false;
+	CPoint m_ptDstPanStart;
+	cv::Point2d m_ptDstPanOrigin;
+	void ZoomDstView (CPoint ptScreen, int zDelta);
+	void ClampDstOrigin ();
 	CPoint m_ptMouseMove;
 	match::NccModelID m_nccModel = match::kInvalidNccModelID;        // NCC 模型句柄
 	match::ShapeModelID m_shapeModel = match::kInvalidModelID;  // 形状模型句柄

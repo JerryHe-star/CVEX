@@ -251,10 +251,85 @@ static bool rgb1ToGrayHalcon(const cv::Mat& src, cv::Mat& out)
     {
         const uchar* s = src.ptr<uchar>(r);
         uchar* d = out.ptr<uchar>(r);
-        for (int c = 0; c < src.cols; ++c, s += cn)
+        int c = 0;
+#if defined(__AVX2__)
+        // AVX2：每批 8 像素，整数公式与标量完全相同（int32 中间值，
+        // 系数和 32766 + 0x4000 舍入，>>15 后截 255）。3 通道时 8 像素
+        // = 24B，读两个 16B 向量会多读 8B，只在本行剩余 ≥32B 时走该
+        // 分支；4 通道时 8 像素正好 32B。
+        const __m256i kR = _mm256_set1_epi32(9797);
+        const __m256i kG = _mm256_set1_epi32(19234);
+        const __m256i kB = _mm256_set1_epi32(3735);
+        const __m256i kRound = _mm256_set1_epi32(0x4000);
+        const __m256i k255 = _mm256_set1_epi32(255);
+        auto emit8 = [&](__m128i vb, __m128i vg, __m128i vr, int pos) {
+            const __m256i B = _mm256_cvtepu8_epi32(vb);
+            const __m256i G = _mm256_cvtepu8_epi32(vg);
+            const __m256i R = _mm256_cvtepu8_epi32(vr);
+            __m256i v = _mm256_add_epi32(
+                _mm256_add_epi32(_mm256_mullo_epi32(R, kR), _mm256_mullo_epi32(G, kG)),
+                _mm256_add_epi32(_mm256_mullo_epi32(B, kB), kRound));
+            v = _mm256_min_epi32(_mm256_srli_epi32(v, 15), k255);
+            const __m128i p16 = _mm_packus_epi32(_mm256_castsi256_si128(v),
+                                                 _mm256_extracti128_si256(v, 1));
+            const __m128i p8 = _mm_packus_epi16(p16, p16);
+            _mm_storel_epi64((__m128i*)(d + pos), p8);
+        };
+        if (cn == 3)
         {
-            const int v = (9797 * s[2] + 19234 * s[1] + 3735 * s[0] + 0x4000) >> 15;
-            d[c] = (uchar)(v < 255 ? v : 255);
+            const __m128i mb0 = _mm_setr_epi8(0, 3, 6, 9, 12, 15, -1, -1, -1, -1, -1, -1,
+                                              -1, -1, -1, -1);
+            const __m128i mb1 = _mm_setr_epi8(2, 5, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+                                              -1, -1, -1, -1);
+            const __m128i mg0 = _mm_setr_epi8(1, 4, 7, 10, 13, -1, -1, -1, -1, -1, -1, -1,
+                                              -1, -1, -1, -1);
+            const __m128i mg1 = _mm_setr_epi8(0, 3, 6, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+                                              -1, -1, -1, -1);
+            const __m128i mr0 = _mm_setr_epi8(2, 5, 8, 11, 14, -1, -1, -1, -1, -1, -1, -1,
+                                              -1, -1, -1, -1);
+            const __m128i mr1 = _mm_setr_epi8(1, 4, 7, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+                                              -1, -1, -1, -1);
+            const int rowBytes = src.cols * 3;
+            for (; c + 8 <= src.cols && c * 3 + 32 <= rowBytes; c += 8)
+            {
+                const __m128i x0 = _mm_loadu_si128((const __m128i*)(s + c * 3));
+                const __m128i x1 = _mm_loadu_si128((const __m128i*)(s + c * 3 + 16));
+                const __m128i vb = _mm_or_si128(_mm_shuffle_epi8(x0, mb0),
+                                                _mm_slli_si128(_mm_shuffle_epi8(x1, mb1), 6));
+                const __m128i vg = _mm_or_si128(_mm_shuffle_epi8(x0, mg0),
+                                                _mm_slli_si128(_mm_shuffle_epi8(x1, mg1), 5));
+                const __m128i vr = _mm_or_si128(_mm_shuffle_epi8(x0, mr0),
+                                                _mm_slli_si128(_mm_shuffle_epi8(x1, mr1), 5));
+                emit8(vb, vg, vr, c);
+            }
+        }
+        else
+        {
+            const __m128i m0 = _mm_setr_epi8(0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1,
+                                             -1, -1, -1, -1);
+            const __m128i m1 = _mm_setr_epi8(1, 5, 9, 13, -1, -1, -1, -1, -1, -1, -1, -1,
+                                             -1, -1, -1, -1);
+            const __m128i m2 = _mm_setr_epi8(2, 6, 10, 14, -1, -1, -1, -1, -1, -1, -1, -1,
+                                             -1, -1, -1, -1);
+            for (; c + 8 <= src.cols; c += 8)
+            {
+                const __m128i x0 = _mm_loadu_si128((const __m128i*)(s + c * 4));
+                const __m128i x1 = _mm_loadu_si128((const __m128i*)(s + c * 4 + 16));
+                const __m128i vb = _mm_or_si128(_mm_shuffle_epi8(x0, m0),
+                                                _mm_slli_si128(_mm_shuffle_epi8(x1, m0), 4));
+                const __m128i vg = _mm_or_si128(_mm_shuffle_epi8(x0, m1),
+                                                _mm_slli_si128(_mm_shuffle_epi8(x1, m1), 4));
+                const __m128i vr = _mm_or_si128(_mm_shuffle_epi8(x0, m2),
+                                                _mm_slli_si128(_mm_shuffle_epi8(x1, m2), 4));
+                emit8(vb, vg, vr, c);
+            }
+        }
+#endif
+        for (int cc = c; cc < src.cols; ++cc)
+        {
+            const uchar* p = s + (size_t)cc * cn;
+            const int v = (9797 * p[2] + 19234 * p[1] + 3735 * p[0] + 0x4000) >> 15;
+            d[cc] = (uchar)(v < 255 ? v : 255);
         }
     }
     return true;
@@ -3628,17 +3703,50 @@ struct Pose
 
 /// 统计候选覆盖多少个互不相同的 cell（即"多少个可能的目标位置"）。
 /// 用来给每个位置保留固定数量的角度假设，见下面两个调用点。
+/// 候选坐标都是图内整数，cell 取 4/5 像素，网格直接按候选包围盒扁平化
+/// （13MP 图也只要 ~0.5MB），比逐条 unordered_set 插入快一个数量级。
 inline int countCells(const std::vector<Pose>& v, double cell)
 {
-    std::unordered_set<uint64_t> s;
-    s.reserve(v.size());
+    if (v.empty())
+        return 0;
+    int64_t rMin = INT64_MAX, rMax = INT64_MIN, cMin = INT64_MAX, cMax = INT64_MIN;
     for (const Pose& p : v)
     {
         const int64_t r = (int64_t)std::floor(p.row / cell);
         const int64_t c = (int64_t)std::floor(p.col / cell);
-        s.insert(((uint64_t)(uint32_t)(int32_t)r << 32) | (uint32_t)(int32_t)c);
+        rMin = std::min(rMin, r);
+        rMax = std::max(rMax, r);
+        cMin = std::min(cMin, c);
+        cMax = std::max(cMax, c);
     }
-    return (int)s.size();
+    const size_t gw = (size_t)(cMax - cMin + 1);
+    const size_t gh = (size_t)(rMax - rMin + 1);
+    if (gw * gh > (size_t)64 << 20)  // 防病态输入，退回哈希
+    {
+        std::unordered_set<uint64_t> s;
+        s.reserve(v.size());
+        for (const Pose& p : v)
+        {
+            const int64_t r = (int64_t)std::floor(p.row / cell);
+            const int64_t c = (int64_t)std::floor(p.col / cell);
+            s.insert(((uint64_t)(uint32_t)(int32_t)r << 32) | (uint32_t)(int32_t)c);
+        }
+        return (int)s.size();
+    }
+    std::vector<uint8_t> seen(gw * gh, 0);
+    int n = 0;
+    for (const Pose& p : v)
+    {
+        const int64_t r = (int64_t)std::floor(p.row / cell);
+        const int64_t c = (int64_t)std::floor(p.col / cell);
+        uint8_t& f = seen[(size_t)(r - rMin) * gw + (size_t)(c - cMin)];
+        if (!f)
+        {
+            f = 1;
+            ++n;
+        }
+    }
+    return n;
 }
 
 /// 候选名额按"空间位置"轮转分配：先给每个位置（cell 网格）发它分数最高的
@@ -3653,45 +3761,107 @@ inline std::vector<Pose> pickByPosition(const std::vector<Pose>& sortedByScore, 
     if ((int)sortedByScore.size() <= cap)
         return sortedByScore;
 
-    std::unordered_map<uint64_t, int> idOf;
-    std::vector<std::vector<int>> bins;
-    bins.reserve(sortedByScore.size() / 2 + 1);
-    for (int i = 0; i < (int)sortedByScore.size(); ++i)
+    const int n = (int)sortedByScore.size();
+    // 扁平网格 + 计数排序：bin 的编号顺序 = 该位置首个（最高分）候选出现的
+    // 顺序，和旧实现完全一致；只是把 unordered_map + 每 bin 一个 vector
+    // 换成两个数组（7.9 万候选时省 ~19ms）。
+    int64_t rMin = INT64_MAX, rMax = INT64_MIN, cMin = INT64_MAX, cMax = INT64_MIN;
+    for (int i = 0; i < n; ++i)
     {
         const int64_t r = (int64_t)std::floor(sortedByScore[i].row / cell);
         const int64_t c = (int64_t)std::floor(sortedByScore[i].col / cell);
-        const uint64_t key = ((uint64_t)(uint32_t)(int32_t)r << 32) | (uint32_t)(int32_t)c;
-        auto it = idOf.find(key);
-        int id;
-        if (it == idOf.end())
+        rMin = std::min(rMin, r);
+        rMax = std::max(rMax, r);
+        cMin = std::min(cMin, c);
+        cMax = std::max(cMax, c);
+    }
+    const size_t gw = (size_t)(cMax - cMin + 1);
+    const size_t gh = (size_t)(rMax - rMin + 1);
+    if (gw * gh > (size_t)64 << 20)  // 病态输入退回哈希实现
+    {
+        std::unordered_map<uint64_t, int> idOf;
+        std::vector<std::vector<int>> bins;
+        bins.reserve(sortedByScore.size() / 2 + 1);
+        for (int i = 0; i < n; ++i)
         {
-            id = (int)bins.size();
-            idOf.emplace(key, id);
-            bins.emplace_back();
+            const int64_t r = (int64_t)std::floor(sortedByScore[i].row / cell);
+            const int64_t c = (int64_t)std::floor(sortedByScore[i].col / cell);
+            const uint64_t key = ((uint64_t)(uint32_t)(int32_t)r << 32) | (uint32_t)(int32_t)c;
+            auto it = idOf.find(key);
+            int id;
+            if (it == idOf.end())
+            {
+                id = (int)bins.size();
+                idOf.emplace(key, id);
+                bins.emplace_back();
+            }
+            else
+            {
+                id = it->second;
+            }
+            bins[id].push_back(i);
         }
-        else
+        std::vector<Pose> keep;
+        keep.reserve(cap);
+        for (size_t k = 0; (int)keep.size() < cap; ++k)
         {
-            id = it->second;
+            bool any = false;
+            for (const std::vector<int>& b : bins)
+            {
+                if (k >= b.size())
+                    continue;
+                keep.push_back(sortedByScore[b[k]]);
+                any = true;
+                if ((int)keep.size() >= cap)
+                    break;
+            }
+            if (!any)
+                break;
         }
-        bins[id].push_back(i);
+        return keep;
     }
 
-    std::vector<Pose> keep;
-    keep.reserve(cap);
-    for (size_t k = 0; (int)keep.size() < cap; ++k)
+    std::vector<int32_t> idOf(gw * gh, -1);
+    std::vector<int32_t> binOf((size_t)n);
+    std::vector<int32_t> binSize;
+    binSize.reserve((size_t)n / 2 + 1);
+    for (int i = 0; i < n; ++i)
     {
-        bool any = false;
-        for (const std::vector<int>& b : bins)
+        const int64_t r = (int64_t)std::floor(sortedByScore[i].row / cell);
+        const int64_t c = (int64_t)std::floor(sortedByScore[i].col / cell);
+        int32_t& id = idOf[(size_t)(r - rMin) * gw + (size_t)(c - cMin)];
+        if (id < 0)
         {
-            if (k >= b.size())
+            id = (int32_t)binSize.size();
+            binSize.push_back(0);
+        }
+        binOf[(size_t)i] = id;
+        ++binSize[(size_t)id];
+    }
+    // 稳定计数排序：每个 bin 内保持分数降序（即输入顺序）。
+    std::vector<int32_t> start(binSize.size() + 1, 0);
+    for (size_t b = 0; b < binSize.size(); ++b)
+        start[b + 1] = start[b] + binSize[b];
+    std::vector<int32_t> cursor(start.begin(), start.end() - 1);
+    std::vector<int32_t> order((size_t)n);
+    for (int i = 0; i < n; ++i)
+        order[(size_t)cursor[(size_t)binOf[(size_t)i]]++] = (int32_t)i;
+
+    int32_t maxLen = 0;
+    for (int32_t s : binSize)
+        maxLen = std::max(maxLen, s);
+    std::vector<Pose> keep;
+    keep.reserve((size_t)cap);
+    for (int32_t k = 0; (int)keep.size() < cap && k < maxLen; ++k)
+    {
+        for (size_t b = 0; b < binSize.size(); ++b)
+        {
+            if (k >= binSize[b])
                 continue;
-            keep.push_back(sortedByScore[b[k]]);
-            any = true;
+            keep.push_back(sortedByScore[(size_t)order[(size_t)start[b] + (size_t)k]]);
             if ((int)keep.size() >= cap)
                 break;
         }
-        if (!any)
-            break;
     }
     return keep;
 }
@@ -3800,6 +3970,9 @@ struct View
 {
     std::vector<KPoint> pts;  ///< 尾部补零到 8 的倍数
     int n = 0;                ///< 真实点数（算分时除以它）
+    // 实际整数偏移的包围盒（旋转/缩放后）。评分核只按这些偏移取梯度，
+    // 因此有效位置范围必须用它（不能用未旋转的模型点包围盒）。
+    int minR = 0, maxR = 0, minC = 0, maxC = 0;
 };
 
 View makeView(const std::vector<ModelPoint>& mp, double ang, double scaleR = 1.0,
@@ -3851,8 +4024,14 @@ View makeView(const std::vector<ModelPoint>& mp, double ang, double scaleR = 1.0
         kp.iC = (int)std::floor(offC);
         kp.dR = dR;
         kp.dC = dC;
+        v.minR = std::min(v.minR, kp.iR);
+        v.maxR = std::max(v.maxR, kp.iR);
+        v.minC = std::min(v.minC, kp.iC);
+        v.maxC = std::max(v.maxC, kp.iC);
         v.pts.push_back(kp);
     }
+    if (v.n == 0)
+        v.minR = v.maxR = v.minC = v.maxC = 0;
     while (v.pts.size() % 8)
     {
         KPoint z;
@@ -4187,6 +4366,7 @@ inline float scoreViewScalar(const View& v, const float* gx, const float* gy, in
  * 也可当"无早停的 8 列批量打分"用（target<0 时阈值恒不触发），
  * 细化阶段的 5 个相邻列、子像素 3×3 都用它一次算完。
  */
+
 inline void scoreRow8(const View& v, const float* gx, const float* gy, int stride, int rowP,
                       int c0P, float minContrast2, int mode, float target, float greediness,
                       float* out8)
@@ -4804,6 +4984,9 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
     std::vector<AxisGrid> ag(useLevels), sg(useLevels), cg(useLevels);
     std::vector<std::vector<int>> angleQuery(useLevels);
     std::vector<double> lvlMaxRad(useLevels, 0.0);
+    // 每层模型点包围盒（层坐标），用于按候选尺度收紧有效位置范围。
+    std::vector<double> bboxRMn(useLevels, 0.0), bboxRMx(useLevels, 0.0);
+    std::vector<double> bboxCMn(useLevels, 0.0), bboxCMx(useLevels, 0.0);
 
     auto clampIdx = [](int v, int n) { return std::max(0, std::min(n - 1, v)); };
 
@@ -4813,6 +4996,18 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
         for (const ModelPoint& p : lv.points)
             lvlMaxRad[l] = std::max(lvlMaxRad[l],
                                     std::sqrt((double)p.row * p.row + (double)p.col * p.col));
+        if (!lv.points.empty())
+        {
+            bboxRMn[l] = bboxRMx[l] = lv.points[0].row;
+            bboxCMn[l] = bboxCMx[l] = lv.points[0].col;
+            for (const ModelPoint& p : lv.points)
+            {
+                bboxRMn[l] = std::min(bboxRMn[l], (double)p.row);
+                bboxRMx[l] = std::max(bboxRMx[l], (double)p.row);
+                bboxCMn[l] = std::min(bboxCMn[l], (double)p.col);
+                bboxCMx[l] = std::max(bboxCMx[l], (double)p.col);
+            }
+        }
 
         AxisGrid& A = ag[l];
         A.n = std::max(1, lv.numAngle);
@@ -4951,7 +5146,11 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
 
     for (int l = lowest0; l < useLevels; ++l)
     {
-        const int pad = (int)std::ceil(lvlMaxRad[l] * maxAbsScale) + 16;
+        // 有效位置已按“模型必须完整在图像内”收紧（顶层逐视角、细化按
+        // 模型点包围盒），评分核只会读到图像外 ≤3px（细化窗口/8 lane 的
+        // 余量）。旧的 pad = 模型半径×最大尺度+16 会在 L0 分配几十 MB 的
+        // 填充平面并逐行复制边缘，是小平移案例（pcb_focus）的主要耗时。
+        const int pad = 16;
         padP[l] = pad;
         if (useGradCache)
         {
@@ -4971,13 +5170,45 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
         strideP[l] = gxP[l].cols;
         rowsP[l] = pyr[l].rows;
         colsP[l] = pyr[l].cols;
-        rLo[l] = 1;
-        rHi[l] = rowsP[l] - 2;
-        cLo[l] = 1;
-        cHi[l] = colsP[l] - 2;
+        // HALCON 默认 border_shape_models=false：模型必须完整落在图像内，
+        // 只有显式打开该参数才搜索部分出界的位姿（文档：points outside
+        // the image are regarded as occluded，且运行时增加）。用模型点包围盒
+        // 限制原点范围：模型明显大于图像时直接没有有效位置（case0 的
+        // 94ms 全耗在扫一个不可能有结果的 140 视角）。
+        {
+            float rMn = 0, rMx = 0, cMn = 0, cMx = 0;
+            const auto& pts = model.levels[l].points;
+            if (!pts.empty())
+            {
+                rMn = rMx = pts[0].row;
+                cMn = cMx = pts[0].col;
+                for (const ModelPoint& p : pts)
+                {
+                    rMn = std::min(rMn, p.row);
+                    rMx = std::max(rMx, p.row);
+                    cMn = std::min(cMn, p.col);
+                    cMx = std::max(cMx, p.col);
+                }
+            }
+            // 尺度搜索时模型实际尺寸 = 点坐标 × scale；有效范围要按
+            // 请求的最小尺度取并集（HALCON 每个尺度视图各自判断，
+            // 用最小尺度得到的是超集，不会丢小尺度靠近边界的匹配）。
+            const double sRmin = (sg[l].n > 0) ? sg[l].value(sg[l].lo) : 1.0;
+            const double sCmin =
+                (useAniso && cg[l].n > 0) ? cg[l].value(cg[l].lo) : sRmin;
+            rLo[l] = std::max(0, (int)std::ceil(-(double)rMn * sRmin));
+            rHi[l] = std::min(rowsP[l] - 1,
+                              (int)std::floor((double)(rowsP[l] - 1) - (double)rMx * sRmin));
+            cLo[l] = std::max(0, (int)std::ceil(-(double)cMn * sCmin));
+            cHi[l] = std::min(colsP[l] - 1,
+                              (int)std::floor((double)(colsP[l] - 1) - (double)cMx * sCmin));
+        }
         if (sbmDebug())
-            std::fprintf(stderr, "[dbg] L%d rad=%.2f pad=%d size=%dx%d pts=%zu\n", l, lvlMaxRad[l],
-                         pad, colsP[l], rowsP[l], model.levels[l].points.size());
+            std::fprintf(stderr,
+                         "[dbg] L%d rad=%.2f pad=%d size=%dx%d pts=%zu bboxR=[%.1f,%.1f] bboxC=[%.1f,%.1f]\n",
+                         l, lvlMaxRad[l], pad, colsP[l], rowsP[l],
+                         model.levels[l].points.size(), bboxRMn[l], bboxRMx[l],
+                         bboxCMn[l], bboxCMx[l]);
     }
     const double tGrad = nowMs();
 
@@ -5085,6 +5316,9 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
         }
         ensureViews(top, keys);
 
+        // 每个视角按自己的实际整数偏移包围盒算有效位置（偏移是旋转后的，
+        // 不能用未旋转的模型点包围盒），这样小尺度/其它角度的实例可以像
+        // HALCON 一样靠近图像边界，模型放不下的位置也不会浪费时间去扫。
         for (int j : topAngles)
         {
             for (int js = sg[top].lo; js <= sg[top].hi; js += scaleStride)
@@ -5095,13 +5329,19 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
                     const View& view = views[top][vidx];
                     if (view.n == 0)
                         continue;
+                    const int vRlo = std::max(0, -view.minR);
+                    const int vRhi = std::min(rows - 1, rows - 1 - view.maxR);
+                    const int vClo = std::max(0, -view.minC);
+                    const int vChi = std::min(cols - 1, cols - 1 - view.maxC);
+                    if (vRlo > vRhi || vClo > vChi)
+                        continue;
 #pragma omp parallel for schedule(static)
-                    for (int r = rLo[top]; r <= rHi[top]; r += topRowStep)
+                    for (int r = vRlo; r <= vRhi; r += topRowStep)
                     {
                         float* rowp = scoreMap.ptr<float>(r);
                         const int rowP = r + padP[top];
-                        int c0 = cLo[top];
-                        for (; c0 + 7 <= cHi[top]; c0 += 8)
+                        int c0 = vClo;
+                        for (; c0 + 7 <= vChi; c0 += 8)
                         {
                             float s8[8];
                             scoreRow8(view, gxP[top].ptr<float>(0),
@@ -5111,7 +5351,7 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
                             for (int q = 0; q < 8; ++q)
                                 rowp[c0 + q] = s8[q];
                         }
-                        for (; c0 <= cHi[top]; ++c0)
+                        for (; c0 <= vChi; ++c0)
                         {
                             const float ss =
                                 scoreViewScalar(view, gxP[top].ptr<float>(0),
@@ -5129,7 +5369,7 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
                     tls.resize(1);
 #endif
 #pragma omp parallel for schedule(static)
-                    for (int r = rLo[top]; r <= rHi[top]; r += topRowStep)
+                    for (int r = vRlo; r <= vRhi; r += topRowStep)
                     {
 #ifdef _OPENMP
                         std::vector<Pose>& out = tls[omp_get_thread_num()];
@@ -5137,24 +5377,28 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
                         std::vector<Pose>& out = tls[0];
 #endif
                         const float* pm = scoreMap.ptr<float>(r);
-                        const float* pu = (r - topRowStep >= rLo[top])
+                        const float* pu = (r - topRowStep >= vRlo)
                                               ? scoreMap.ptr<float>(r - topRowStep)
                                               : nullptr;
-                        const float* pd = (r + topRowStep <= rHi[top])
+                        const float* pd = (r + topRowStep <= vRhi)
                                               ? scoreMap.ptr<float>(r + topRowStep)
                                               : nullptr;
-                        for (int c = cLo[top]; c <= cHi[top]; ++c)
+                        for (int c = vClo; c <= vChi; ++c)
                         {
                             const float s = pm[c];
                             if (s < (float)coarseThresh)
                                 continue;
-                            const float ul = pu ? pu[c - 1] : -1.f;
+                            // 同一 scoreMap 跨视角复用，视角外的旧分数必须
+                            // 当作 -1，否则边界会读到上一个视角的残值。
+                            const float ml = (c > vClo) ? pm[c - 1] : -1.f;
+                            const float mr = (c < vChi) ? pm[c + 1] : -1.f;
+                            const float ul = (pu && c > vClo) ? pu[c - 1] : -1.f;
                             const float um = pu ? pu[c] : -1.f;
-                            const float ur = pu ? pu[c + 1] : -1.f;
-                            const float dl = pd ? pd[c - 1] : -1.f;
+                            const float ur = (pu && c < vChi) ? pu[c + 1] : -1.f;
+                            const float dl = (pd && c > vClo) ? pd[c - 1] : -1.f;
                             const float dm = pd ? pd[c] : -1.f;
-                            const float dr = pd ? pd[c + 1] : -1.f;
-                            if (s >= pm[c - 1] && s >= pm[c + 1] && s >= ul && s >= um &&
+                            const float dr = (pd && c < vChi) ? pd[c + 1] : -1.f;
+                            if (s >= ml && s >= mr && s >= ul && s >= um &&
                                 s >= ur && s >= dl && s >= dm && s >= dr)
                             {
                                 Pose pose;
@@ -5206,47 +5450,135 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
         const int floorCand = (ptsL0 <= 600) ? 800 : 128;
         const int candCap =
             ((numMatches > 0) ? std::max(floorCand, numMatches * 8) : 4000) * candBoost;
-        const double sTol = (sg[top].n > 1) ? 1.5 * sg[top].step : 0.0;
-        const double cTol = (useAniso && cg[top].n > 1) ? 1.5 * cg[top].step : 0.0;
-
-        std::unordered_map<uint64_t, std::vector<int>> grid;
+        // 顶层候选都在整数像素/离散网格上，位置容差 1.5px ⇔ |Δrow|,|Δcol| ≤ 1，
+        // 角度/尺度容差 1.5×step ⇔ 网格索引差 ≤ 1（整圈角度另做环形折算）。
+        // 因此内层判定可以全部用整数比较，和原来的 double 版本严格等价，
+        // 但快了数倍；网格也从 unordered_map 换成扁平数组 + 链表。
         std::vector<Pose> keep;
         keep.reserve(coarse.size());
-        for (const Pose& p : coarse)
+        if (!coarse.empty())
         {
-            const int gr = (int)std::floor(p.row * 0.5);
-            const int gc = (int)std::floor(p.col * 0.5);
-            bool ok = true;
-            for (int dr = -1; dr <= 1 && ok; ++dr)
-                for (int dc = -1; dc <= 1 && ok; ++dc)
+            int rMin = (int)coarse[0].row, rMax = rMin;
+            int cMin = (int)coarse[0].col, cMax = cMin;
+            for (const Pose& p : coarse)
+            {
+                const int r = (int)p.row, c = (int)p.col;
+                rMin = std::min(rMin, r);
+                rMax = std::max(rMax, r);
+                cMin = std::min(cMin, c);
+                cMax = std::max(cMax, c);
+            }
+            // 单元边长 2^shift 像素（≥2px > 1.5px 容差，3×3 邻域足够）。
+            int shift = 1;
+            while ((((size_t)(rMax - rMin) >> shift) + 4) *
+                       (((size_t)(cMax - cMin) >> shift) + 4) >
+                   (8u << 20))
+                ++shift;
+            const int grMin = (rMin >> shift) - 1;
+            const int grMax = (rMax >> shift) + 1;
+            const int gcMin = (cMin >> shift) - 1;
+            const int gcMax = (cMax >> shift) + 1;
+            const int gw = gcMax - gcMin + 1;
+            const size_t nCells = (size_t)gw * (size_t)(grMax - grMin + 1);
+            // 单元内再按“精确整数像素”分桶（单元边长 side 时单元内有
+            // side² 个位置）。位置 ±1 的判定因此由桶地址保证，链上只剩
+            // 同一像素上的候选（角度间隔 ≥2 才能共存），长度有界。
+            const int side = 1 << shift;
+            const int nPos = side * side;
+            std::vector<int32_t> cellHead(nCells, -1);  // 单元 → 池内块偏移
+            std::vector<int32_t> pool;                 // 每个占用单元 nPos 个桶头
+            // 紧凑节点：位置由桶隐含，内层只读 16B。
+            struct NmsNode
+            {
+                int32_t next, j, js, jc;
+            };
+            std::vector<NmsNode> nodes;
+            nodes.reserve(coarse.size());
+            const int angN = ag[top].n;
+            const bool angCheck = (angN > 1 && ag[top].step > 1e-12);
+            const bool sCheck = (sg[top].n > 1 && sg[top].step > 1e-12);
+            const bool cCheck =
+                (useAniso && cg[top].n > 1 && cg[top].step > 1e-12);
+            const int posMask = side - 1;
+            for (const Pose& p : coarse)
+            {
+                const int pr = (int)p.row, pc = (int)p.col;
+                const int gr = pr >> shift, gc = pc >> shift;
+                bool ok = true;
+                for (int gg = gr - 1; gg <= gr + 1 && ok; ++gg)
                 {
-                    const uint64_t key = ((uint64_t)(uint32_t)(gr + dr) << 32) |
-                                         (uint32_t)(gc + dc);
-                    auto it = grid.find(key);
-                    if (it == grid.end())
+                    if (gg < grMin || gg > grMax)
                         continue;
-                    for (int idx : it->second)
+                    const int rrLo = std::max(pr - 1, gg << shift);
+                    const int rrHi = std::min(pr + 1, (gg << shift) + posMask);
+                    if (rrLo > rrHi)
+                        continue;
+                    for (int cc = gc - 1; cc <= gc + 1 && ok; ++cc)
                     {
-                        const Pose& q = keep[idx];
-                        double ad = std::fabs(p.angle - q.angle);
-                        if (fullCircleModel)
-                            ad = std::min(ad, twoPi - ad);
-                        if (std::fabs(p.row - q.row) <= 1.5 &&
-                            std::fabs(p.col - q.col) <= 1.5 &&
-                            ad <= 1.5 * ag[top].step + 1e-12 &&
-                            std::fabs(p.scaleR - q.scaleR) <= sTol + 1e-9 &&
-                            std::fabs(p.scaleC - q.scaleC) <= cTol + 1e-9)
+                        if (cc < gcMin || cc > gcMax)
+                            continue;
+                        const int32_t off =
+                            cellHead[(size_t)(gg - grMin) * gw + (cc - gcMin)];
+                        if (off < 0)
+                            continue;
+                        const int ccLo = std::max(pc - 1, cc << shift);
+                        const int ccHi = std::min(pc + 1, (cc << shift) + posMask);
+                        for (int rr = rrLo; rr <= rrHi && ok; ++rr)
                         {
-                            ok = false;
-                            break;
+                            for (int qc = ccLo; qc <= ccHi && ok; ++qc)
+                            {
+                                const int code = ((rr & posMask) * side) + (qc & posMask);
+                                for (int32_t idx = pool[(size_t)off + (size_t)code];
+                                     idx >= 0; idx = nodes[(size_t)idx].next)
+                                {
+                                    const NmsNode& q = nodes[(size_t)idx];
+                                    if (angCheck)
+                                    {
+                                        int dj = p.j - q.j;
+                                        if (dj < 0)
+                                            dj = -dj;
+                                        if (fullCircleModel)
+                                            dj = std::min(dj, angN - dj);
+                                        if (dj > 1)
+                                            continue;
+                                    }
+                                    if (sCheck && std::abs(p.js - q.js) > 1)
+                                        continue;
+                                    if (cCheck && std::abs(p.jc - q.jc) > 1)
+                                        continue;
+                                    // 各向同性时 scaleC 复用了 scaleR，而旧实现的
+                                    // aniso 容差在 !useAniso 时是 0——等价于要求尺度
+                                    // 索引完全相等（不是 ±1）。
+                                    if (!useAniso && p.js != q.js &&
+                                        std::abs(p.js - q.js) * sg[top].step > 1e-9)
+                                        continue;
+                                    ok = false;
+                                    break;
+                                }
+                            }
                         }
                     }
                 }
-            if (ok)
-            {
-                keep.push_back(p);
-                grid[((uint64_t)(uint32_t)gr << 32) | (uint32_t)gc].push_back(
-                    (int)keep.size() - 1);
+                if (ok)
+                {
+                    const size_t cell = (size_t)(gr - grMin) * gw + (gc - gcMin);
+                    int32_t off = cellHead[cell];
+                    if (off < 0)
+                    {
+                        off = (int32_t)pool.size();
+                        pool.resize(pool.size() + (size_t)nPos, -1);
+                        cellHead[cell] = off;
+                    }
+                    const int code = ((pr & posMask) * side) + (pc & posMask);
+                    NmsNode nd;
+                    nd.next = pool[(size_t)off + (size_t)code];
+                    nd.j = p.j;
+                    nd.js = p.js;
+                    nd.jc = p.jc;
+                    pool[(size_t)off + (size_t)code] = (int32_t)nodes.size();
+                    nodes.push_back(nd);
+                    keep.push_back(p);
+                }
             }
         }
         const int posN = countCells(keep, 5.0);
@@ -5377,11 +5709,21 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
                         const View& v = views[l][viewIndex(l, j, js, jc)];
                         if (v.n == 0)
                             continue;
-                        for (int dr = -2; dr <= 2; ++dr)
+                        // 该视角实际整数偏移要求原点落在的范围：所有模型点
+                        // 必须落在图像内，否则评分核会读到图像外（旧的大 pad
+                        // 掩盖了这个问题，但逐行填充很贵）。
                         {
-                            const int rr = rr0 + dr;
-                            if (rr < rLo[l] || rr > rHi[l])
+                            const int rLoC = -v.minR;
+                            const int rHiC = rowsP[l] - 1 - v.maxR;
+                            const int cLoC = -v.minC;
+                            const int cHiC = colsP[l] - 1 - v.maxC;
+                            if (rLoC > rHiC || cLoC > cHiC)
                                 continue;
+                            for (int dr = -2; dr <= 2; ++dr)
+                            {
+                                const int rr = rr0 + dr;
+                                if (rr < rLoC || rr > rHiC)
+                                    continue;
                             float s8[8];
                             // 细化阶段也启用早停，但 greediness 固定为 0：
                             // g>0 的 HALCON 启发式阈值会剪掉"粗层分数低、细层才
@@ -5395,7 +5737,7 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
                             for (int dcpos = -2; dcpos <= 2; ++dcpos)
                             {
                                 const int cc = cc0 + dcpos;
-                                if (cc < cLo[l] || cc > cHi[l])
+                                if (cc < cLoC || cc > cHiC)
                                     continue;
                                 const float s = s8[dcpos + 2];
                                 if (s > best.score)
@@ -5411,6 +5753,7 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
                                     best.scaleC = colAt(l, js, jc);
                                 }
                             }
+                        }
                         }
                     }
                 }
@@ -5552,6 +5895,11 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
         const int cc = (int)std::lround(c.col);
         const View& v0 =
             views[lowest0].at(viewIndex(lowest0, c.j, c.js, useAniso ? c.jc : 0));
+        // 该候选视图的实际偏移要求原点落在的范围（LSQ ±1 采样也必须在图像内）。
+        const int rLoF = -v0.minR;
+        const int rHiF = rowsP[lowest0] - 1 - v0.maxR;
+        const int cLoF = -v0.minC;
+        const int cHiF = colsP[lowest0] - 1 - v0.maxC;
         const float sum = scoreViewScalar(v0, gxP[lowest0].ptr<float>(0),
                                           gyP[lowest0].ptr<float>(0), strideP[lowest0],
                                           rr + padP[lowest0], cc + padP[lowest0],
@@ -5603,7 +5951,7 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
                         for (int iy = 0; iy < 3; ++iy)
                         {
                             const int r2 = rr + (iy - 1) * lsqStep;
-                            if (r2 < rLo[lowest0] || r2 > rHi[lowest0])
+                            if (r2 < rLoF || r2 > rHiF)
                                 continue;
                             float s8[8];
                             scoreRow8(vv, gxP[lowest0].ptr<float>(0),
@@ -5613,7 +5961,7 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
                             for (int ix = 0; ix < 3; ++ix)
                             {
                                 const int c2 = cc + (ix - 1) * lsqStep;
-                                if (c2 < cLo[lowest0] || c2 > cHi[lowest0])
+                                if (c2 < cLoF || c2 > cHiF)
                                     continue;
                                 // 压缩维度：只有启用的轴才占一个 3 进制位。
                                 // （dims=3 且只有行尺度时，尺度步长是 9 而不是 27）
@@ -5702,8 +6050,7 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
             else
                 nsc = nsr;
 
-            if (nr >= rLo[lowest0] && nr <= rHi[lowest0] && nc >= cLo[lowest0] &&
-                nc <= cHi[lowest0])
+            if (nr >= rLoF && nr <= rHiF && nc >= cLoF && nc <= cHiF)
             {
                 // HALCON 的 IPFitShapeModelLeastSquares 只把 (row,col,angle,
                 // scale,aniso) 更新为连续位姿，**不修改记录 +56 的 score**
@@ -5751,7 +6098,11 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
         }
     }
 
-    if (sbmHalconQuota())
+    // NumMatches=0 时 HALCON 关闭整个候选管理（`if (a13 > 0)` 守卫），
+    // 直接返回全部过阈值候选：Src10 实测 HALCON n=0 → 161 条，恰好等于
+    // 我们不做最终桶合并的条数；n=200 时两边都是 154 条。因此桶合并也
+    // 必须挂在 NumMatches>0 下。
+    if (sbmHalconQuota() && numMatches > 0)
     {
         // HALCON 最终层合并：空间桶（含 3×3 邻域）只保留最高分记录，
         // 再由 NumMatches 分数带兜底（HALCON_CANDIDATES_NMS.md §9.4）。

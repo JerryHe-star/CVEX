@@ -408,6 +408,32 @@ extra 316→194、precision 52.55%→64.21%，matched 350→348、
 accurate 200→201。rings model1 自身仍差（我们顶层候选在对称位置的
 角度多样性更高，12 vs 6，配额把弱簇剪掉），属于顶层候选生成差异。
 
+2026-11-08 速度轮：有效位置范围按 HALCON 默认 `border_shape_models=false`
+收紧（模型必须完整在图像内），并按**每个视图旋转后的实际整数偏移**包围盒
+计算（不能用未旋转的模型点包围盒，45° 时低估 ~1.4 倍）；梯度 padding
+从模型半径×最大尺度降到 16；顶层候选 NMS 换成扁平网格 + 整数判定。
+221 find 5820→3620ms、extra 194→174、matched +1、precision +2.5pp、
+0 error。典型：case0 94→3ms（HALCON 1.7）、wafer mirror 118→5ms
+（HALCON 1.9）、pcb_focus 5.4→2.0ms（HALCON 1.9）。
+
+2026-11-08 速度轮 2（大图）：`matchTest` 对 8 位单通道图直读（HALCON
+`read_image` 语义；原来 `IMREAD_COLOR` 展开成 BGR 后再按 HALCON 整数公式
+转回，13MP 白花 ~35ms）；该整数公式改成 AVX2（逐位一致）；`countCells`/
+`pickByPosition` 换扁平网格 + 计数排序；顶层 NMS 在网格单元内按精确像素
+分桶。221 find 3301→2601ms，**质量指标与上一轮逐项相同**（matched 349、
+accurate 202、extra 174、ours_n 523、precision 66.73%、0 error）。
+单点（ours / HALCON）：1105 bigModel1 35.5/57.9ms、bigModel4 62.1/159.0ms、
+Dst10/Src10（14 角度、n=200）39.9/27.5ms、Dst10/Src10（0–360°、n=200）
+61.9/63.6ms。
+
+2026-11-08 补充：HALCON 的 `if (a13 > 0)`（a13 = NumMatches）守卫覆盖
+**整个候选管理**，`NumMatches=0` 时连最终空间桶合并不做、返回全部过阈值
+候选。我们此前只把逐层配额挂在 n>0 上，桶合并无条件执行，导致 Dst10/Src10
+在 HALCON 原始参数（NumMatches=0）下 159 vs HALCON 161。已修正为
+`numMatches > 0` 才合并：n=0 两个角度窗两边都是 161，n=200 全圆两边都是
+154。n=200 + 窄角度窗 -30..+30（extent 60） 仍有 148 vs 152 的差，见
+`HALCON_CANDIDATES_NMS.md` §9.6 第 5 条。
+
 ### 5.6 逐层细化
 
 - HALCON：粗层坐标 ×2 ±2（5×5），角度 ±1 档并**环形回绕**，尺度/aniso ±1 档。

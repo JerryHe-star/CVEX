@@ -349,16 +349,19 @@ ICP 代码保留但未启用。
      新建 600 多个小 vector / 21KB Mat）。
 
    实测（16 线程，同一台机器）：
-   - Dst10/Src10（3648²，14 角度，200 候选）：find ≈ 35–40ms（其中约 11ms
-     是 BGR→GRAY），进程端到端 ≈ 180–195ms。
+   - Dst10/Src10（3648²，14 角度，200 候选）：find ≈ 30–35ms（8 位灰度图直读，
+     不再有 BGR→GRAY），进程端到端 ≈ 180–195ms。
    - 同参数真实 HALCON 20.11：`find` ≈ **26–29ms**、端到端 ≈ 200–215ms。
-     算法内还差 ~1.3 倍，差距归因与提速清单见 `HALCON_GAP_AND_SPEEDUP.md`。
+     算法内还差 ~1.45 倍，差距归因与提速清单见 `HALCON_GAP_AND_SPEEDUP.md`。
+   - Dst10/Src10 0–360° + 200 候选：find 61.9ms，同参数 HALCON 63.6ms。
+   - 1105 电池托盘（4096×3000）：bigModel1 35.5ms（HALCON 57.9）、
+     bigModel4 62.1ms（HALCON 159.0）。
    - 同上但 Tolerance=0（单角度，MFC 默认）：find ≈ 40ms。
    - case2（532×1445，40 角度）：find ≈ 7–9ms。
    - test_angle（550px 模板，0–360°）：find ≈ 16–22ms（优化前 250–306ms）。
 
-   14 角度 / 200 候选时的典型分解：
-   `pyr 1.4 · grad 17 · top 7 · 跨角度 NMS 0.5 · refine 2.4 · ICP 5.3 · 结果 NMS 1.4` ms。
+   14 角度 / 200 候选时的典型分解（2026-11-08 速度第二轮后）：
+   `pyr 6.9 · grad 13.8 · top 10.6 · 跨角度 NMS 1.3 · refine 2.8 · sub 3.4 · 结果 NMS 0.8` ms。
 
 ## 4. 用法
 
@@ -873,18 +876,18 @@ matchTest "test/Test Images/Dst10.jpg" "test/Test Images/Src10.bmp" \
 |---|---|
 | 模板 | 54×54 环形件（Dst10.jpg） |
 | 搜索图 | 3648×3648（Src10.bmp） |
-| 匹配 | **161 个环形件**，score 0.693–0.9998 |
-| 召回对照 | HoughCircles 找到 163 个，其中 **160 个** 与本实现的结果在 4px 内 |
-| 建模 | < 1ms |
-| 查找 | 55–60ms（200 候选，14 角度，含 ~11ms 灰度转换）；Tolerance=0 时约 45ms；只要 5 个时约 50ms |
-| 端到端 | 195–205ms（含 13MB BMP + JPG 读入）；同参数 HALCON 200–215ms，其中 `find` 26–29ms |
+| 匹配 | **148 个环形件**（同参数 HALCON 152；精度轮后模型点更接近 HALCON，旧模型是 161） |
+| 召回对照 | 旧模型（161）上与 HoughCircles 163 个中的 160 个在 4px 内 |
+| 建模 | ~13ms |
+| 查找 | **30–35ms**（200 候选，14 角度，8 位灰度 BMP 直读）；同参数 HALCON `find` 27.5ms |
+| 端到端 | 195–205ms（含 13MB BMP + JPG 读入）；同参数 HALCON 200–215ms |
 
 > 环形件是旋转对称的，角度输出没有物理意义；位置与 HALCON 在同一量级。
 
 **0–360° + 200 候选（auto 步长，灰度输入）**：顶层 int16 路径启用，
-算法内 `[time] total` 约 **60ms**（float 双线性约 82ms），MFC 界面状态栏
-find 约 **80–90ms**；同参数 HALCON find 约 **60–65ms**。界面如果误填 1°
-步长（顶层角度数 76→360）会变成 ~200ms 量级，详见
+算法内 `[time] total` 约 **62ms**，MFC 界面状态栏 find 同样约 **62ms**
+（灰度图不再有 BGR→GRAY）；同参数 HALCON find 约 **64ms**。界面如果误填
+1° 步长（顶层角度数 76→360）会变成 ~200ms 量级，详见
 `tools/halcon_ref/HALCON_TEST_MANUAL.md` 的计时 FAQ。
 > 剩余 3 个 Hough 圆多为背景大圆/边缘假圆（最近的也差 16px 以上）。
 >

@@ -612,6 +612,18 @@ void usage()
         "  --selftest\n");
 }
 
+/// HALCON `read_image` 对 8 位灰度图不做任何转换；原来的 IMREAD_COLOR 会先
+/// 展开成 BGR，再由 toGray 用同一公式转回，数值完全一样（R=G=B 时
+/// (9797+19234+3735)·g+0x4000 >> 15 恒等于 g），但 13MP 图白花 ~35ms。
+/// 只在“8 位单通道”时直读，其它格式仍走 IMREAD_COLOR，保持原有语义。
+static cv::Mat imreadGrayFast(const char* path)
+{
+    cv::Mat m = cv::imread(path, cv::IMREAD_UNCHANGED);
+    if (!m.empty() && m.channels() == 1 && m.depth() == CV_8U)
+        return m;
+    return cv::imread(path, cv::IMREAD_COLOR);
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -736,8 +748,8 @@ int main(int argc, char** argv)
         else { std::fprintf(stderr, "unknown option %s\n", k.c_str()); return 2; }
     }
 
-    cv::Mat templ = cv::imread(argv[1], cv::IMREAD_COLOR);
-    cv::Mat search = cv::imread(argv[2], cv::IMREAD_COLOR);
+    cv::Mat templ = imreadGrayFast(argv[1]);
+    cv::Mat search = imreadGrayFast(argv[2]);
     if (templ.empty() || search.empty())
     {
         std::fprintf(stderr, "cannot read images\n");
