@@ -1904,7 +1904,7 @@ BOOL CMatchToolDlg::TrainShapeMatchModel (bool bForce)
 	// 与 Linemod 共用右侧 Shape Model 一列的控件，参数语义一一对应：
 	//   NumLevels -> CreateParams::numLevels（0 = auto）
 	//   Step(deg) -> angleStep（0 = auto，2/R_max）
-	//   Contrast  -> contrastHigh，low = high/2（0 = auto）
+	//   Contrast  -> contrastLow = contrastHigh（HALCON 单值元组语义；0 = auto）
 	//   Reduction -> optimization（auto/none/low/medium/high）
 	// Scale Search 一列只在 HALCON 分支使用：None/Scaled/Aniso 决定调用
 	// create_shape_model / create_scaled_shape_model / create_aniso_shape_model。
@@ -1958,8 +1958,9 @@ BOOL CMatchToolDlg::TrainShapeMatchModel (bool bForce)
 	cp.minContrast = m_dShapeMinContrast;   // <0 = auto（2.5 × 噪声 RMS），>=0 字面值
 	if (m_dShapeContrast > 0.0)
 	{
+		// HALCON 的单值 Contrast：上下阈值都等于该值（不是 high/2）。
 		cp.contrastHigh = m_dShapeContrast;
-		cp.contrastLow = 0.5 * m_dShapeContrast;
+		cp.contrastLow = m_dShapeContrast;
 	}
 
 	// 尺度范围会烘进模型（find_* 只能查创建时登记过的尺度）。
@@ -2008,7 +2009,7 @@ BOOL CMatchToolDlg::TrainShapeMatchModel (bool bForce)
 		try
 		{
 			cp.contrastHigh = 20.0;
-			cp.contrastLow = 10.0;
+			cp.contrastLow = 20.0;
 			m_shapeMatchModel = createModel ();
 			m_strAlgoHint = L"（已自动降低对比度阈值）";
 		}

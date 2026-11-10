@@ -38,11 +38,12 @@
 | 点缩减 | `Optimization` 按细化面积选 stride 1/2/3/4 | 同规则 | **一致** |
 | 模型点坐标 | XLD 轮廓，像素中心 `+0.5`；3 度分叉点重复 3 次 | 同 | **一致**（bigModel2 609/304/151/75/36/16 完全相同） |
 | auto Contrast | 阈值稳定性扫描（`sub_1823EDC80`） | 逐行复刻 | **25/25 的 MinContrast 一致**；low 端少数模板仍有偏差（wire 1 vs 17） |
+| Contrast 数值语义 | 单值 `v` → `lo=hi=v`；`[low,high]` 分别使用；第三项 `min_size`；数值 0 是**字面零阈值**（不是 auto） | 同（2026-11-10 起；`contrastAuto` 显式区分，UI 仍保留 0=auto 的界面约定） | **探针逐项一致**（bigModel2：auto 52/102/min_size 10；26→lo=hi=26，952 vs 我们 946；52→644 vs 643；[30,60]→30/60） |
 | auto MinContrast | `IPEstimateNoise`（foerstner → immerkaer）+ `round(2.5σ)` | 逐行复刻 | **25/25 一致** |
 | auto NumLevels | `IPEstimateShapeModelLevels`：尺度预处理 + 逐层区域 + 像素中心放大 + chamfer DT + 椭圆轴判据 | 已逐行复刻（`estimateHalconLevelsImage`） | **8/8 模板一致**（含 cap 0.8、brake 0.3） |
 | auto AngleStep | `acos(1−2/R²)`，钳制 ≤ π/16 | 同式（`autoAngleStep`） | **一致**（cap 0.007257 vs 0.007255） |
-| 视图生成 | **训练期**按 (angle, scale, aniso) 预生成点集 + 每视图 LSQ 校正 | **查找期**按请求角度解析旋转（`makeView`） | **机制不同** |
-| 视图点记录 | 16B：整数偏移 + float 法向，偏移 `cvtss2si(x−0.5)` | 整数偏移（行 round、列 floor）+ float 法向 | **取整细节待闭环** |
+| 视图生成 | 默认 **no_pregeneration**：查找时按 (angle,scale,aniso) 逐点旋转构造；`IPShapeModelGenerateView`（变换图像+重提取）只用于预生成/每层 9 个校验视图 | 查找期旋转模型点（`makeView`） | **架构相同**；±1 档角/±1px 角点的取整与打分仍待闭环（见 GAP 第三十一轮） |
+| 视图点记录 | 16B：整数偏移 + float 法向，偏移 `cvtps(x−0.5)`（两轴 floor） | 整数偏移（**两轴 floor**，配合模型点 +0.5）+ float 法向 | **取整一致**；±1 档角样本仍有位置耦合，见 GAP 第三十一轮 |
 | 搜索侧梯度 | 两平面 **int32**，stride=width，RL + `vmaskmovps`，内核里 `vcvtdq2ps` | 两平面 **float32**，padded，replicate 边界 | **数值等价，内存布局不同** |
 | 打分核 | `sum += (gx·nx+gy·ny)·\|g\|⁻¹`；`\|g\|²>MinContrast²`；分母恒为 n | 同 | **一致** |
 | 归一化 | AVX2/SSE-p 用未精化 `rsqrtps`，SSE-s 用 `1/sqrt`+Newton | AVX2 `rsqrtps`，标量精确 `1/sqrt` | **一致** |
@@ -51,7 +52,7 @@
 | 顶层扫描 | 按行/RL 段扫描，分数图取局部极大 | 按视角逐行扫 + 3×3 局部极大 | **结构等价** |
 | 候选管理 | `HMatchInfoList`（136B/条），每层插入排序 | `vector<Pose>` + 排序 + 按位置轮转 | **策略不同** |
 | 逐层细化 | 5×5 位置（粗层×2 ±2）、角度 ±1 档（环形回绕）、尺度 ±1 档 | 同位置/角度/尺度，角度越界跳过 | **基本一致** |
-| 亚像素 | 27/81/243 个离散分数 + 二次曲面 LU 解 2~5 元；输出分数不变 | 同网格 + `fitQuadraticND`；LSQ 位姿 + 离散分数（2026-11-08 起） | **一致** |
+| 亚像素 | **两级**：① 27/81/243 个离散分数 + 二次曲面 LU 解（0x23D92C0）；② 模型轮廓点到图像边缘的边缘搜索 + 稳健刚体 LSQ（0x23C2820，阈值 = MinContrast，每候选一轮）；输出分数不变 | ①②均复刻（第②级 `stage2Refine`，2026-11-10）；②只做未缩放/非 aniso 的 3 元刚体路径 | **①一致；②未缩放模型一致（逐点边缘位精确），缩放/aniso 的 4/5 元路径未复刻**（见 GAP 第三十五轮） |
 | 训练侧视图 LSQ | 每个预生成视图求 `(x,y,angle,scale,aniso)` 校正 | 未复刻（不再用连续重打分补偿） | **已知差异** |
 | 结果 NMS | `HRectangleOverlap` 旋转矩形 + AABB 预筛，组内 + 跨模型两轮 | 精确凸多边形交集 / min(面积)，一轮 | **语义一致，细节不同** |
 
@@ -76,6 +77,34 @@ HALCON 不是分位数，也不是 Otsu，而是**按阈值扫描轮廓的稳定
 
 **验证**：25 个模板的 `contrast_low/high` 与 `determine_shape_model_params`
 **25/25 完全一致**（无损 23/23 + JPEG 2/2）。
+
+### 2.1b Contrast 数值语义（2026-11-10 探针闭环）
+
+钩 `IPShapeModelExtractLevelPoints`（`_work/noise_probe/dump_model_points.exe`）
+直接读 HALCON 传入每层提取的 `lo/hi/min_size`，以 `bigModel2.png` 为例：
+
+| Contrast 实参 | HALCON `lo/hi/min_size` | HALCON L0 点数 |
+|---|---|---|
+| `'auto'` | 52 / 102 / 10 | 609 |
+| `0` | 0 / 0 / 0 | 40515（5 层，auto Optimization 降采样） |
+| `26` | 26 / 26 / 0 | 952 |
+| `52` | 52 / 52 / 0 | 644 |
+| `30` | 30 / 30 / 0 | 747 |
+| `[30,60]` | 30 / 60 / 0 | 660 |
+| `[30,60,20]` | 30 / 60 / 20 | 609 |
+
+结论与实现：
+
+1. **单值 `v` 是 `lo=hi=v`**，不是旧实现的 `high=v, low=v/2`。旧的拆分让
+   low 阈值减半，同一自定义值下点数明显偏多（bigModel2 Contrast=26：
+   旧 1788 → 新 946；HALCON 952）。
+2. **数值 0 是字面零阈值**，不是 auto；只有字符串 `'auto'` 才走
+   `sub_1823EDC80` 估计。库内用 `CreateParams::contrastAuto` 区分；
+   matchTest 的 `--contrast auto` = auto、`--contrast 0` = 字面 0。
+   MatchTool 的数值框仍沿用 0=auto 的界面约定（用户没指定 Contrast）。
+3. auto 路径的 `lo/hi/min_size` 与点数与 HALCON **完全一致**
+   （52/102/10、609 点）；非零单值阈值下的点数误差 ≤1%；
+   `[30,60,20]` 复现为 609 点，与 HALCON 逐点相同。
 
 ### 2.2 auto MinContrast：`IPEstimateNoise`
 
@@ -146,13 +175,33 @@ min_size 的自动值来自 `sub_1823F3820`（0x23F3820）：对 L0 细化区域
 
 ### 2.4 auto AngleStep
 
-- HALCON：`acos(1 − 2/R²)`，即“最远模型点移动 2px”的**精确**圆心角；
+- HALCON：`acos(1 − 2/R²)`，即“最远点移动 2px”的**精确**圆心角；
   上限 `π/16`，只消费第 0 层，粗层 `min(π/16, 2×prev)`。
-- 本实现：[autoAngleStep](shapeMatch.cpp#L2696) 同式；不再乘 `scaleHi`，
-  也不再有 0.25° 下限。模型头与 golden 对齐：cap 0.007257 vs 0.007255、
-  case2 0.026687 vs 0.026566。
-- 整圈模型：`start=angleStart`、`extent=2π`，**不扩半步**；非整圈才
-  `start−=0.5·step`、`extent+=step`（HALCON `get_shape_model_params`）。
+  R² 是第 0 层**区域像素**（阈值+NMS+IPThinning 后的 RL）到
+  **取整**原点的最大平方距离（`IPMatchShape.c:36195-36430`），
+  不是最终模型点——模型点经 +0.5/亚像素拟合会越界。
+- 本实现：[autoAngleStep](shapeMatch.cpp#L2696) 同式，2026-11-09 起
+  R² 改用 L0 细化区域像素 + 取整圆心；razors/bigModel1/sq200 的
+  `angle_step` 与 `get_shape_model_params` **逐位一致**。
+- 第 0 层角度网格（`DiscretizeRange`，`IPMatchShape.c:28946-29075`）：
+  先按 `off=fmod(start,step)`（负起点 `fmod+step`）把 start/end 下移到
+  步长整数倍；非整圈对齐后补一个采样点，若 extent 因此越过 `float(2π)`，
+  提升为整圈（`n` 退回、`step=2π/n`、用原始起点重新对齐、`end=start+2π`）。
+  本实现已逐行复刻（`halconAngleLevel0`）：`create_shape_model(-3.14,6.28)`
+  得到与 HALCON 相同的 `start=-π, extent=2π, step=2π/70`。
+- ScaleStep/AnisoStep：估计公式同样是 `2/√R_l²`、`√2/√rowR_l²`、
+  `√2/√colR_l²`（R_l 为第 l 层区域像素半径），但模型头的 auto 值会被
+  **覆盖为第 0 层离散后的有效步长**（`IPMatchShape.c:29201-29204`），
+  因此公布值呈 `range/n` 的量化（razors 0.1 等）。此外
+  `sub_1823E7D60`（0x23e7d60）会对每个自动轴做**视图质量校验**：
+  在名义位姿 **±半个离散步**（相邻离散视图的中点，`step0·2^(l−1)`）生成
+  视图，与层图像自匹配分数 < 0.85 时该轴步长数组整体减半
+  （brake_part01 在 L1 就触发，wire L3、wafer L4、pcb/bigModel1 L5、
+  model1 L6）。视图由 `IPBImageTransform` **变换模板图像后重提取**生成
+  （记录里的点是 16.16 定点 + 方向、ref≈(-0.5,-0.5)）。我们的重提取
+  尝试仍未能复现触发矩阵，**已回退**；本实现 scale/aniso 仍用模型点
+  半径、不减半（见 HALCON_GAP_AND_SPEEDUP 第三十轮）。角度轴的校验
+  未触发时两者一致。
 
 ### 2.5 auto Optimization
 
@@ -356,6 +405,13 @@ score = metric(sum) / n               // 分母恒为 n，未通过阈值的点�
 > accurate **232**、mean pos **0.89px**、find 6327ms；行 round/列 floor
 > 仍为 64.71% / 198 / 1.19px。两轴 round 明显更适合“位置精度”，
 > 但召回更低；尚未用 HALCON 视图 16B 偏移记录闭环，默认不改。
+>
+> **2026-11-09 闭环**：取整方式必须和模型点坐标帧配套。HALCON 的模型
+> 点是像素中心（`p.x = contour_col + 0.5f`）、参考点是 RL 区域重心
+> （左上角坐标），两者差 +0.5。把“模型点 +0.5 + 两轴 floor”一起切换后，
+> selftest PASS、合成真值 5/5，221 **matched 349→368、accurate 203→285、
+> extra 173→140、recall 67.65%、precision 72.44%**。单切两轴 floor
+> （模型点仍是左上角坐标）会 selftest FAIL——之前的 A/B 就是这种错配。
 
 ### 5.4 贪心早停
 
@@ -453,6 +509,19 @@ HALCON：
 4. **没有连续位姿重打分**；`SubPixel` 只控制是否做、以及 `least_squares`
    的迭代档位。
 
+> 2026-11-10 修正：以上只是 least_squares 的**第一级**。HALCON 随后还会
+> 调用 `sub_1823C2820`（0x23C2820）做**模型轮廓点→图像边缘的边缘搜索 +
+> 稳健刚体最小二乘**，最终报告的位姿来自这一级（阈值 = MinContrast，
+> 每候选一轮）。`SubPixel='none'` 时两级都不调用。
+>
+> 第二级已于 2026-11-10 完全复刻并落地（`stage2Refine`，见 GAP 第三十五轮）：
+> 用 `level+0x48` 的 contourPoints、Sobel>>2 梯度与 floor(sqrt) 幅值、
+> 4 类方向表的 fast/slow 边缘搜索（局部极大 + 亚像素修正 |Δ|≤0.8）、
+> `|r|≤2.965204430954·median(|r|)` 稳健剔除、含二阶项的 3 元正规方程。
+> 同一输入点集时逐点边缘与 HALCON 位精确；用本实现自己的模型点时位姿
+> 增量角度 RMS 0.0015°。razors 右上角 −2.266°→0.775°（HALCON 0.808°）。
+> 仅未缩放/非 aniso 模型启用（HALCON 的 4/5 元缩放路径未复刻）。
+
 本实现：
 
 1. 同样取 27/81/243 个分数（[shapeMatch.cpp:5445-5504](shapeMatch.cpp#L5445-L5504)）；
@@ -479,6 +548,20 @@ A/B（2026-11-08，新逐层阈值基线）：
 
 分数一致性（dscore）提升约 6 倍，accurate +2，brake bike matched 4→6；
 matched −2、recall −0.37pp。剩余差距来自训练侧视图 LSQ 未复刻（见 §4.1/§7）。
+
+2026-11-09 补（角度稳定性，已闭环）：`test/1109` 剃刀模板（21×49）的
+24 个实例，HALCON `least_squares` 角度集中在 180.2–181.0°（±0.4°），
+我们曾散布 177.9–184.4°（±3.5°）。根因不是训练侧视图 LSQ（HALCON 默认
+路径不预生成视图，见第二十八轮下修复），而是 **auto AngleStep 与第 0 层
+角度网格**：HALCON 的 `create_shape_model(-3.14, 6.28)` 会归一成
+`start=-π, extent=2π, step=2π/70`，网格 `-180°+k×5.1429°` 恰好含
+0°/±180°；旧实现用模型点算 R²（少算被细化掉的边缘像素）且按“非整圈
+扩半步”，网格落成 -182.5°+k×5.29°，真角 180 落在两格之间，LSQ 插值
+再准也拉不回来。2026-11-09 复刻 `DiscretizeRange` 的第 0 层 fmod 对齐/
+近整圈提升、并把 R² 改为**区域像素 + 取整圆心**后，角度 mean
+2.40→0.62°、max 5.57→2.85°，位置 0.475→0.138px，分数与 HALCON 对齐
+（0.9994 vs 0.9995），n=0/50/200 仍都是 24。详见 HALCON_GAP_AND_SPEEDUP
+第二十九轮。
 
 ### 5.8 结果 NMS
 

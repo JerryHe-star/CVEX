@@ -58,8 +58,12 @@ struct CreateParams
     double angleStep = 0.0;         ///< 弧度；0 = auto（= 2 / 模型最大半径）
     std::string optimization = "auto";   ///< auto / none / point_reduction_low|medium|high
     std::string metric = "use_polarity"; ///< use_polarity / ignore_global_polarity
-    double contrastLow = 0.0;       ///< Contrast 低阈值；0 = auto
-    double contrastHigh = 0.0;      ///< Contrast 高阈值；0 = auto
+    /// Contrast 上下阈值。contrastAuto=true 时忽略两者并按 HALCON 的
+    /// Contrast='auto' 估计；false 时是字面值（0 就是 0）。
+    /// 只给一个值时上下阈值相等（HALCON 单值元组语义，实测 30 -> lo=hi=30）。
+    double contrastLow = 0.0;       ///< Contrast 低阈值
+    double contrastHigh = 0.0;      ///< Contrast 高阈值
+    bool contrastAuto = true;       ///< true = HALCON 的 Contrast='auto'
     /// Contrast 元组第三项（HALCON min_size）：每层按 >>level 过滤 8 连通段。
     /// <0 = auto（仅 Contrast 为 auto 时按 3% 面积分位估计）；0 = 关闭；>0 = 字面值。
     int minSize = -1;

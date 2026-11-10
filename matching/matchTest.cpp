@@ -6,7 +6,8 @@
 // 选项与 halcon_ref 一致，方便两边逐项对照：
 //   --angle-start <deg>  --angle-extent <deg>  --min-score <f>  --num-matches <n>
 //   --num-levels <n|auto>  --subpixel <none|least_squares>  --optimization <mode>
-//   --contrast <auto|low,high>  --min-contrast <n|auto>  --metric <mode>
+//   --contrast <auto|v|low,high[,min_size]>  --min-contrast <n|auto>  --metric <mode>
+//     auto = HALCON Contrast='auto'；数字 v 是字面值（lo=hi=v，0 就是 0）。
 //   --scale-min/max/step <f|auto>                    （各向同性缩放）
 //   --aniso-row-min/max/step、--aniso-col-min/max/step （各向异性缩放）
 
@@ -599,7 +600,8 @@ void usage()
         "matchTest <template> <search> [options]\n"
         "  --angle-start <deg>   --angle-extent <deg>   --min-score <f>\n"
         "  --num-matches <n>     --num-levels <n|auto>  --subpixel <mode>\n"
-        "  --optimization <mode> --contrast <auto|l,h[,min_size]>  --min-contrast <n|auto>\n"
+        "  --optimization <mode> --contrast <auto|v|l,h[,min_size]>  --min-contrast <n|auto>\n"
+        "        (Contrast 数字是 HALCON 字面值：单值 lo=hi=v，0 就是 0)\n"
         "  --min-size <n|auto>   min_size（Contrast 第三项；auto=3% 面积分位）\n"
         "  --metric <mode>       --dump-level0 <file>   --repeat <n>\n"
         "  --mask <file>         二值模板 mask（0=排除，非0=参与）\n"
@@ -647,6 +649,7 @@ int main(int argc, char** argv)
     std::string optimization = "auto";
     std::string metric = "use_polarity";
     double cLow = 0, cHigh = 0, minContrast = 0;
+    bool contrastAuto = true;   // 默认 HALCON Contrast='auto'；数字（含 0）为字面值
     int minSize = -1;   // <0 = auto（Contrast 为 auto 时按 HALCON 3% 规则）
     std::string dumpLevel0;
     std::string maskPath;
@@ -721,13 +724,15 @@ int main(int argc, char** argv)
         else if (k == "--contrast")
         {
             std::string v = next();
-            if (v != "auto")
+            contrastAuto = (v == "auto");
+            if (!contrastAuto)
             {
                 size_t comma = v.find(',');
                 if (comma == std::string::npos)
                 {
+                    // HALCON 的单值 Contrast：上下阈值都等于该值（0 就是 0）。
                     cHigh = atof(v.c_str());
-                    cLow = cHigh * 0.5;
+                    cLow = cHigh;
                 }
                 else
                 {
@@ -862,6 +867,7 @@ int main(int argc, char** argv)
         cp.mask = maskImg;
         cp.contrastLow = cLow;
         cp.contrastHigh = cHigh;
+        cp.contrastAuto = contrastAuto;
         cp.minSize = minSize;
         cp.minContrast = minContrast;
         cp.scaleMin = scaleMin;
