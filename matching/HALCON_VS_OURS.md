@@ -34,10 +34,10 @@
 | 模型侧亚像素 | 3×3 幅值二次曲面，沿梯度方向，`\|t*\|>1.5` 放弃 | `gradientSubpixel` | **一致** |
 | 细化 | `IPThinning`（CIPSkel.c） | `regionMorphology::Thinning` 逐像素复刻 | **一致**（117 组输入 0 差异） |
 | 滞后 | low 阈值 NMS → 细化 → high→low 8 邻域生长 | 同序 | **一致** |
-| min_size 过滤 | 细化后 8 连通段面积 `< (min_size>>L)` 或无 high 像素的段丢弃（`sub_1823D7100`，`sub_1823F3820` 自动估） | 同（`autoMinSizeFromThin` + `filterSmallSegments`） | **bigModel2 逐层点数完全一致**；wire 因 auto Contrast low 偏差 4 vs 5 |
-| 点缩减 | `Optimization` 按细化面积选 stride 1/2/3/4 | 同规则 | **一致** |
-| 模型点坐标 | XLD 轮廓，像素中心 `+0.5`；3 度分叉点重复 3 次 | 同 | **一致**（bigModel2 609/304/151/75/36/16 完全相同） |
-| auto Contrast | 阈值稳定性扫描（`sub_1823EDC80`） | 逐行复刻 | **25/25 的 MinContrast 一致**；low 端少数模板仍有偏差（wire 1 vs 17） |
+| min_size 过滤 | 细化后 8 连通段面积 `< (min_size>>L)` 或无 high 像素的段丢弃（`sub_1823D7100`，`sub_1823F3820` 自动估） | 同（`autoMinSizeFromThin` + `filterSmallSegments`） | **bigModel2 逐层点数完全一致**；wire 的 auto Contrast 17/18、min_size 5 也已一致 |
+| 点缩减 | `Optimization` 按细化面积选 stride 1/2/3/4；**每条 XLD 链**取下标 0,s,2s,…，`L%s≠0` 补最后一点，梯度 0 不输出；写表后 LCG（seed 0、5n 次交换）随机置换 | 同规则；链生成按 `gen_contours_skeleton_xld` 语义复刻（6 个 junction 3×3 模板、端点/junction 起点、方向评分走法、junction 度数补齐、闭环首点重复） | **wire 98 链/777 点、pcb_focus 114 链/3256 点逐像素多重数完全一致；red=2/red=4 缩减点数 1694/934（wire 315）完全一致；合成圆 832/211 点与置换后顺序一致** |
+| 模型点坐标 | XLD 轮廓，像素中心 `+0.5`；3 度分叉点重复 3 次；无分叉闭合轮廓的首点重复 1 次 | 同（含闭环首点） | **一致**（bigModel2 609/304/151/75/36/16、U.png 192/90/40 完全相同） |
+| auto Contrast | 阈值稳定性扫描（`sub_1823EDC80`） | 逐行复刻（含空候选的梯度 std 兜底） | **low/high/min_contrast 25/25 逐值一致**（`--min-contrast auto` 口径；2026-11-11） |
 | Contrast 数值语义 | 单值 `v` → `lo=hi=v`；`[low,high]` 分别使用；第三项 `min_size`；数值 0 是**字面零阈值**（不是 auto） | 同（2026-11-10 起；`contrastAuto` 显式区分，UI 仍保留 0=auto 的界面约定） | **探针逐项一致**（bigModel2：auto 52/102/min_size 10；26→lo=hi=26，952 vs 我们 946；52→644 vs 643；[30,60]→30/60） |
 | auto MinContrast | `IPEstimateNoise`（foerstner → immerkaer）+ `round(2.5σ)` | 逐行复刻 | **25/25 一致** |
 | auto NumLevels | `IPEstimateShapeModelLevels`：尺度预处理 + 逐层区域 + 像素中心放大 + chamfer DT + 椭圆轴判据 | 已逐行复刻（`estimateHalconLevelsImage`） | **8/8 模板一致**（含 cap 0.8、brake 0.3） |
@@ -729,10 +729,10 @@ bigModel1/2 为 2026-11-08 复测（`cmp_1105.py --auto-halcon`）；bigModel3/4
 | IPEstimateNoise 复刻 | [shapeMatch.cpp:388](shapeMatch.cpp#L388) |
 | Sobel（整数 >>2） | [shapeMatch.cpp:676](shapeMatch.cpp#L676) |
 | padded 搜索梯度 | [shapeMatch.cpp:727](shapeMatch.cpp#L727) |
-| auto Contrast | [shapeMatch.cpp:1464](shapeMatch.cpp#L1464) |
-| 模型点提取（NMS/细化/滞后/抽样/分叉权重） | [shapeMatch.cpp:2472](shapeMatch.cpp#L2472) |
-| auto min_size（3% 面积分位） | [shapeMatch.cpp:2407](shapeMatch.cpp#L2407) |
-| min_size 8 连通段过滤 | [shapeMatch.cpp:2446](shapeMatch.cpp#L2446) |
+| auto Contrast（含空候选兜底） | [shapeMatch.cpp:1553](shapeMatch.cpp#L1553) |
+| 模型点提取（NMS/细化/滞后/gen_contours_skeleton_xld 链/LCG 置换） | [shapeMatch.cpp:2634](shapeMatch.cpp#L2634) |
+| auto min_size（3% 面积分位） | [shapeMatch.cpp:2569](shapeMatch.cpp#L2569) |
+| min_size 8 连通段过滤 | [shapeMatch.cpp:2608](shapeMatch.cpp#L2608) |
 | 自动层数 `IPEstimateShapeModelLevels`（图像版） | [shapeMatch.cpp:2893](shapeMatch.cpp#L2893) |
 | 建模主流程 | [shapeMatch.cpp:3049](shapeMatch.cpp#L3049) |
 | auto AngleStep | [shapeMatch.cpp:2773](shapeMatch.cpp#L2773) |
@@ -755,6 +755,6 @@ NMS/细化/滞后、点表、归一化点积、贪心早停、二次曲面 LSQ �
 我们用查找期解析旋转 + 连续重打分；HALCON 用 int32 梯度和 RL 掩码，
 我们用 float32 padded 梯度；候选管理与结果 NMS 仍是简化版。
 auto NumLevels（含低尺度预处理）与 min_size 已逐行复刻并在 8 个模板上
-逐层对齐。在 221 案例上，当前实现 recall 64.71%、mean pos 1.19px、
-剔除对称歧义后 mean angle 0.18°、0 error；cap_s090/r25 与 wire 的
-auto Contrast low 偏差仍是未闭环项。
+逐层对齐。在 221 案例上，当前实现 recall 71.88%、mean pos 0.44px、
+mean angle 0.56°（含 Dst10 旋转对称歧义）、0 error；
+cap_s090/r25 的宽尺度范围、复杂分叉簇的 XLD 链拆分仍是未闭环项。

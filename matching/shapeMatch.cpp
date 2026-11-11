@@ -1713,16 +1713,43 @@ static HalconAutoContrast acEstimate(const cv::Mat& gray, int minContrast,
             std::fputc(10, stderr);
         }
     }
+    bool candFromFallback = false;
     if (cands.empty())
     {
-        // 直方图回退仍失败时，sub_1823EDC80 用区域灰度均值兜底：
-        // 阈值 = round(1.6 × mean)，score = 1（LABEL_195..197）。
-        const double mean = cv::mean(gray)[0];
-        const int thr = (int)std::floor(1.6 * mean + 0.5);
+        // 两次候选生成都为空时，sub_1823EDC80 走 HRLU2Grey 兜底
+        // （LABEL_195..197）：取区域**梯度幅值**的均值/标准差（≈ 20.599/
+        // 40.626 for U.png），candidate = (int)(1.6·σ + 1.0)（截断，不是
+        // 四舍五入）。之后直接跳到函数尾（LABEL_198），**不跑稳定性扫描
+        // 与低阈值细化**，high 由后续高阈值扫描给出。
+        double sum = 0.0, sum2 = 0.0;
+        long long cnt = 0;
+        for (int rr = 0; rr < mag.rows; ++rr)
+        {
+            const int* p = mag.ptr<int>(rr);
+            const uchar* dm = hasDomain ? domain.ptr<uchar>(rr) : nullptr;
+            for (int cc = 0; cc < mag.cols; ++cc)
+            {
+                if (dm && !dm[cc])
+                    continue;
+                const double v = (double)p[cc];
+                sum += v;
+                sum2 += v * v;
+                ++cnt;
+            }
+        }
+        double dev = 0.0;
+        if (cnt > 0)
+        {
+            const double mean = sum / (double)cnt;
+            const double var = std::max(0.0, sum2 / (double)cnt - mean * mean);
+            dev = std::sqrt(var);
+        }
+        const int thr = (int)(1.6 * dev + 1.0);
         cands.push_back(std::max(1, thr));
+        candFromFallback = true;
         if (sbmDebug())
         {
-            std::fprintf(stderr, "[dbg] acC fallback mean=%.3f thr=%d", mean, thr);
+            std::fprintf(stderr, "[dbg] acC fallback gradDev=%.6f thr=%d", dev, thr);
             std::fputc(10, stderr);
         }
     }
@@ -1765,7 +1792,7 @@ static HalconAutoContrast acEstimate(const cv::Mat& gray, int minContrast,
     // 直方图回退产生的候选**不跑稳定性扫描**（HALCON 实测：wire/Dst11
     // 的 [r] 只出现在高扫/细化段，low 直接取候选值）。
     int low = cand;
-    if (!candFromHistogram)
+    if (!candFromHistogram && !candFromFallback)
     {
     const int scanStart = std::max(cand, minContrast);
     int scanEnd = std::min(cand + 60, 255);
@@ -2016,6 +2043,9 @@ static HalconAutoContrast acEstimate(const cv::Mat& gray, int minContrast,
         return acFragmentation(reg);
     };
     int lowOut = low;
+    // 兜底候选（HALCON LABEL_198）跳过低阈值细化。
+    if (!candFromFallback)
+    {
     double fminC = refinedF(lowOut);
     // 粗扫在“灰度阈值”空间步长 4（真实阈值步长 4*scale，scale=1 时不变）
     for (int t = lowOut - 4 * scale; t >= minContrast; t -= 4 * scale)
@@ -2077,6 +2107,7 @@ static HalconAutoContrast acEstimate(const cv::Mat& gray, int minContrast,
         }
     }
 
+    }   // end !candFromFallback low refinement
     r.low = lowOut;
     r.high = high;
     r.ok = true;
@@ -2718,125 +2749,304 @@ void extractEdgesHalcon(const cv::Mat& img8u, const EdgeParams& ep, int stride,
         *thinOut = thin.clone();
     filterSmallSegments(thin, ep.minSize);
 
-    std::vector<std::vector<cv::Point>> contours;
-    cv::findContours(thin, contours, cv::RETR_LIST, cv::CHAIN_APPROX_NONE);
     stride = std::max(1, stride);
     const int rows = thin.rows, cols = thin.cols;
-    // 去重键用“细化轮廓的原始像素”，不能用亚像素坐标 floor：亚像素细化后
-    // 相邻轮廓点会落进同一个 floor 格子，按幅值二选一会丢掉另一侧的点，
-    // 使模型点集质心偏移（pcb_focus 031 的 col 峰值因此偏 +2px）。
-    std::vector<uint64_t> keyOf;
-    for (const std::vector<cv::Point>& c : contours)
+    // 计算一个像素的模型点：沿梯度做 IPGradientSubpixel 亚像素细化，
+    // 法向取整数像素处的 Sobel 方向；坐标是像素中心 +0.5。
+    auto emitPixel = [&](int r, int col) {
+        // 丢弃最外一圈：梯度/亚像素拟合在边界不稳定。
+        if (r < 1 || col < 1 || r >= rows - 1 || col >= cols - 1)
+            return;
+        const float x = gx.at<float>(r, col), y = gy.at<float>(r, col);
+        const float n = std::sqrt(x * x + y * y);
+        if (n <= 0)
+            return;
+        double uy = y / n, ux = x / n;
+        const double t = gradientSubpixel(mag, r, col, uy, ux);
+        ModelPoint p;
+        p.row = (float)(r + 0.5 + uy * t);
+        p.col = (float)(col + 0.5 + ux * t);
+        p.dRow = (float)uy;
+        p.dCol = (float)ux;
+        p.mag = n;
+        out.push_back(p);
+    };
+    // HALCON gen_contours_skeleton_xld（模型内部的 HXLDGenBin/HXLDGenCont）：
+    // 先在 8 邻域骨架上按文档的 6 个 junction 3×3 模板（×4 旋转）标 junction，
+    // 然后只在“端点（邻域数 <= 1）或 junction”处起轮廓；走法按
+    // sub_182CE85F0 的方向评分（未访问区域=3 分、junction/已访问=2 分，
+    // junction 邻居抑制环上相邻方向，指向前一像素的方向清零，并列取方向
+    // 索引大者），走到 junction 即结束。junction 的最终出现次数等于其
+    // 8 邻域度数（走法合并分支时用单点轮廓补齐）。
+    // dump 实测：wire 98 链/777 点、pcb_focus 114 链/3256 点与 HALCON 的
+    // out40 逐像素多重数完全一致，red=4 的缩减点数 315/934 也完全一致。
+    // 方向顺序与 HALCON 的评分/并列规则一致：顺时针 NW,N,NE,E,SE,S,SW,W。
+    const int kDirR[8] = {-1, -1, -1, 0, 1, 1, 1, 0};
+    const int kDirC[8] = {-1, 0, 1, 1, 1, 0, -1, -1};
+    static const int kBaseTpl[6][9] = {
+        {1, 0, 1, 0, 2, 0, 0, 0, 1},
+        {1, 0, 1, 0, 2, 0, 1, 0, 1},
+        {1, 0, 0, 0, 2, 1, 0, 1, 0},
+        {1, 0, 0, 0, 2, 1, 1, 0, 0},
+        {0, 1, 0, 0, 2, 1, 0, 1, 0},
+        {0, 1, 0, 1, 2, 1, 0, 1, 0},
+    };
+    std::array<std::array<int, 9>, 24> tpls{};
+    int nTpl = 0;
+    for (int b = 0; b < 6; ++b)
     {
-        for (int i = 0; i < (int)c.size(); i += stride)
+        std::array<int, 9> t;
+        for (int i = 0; i < 9; ++i)
+            t[i] = kBaseTpl[b][i];
+        for (int rot = 0; rot < 4; ++rot)
         {
-            const int r = c[i].y, col = c[i].x;
-            // 丢弃最外一圈：梯度/亚像素拟合在边界不稳定。
-            if (r < 1 || col < 1 || r >= rows - 1 || col >= cols - 1)
-                continue;
-            const float x = gx.at<float>(r, col), y = gy.at<float>(r, col);
-            const float n = std::sqrt(x * x + y * y);
-            if (n <= 0)
-                continue;
-            // HALCON 的模型点来自细化后的 XLD 轮廓，并沿梯度做
-            // IPGradientSubpixel 亚像素细化；法向取整数像素处的 Sobel
-            // 方向（HALCON 不在亚像素位置重新插值梯度）。
-            constexpr bool subPix = true;
-            constexpr bool subPixRawNormal = true;
-            double uy = y / n, ux = x / n;
-            // HALCON 的模型点是像素中心坐标（IPMatchShape.c:32150
-            // `p.x = contour_col + 0.5f`），参考点却是区域重心（RL 坐标，
-            // 左上角系统）——两者差固定的 +0.5。
-            double nr = r + 0.5, nc = col + 0.5;
-            if (subPix)
-            {
-                const double t = gradientSubpixel(mag, r, col, uy, ux);
-                nr = r + 0.5 + uy * t;
-                nc = col + 0.5 + ux * t;
-                if (std::fabs(t) > 1e-9 && !subPixRawNormal)
+            bool dup = false;
+            for (int u = 0; u < nTpl; ++u)
+                if (tpls[u] == t)
                 {
-                    const int r0 = std::min(std::max((int)std::floor(nr), 0), rows - 2);
-                    const int c0 = std::min(std::max((int)std::floor(nc), 0), cols - 2);
-                    const float fr = (float)(nr - r0), fc = (float)(nc - c0);
-                    const float* a = gx.ptr<float>(r0);
-                    const float* b = gx.ptr<float>(r0 + 1);
-                    const float gxs = a[c0] * (1 - fc) * (1 - fr) + a[c0 + 1] * fc * (1 - fr) +
-                                      b[c0] * (1 - fc) * fr + b[c0 + 1] * fc * fr;
-                    const float* a2 = gy.ptr<float>(r0);
-                    const float* b2 = gy.ptr<float>(r0 + 1);
-                    const float gys = a2[c0] * (1 - fc) * (1 - fr) + a2[c0 + 1] * fc * (1 - fr) +
-                                      b2[c0] * (1 - fc) * fr + b2[c0 + 1] * fc * fr;
-                    const double nn = std::sqrt((double)gxs * gxs + (double)gys * gys);
-                    if (nn > 0)
-                    {
-                        uy = gys / nn;
-                        ux = gxs / nn;
-                    }
+                    dup = true;
+                    break;
                 }
-            }
-            ModelPoint p;
-            // HALCON 的模型点坐标是像素中心 +0.5（内存 dump：float x=col+0.5,
-            // y=row+0.5）；亚像素细化在此基础上加偏移。
-            p.row = subPix ? (float)nr : (float)r + 0.5f;
-            p.col = subPix ? (float)nc : (float)col + 0.5f;
-            p.dRow = (float)uy;
-            p.dCol = (float)ux;
-            p.mag = n;
-            out.push_back(p);
-            keyOf.push_back(((uint64_t)(uint32_t)r << 32) | (uint32_t)col);
+            if (!dup)
+                tpls[nTpl++] = t;
+            const std::array<int, 9> o = t;
+            t = {o[6], o[3], o[0], o[7], o[4], o[1], o[8], o[5], o[2]};
         }
     }
-    // 同一像素可能被多条轮廓重复收录（细化后在粗层/掩膜边界尤其明显）。
-    // 重复点会放大该方向的权重、在粗层制造虚假峰（64×64 小模板的
-    // self-test 曾因此在顶层偏 2.5 px）。按像素去重，保留幅值最大者。
+    cv::Mat junction = cv::Mat::zeros(thin.size(), CV_8U);
+    for (int r = 1; r < rows - 1; ++r)
     {
-        std::unordered_map<uint64_t, int> seen;
-        std::vector<ModelPoint> uniq;
-        std::vector<uint64_t> uniqKey;
-        uniq.reserve(out.size());
-        uniqKey.reserve(out.size());
-        for (size_t i = 0; i < out.size(); ++i)
+        const uchar* pt = thin.ptr<uchar>(r);
+        for (int c = 1; c < cols - 1; ++c)
         {
-            const ModelPoint& p = out[i];
-            const uint64_t key = keyOf[i];
-            auto it = seen.find(key);
-            if (it == seen.end())
+            if (!pt[c])
+                continue;
+            std::array<int, 9> pat{};
+            for (int d = 0; d < 9; ++d)
+                pat[d] = thin.at<uchar>(r - 1 + d / 3, c - 1 + d % 3) ? 1 : 0;
+            pat[4] = 2;
+            for (int u = 0; u < nTpl; ++u)
             {
-                seen[key] = (int)uniq.size();
-                uniq.push_back(p);
-                uniqKey.push_back(key);
-            }
-            else if (p.mag > uniq[it->second].mag)
-            {
-                uniq[it->second] = p;
-                uniqKey[it->second] = key;
-            }
-        }
-        // HALCON 的 out40 来自细化轮廓的分支 XLD：dump 实测 3 度分叉像素
-        // 会被每个分支各收录一次（64 个 3 度点各出现 3 次，其余 1 次）。
-        // 按细化掩膜的 8 邻域度数复刻该权重。
-        std::vector<ModelPoint> expanded;
-        expanded.reserve(uniq.size() + uniq.size() / 4);
-        for (size_t i = 0; i < uniq.size(); ++i)
-        {
-            const int r = (int)(uniqKey[i] >> 32);
-            const int c = (int)(uniqKey[i] & 0xFFFFFFFFu);
-            int deg = 0;
-            for (int dr = -1; dr <= 1; ++dr)
-                for (int dc = -1; dc <= 1; ++dc)
+                bool ok = true;
+                for (int i = 0; i < 9; ++i)
+                    if (tpls[u][i] != 2 && tpls[u][i] != pat[i])
+                    {
+                        ok = false;
+                        break;
+                    }
+                if (ok)
                 {
-                    if (!dr && !dc)
-                        continue;
-                    const int rr = r + dr, cc = c + dc;
-                    if (rr >= 0 && cc >= 0 && rr < rows && cc < cols &&
-                        thin.at<uchar>(rr, cc))
-                        ++deg;
+                    junction.at<uchar>(r, c) = 1;
+                    break;
                 }
-            const int mult = (deg >= 3) ? deg : 1;
-            for (int k = 0; k < mult; ++k)
-                expanded.push_back(uniq[i]);
+            }
         }
-        out.swap(expanded);
+    }
+    // 状态：0=背景/已消费，2=未访问区域，3=junction。
+    cv::Mat state(rows, cols, CV_8U, cv::Scalar(0));
+    for (int r = 0; r < rows; ++r)
+    {
+        const uchar* pt = thin.ptr<uchar>(r);
+        uchar* ps = state.ptr<uchar>(r);
+        const uchar* pj = junction.ptr<uchar>(r);
+        for (int c = 0; c < cols; ++c)
+            ps[c] = pt[c] ? (pj[c] ? 3 : 2) : 0;
+    }
+    auto stateAt = [&](int r, int c) -> int {
+        if (r < 0 || c < 0 || r >= rows || c >= cols)
+            return 0;
+        return state.at<uchar>(r, c);
+    };
+    auto bestDir = [&](int r, int c, int pr, int pc) -> int {
+        int score[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        for (int k = 0; k < 8; ++k)
+        {
+            const int v = stateAt(r + kDirR[k], c + kDirC[k]);
+            if (v > 1)
+            {
+                score[k] = 1;
+                if (v == 2)
+                    score[k] = 3;
+                else if (v == 3)
+                    score[k] = 2;
+            }
+        }
+        for (int k = 0; k < 8; ++k)
+            if (stateAt(r + kDirR[k], c + kDirC[k]) == 3)
+            {
+                score[(k + 7) % 8] = 0;
+                score[(k + 1) % 8] = 0;
+            }
+        if (pr >= 0)
+            for (int k = 0; k < 8; ++k)
+                if (r + kDirR[k] == pr && c + kDirC[k] == pc)
+                    score[k] = 0;
+        int bk = -1, best = -1;
+        for (int k = 0; k < 8; ++k)  // 并列时方向索引大者优先（W>SW>…>NW）
+            if (score[k] > 0 && score[k] >= best)
+            {
+                best = score[k];
+                bk = k;
+            }
+        return bk;
+    };
+    std::vector<std::vector<cv::Point>> contours;  // 每条链的像素序列
+    while (true)
+    {
+        int sr = -1, sc = -1, fr = -1, fc = -1;
+        for (int r = 0; r < rows && sr < 0; ++r)
+            for (int c = 0; c < cols; ++c)
+            {
+                if (state.at<uchar>(r, c) == 0)
+                    continue;
+                if (fr < 0)
+                {
+                    fr = r;
+                    fc = c;
+                }
+                int nbr = 0;
+                for (int k = 0; k < 8; ++k)
+                    if (stateAt(r + kDirR[k], c + kDirC[k]) > 0)
+                        ++nbr;
+                if (junction.at<uchar>(r, c))
+                {
+                    if (nbr > 0)
+                    {
+                        sr = r;
+                        sc = c;
+                        break;
+                    }
+                    state.at<uchar>(r, c) = 0;  // 邻域耗尽，留待事后补单点
+                    if (fr == r && fc == c)
+                        fr = -1;
+                    continue;
+                }
+                if (nbr <= 1)
+                {
+                    sr = r;
+                    sc = c;
+                    break;
+                }
+            }
+        if (sr < 0)
+        {
+            // 纯闭环没有端点/junction：从剩余的首个像素起轮廓。
+            if (fr < 0 || state.at<uchar>(fr, fc) == 0)
+            {
+                fr = -1;
+                for (int r = 0; r < rows && fr < 0; ++r)
+                    for (int c = 0; c < cols; ++c)
+                        if (state.at<uchar>(r, c) > 0)
+                        {
+                            fr = r;
+                            fc = c;
+                            break;
+                        }
+            }
+            if (fr < 0)
+                break;
+            sr = fr;
+            sc = fc;
+        }
+        const bool isJunction = junction.at<uchar>(sr, sc) != 0;
+        std::vector<cv::Point> path;
+        path.emplace_back(sc, sr);
+        if (!isJunction)
+            state.at<uchar>(sr, sc) = 0;
+        int cr = sr, cc = sc, pr = -1, pc = -1;
+        bool consumedAny = false;
+        for (;;)
+        {
+            const int k = bestDir(cr, cc, pr, pc);
+            if (k < 0)
+                break;
+            const int nr = cr + kDirR[k], nc = cc + kDirC[k];
+            path.emplace_back(nc, nr);
+            pr = cr;
+            pc = cc;
+            cr = nr;
+            cc = nc;
+            if (junction.at<uchar>(cr, cc))
+                break;
+            state.at<uchar>(cr, cc) = 0;
+            consumedAny = true;
+        }
+        // 闭环：末点与起点 8 邻接时，HALCON 的闭合轮廓在末尾重复起点。
+        if (path.size() > 2 && !isJunction &&
+            std::abs(path.back().y - sr) <= 1 && std::abs(path.back().x - sc) <= 1)
+            path.emplace_back(sc, sr);
+        contours.push_back(std::move(path));
+        if (isJunction)
+        {
+            bool any = false;
+            for (int k = 0; k < 8 && !any; ++k)
+                any = stateAt(sr + kDirR[k], sc + kDirC[k]) > 0;
+            if (!consumedAny || !any)
+                state.at<uchar>(sr, sc) = 0;
+        }
+    }
+    // junction 出现次数补齐到 8 邻域度数（HALCON 的 T 形 junction 是
+    // 3 次行走 + 1 个单点；合并分支的走法少计的用单点轮廓补）。
+    std::unordered_map<int, int> juncApp;
+    for (const std::vector<cv::Point>& ch : contours)
+        for (const cv::Point& p : ch)
+            if (junction.at<uchar>(p.y, p.x))
+                ++juncApp[p.y * cols + p.x];
+    for (int r = 1; r < rows - 1; ++r)
+        for (int c = 1; c < cols - 1; ++c)
+        {
+            if (!junction.at<uchar>(r, c))
+                continue;
+            int deg = 0;
+            for (int k = 0; k < 8; ++k)
+                if (thin.at<uchar>(r + kDirR[k], c + kDirC[k]))
+                    ++deg;
+            int& a = juncApp[r * cols + c];
+            while (a < deg)
+            {
+                contours.push_back({cv::Point(c, r)});
+                ++a;
+            }
+        }
+    // 按 HALCON 的每链规则采样（0,s,2s,…；L%s≠0 补最后一点）。
+    if (sbmDebug())
+    {
+        size_t nCh = contours.size(), nPts = 0;
+        for (const std::vector<cv::Point>& ch : contours)
+            nPts += ch.size();
+        std::fprintf(stderr, "[dbg] xld tracer: %zu chains, %zu pts, stride=%d, junctions=%d\n",
+                     nCh, nPts, stride, cv::countNonZero(junction));
+    }
+    for (const std::vector<cv::Point>& ch : contours)
+    {
+        const int L = (int)ch.size();
+        if (L <= 0)
+            continue;
+        for (int i = 0; i < L; i += stride)
+            emitPixel(ch[(size_t)i].y, ch[(size_t)i].x);
+        if (L % stride != 0)
+            emitPixel(ch[(size_t)(L - 1)].y, ch[(size_t)(L - 1)].x);
+    }
+    // HALCON sub_1823ED540 / sub_1823ED642：点表填好后用 LCG 做 5n 次随机
+    // 交换（种子 0，state = 1664525*state + 1013904223，下标 =
+    // int(state*n / 4294967295)），让评分的贪心早停与点的空间顺序无关。
+    // dump 实测：合成圆 832 点经同一置换后与 HALCON 的 out40 顺序
+    // 832/832 逐点一致；wire 98 条链的像素多重数与 HALCON 全等，仅 1 条
+    // 链遍历方向相反。必须在每层提取结束时执行，存储顺序与 HALCON 相同。
+    {
+        const int n = (int)out.size();
+        if (n > 0)
+        {
+            uint32_t state = 0;
+            for (int i = 0; i < 5 * n; ++i)
+            {
+                const uint32_t v7 = 1664525u * state + 1013904223u;
+                state = 1664525u * v7 + 1013904223u;
+                const int a = (int)((double)v7 * (double)n / 4294967295.0);
+                const int b = (int)((double)state * (double)n / 4294967295.0);
+                std::swap(out[(size_t)a], out[(size_t)b]);
+            }
+        }
     }
 }
 
@@ -3470,10 +3680,17 @@ ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params
         {
             if (!haReady)
             {
+                // HALCON 的候选函数收到的是已解析的 MinContrast（auto 时即
+                // 2.5·噪声），探针实测 U.png：minContrast=129。
+                // 字面 0 就传 0：低阈值细化可以扫到 t=0（dump 实测
+                // create_shape_model(...,MinContrast=0) 的 wire 得 lo=0；
+                // 此前这里把下限夹到 1，wire 得 lo=1，并连带把 min_size
+                // 估成 5、auto Optimization 选成 stride 1，与 HALCON 的
+                // 4 / stride 2 / 436 点不符）。
                 const double mcHint = minContrastAuto ? autoMinContrastValue
                                                       : std::max(0.0, params.minContrast);
-                const HalconAutoContrast ac = acEstimate(
-                    gray, (int)std::max(1.0, mcHint), maskFull0);
+                const HalconAutoContrast ac =
+                    acEstimate(gray, (int)mcHint, maskFull0);
                 if (!ac.ok)
                     throw std::runtime_error(
                         "shapeMatch: auto Contrast failed (template has no gradient)");

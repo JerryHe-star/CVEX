@@ -578,9 +578,16 @@ sigma 越大，Dst5/Src5 分数越接近 HALCON，但瓶盖纹理模板会先丢
 按“HALCON 语义优先”清理后，以下行为是**唯一实现**（对应的 A/B 环境变量
 已删除），不再有运行时算法开关：
 
-- **auto Contrast**：`sub_1823EDC80` 逐行复刻（候选生成 + 稳定性扫描 +
-  高/低阈值细化 + 直方图回退），25 模板表与 `determine_shape_model_params`
-  **25/25 完全一致**（无损 23/23 + JPEG 2/2）。
+- **auto Contrast**：`sub_1823EDC80` 复刻（候选生成 + 稳定性扫描 +
+  高/低阈值细化 + 直方图回退）。`contrast_audit.py` 的 25 个模板
+  low/high/min_contrast **25/25 逐值一致**（2026-11-11；须用
+  `--min-contrast auto` 与 determine_shape_model_params 同口径。
+  旧脚本用字面 0，会把 MinContrast 口径差误记成 Dst9/Dst11/asym 的
+  low 平台差异，见 GAP 第四十轮）。
+  **空候选兜底**（2026-11-11 探针）：F 曲线与直方图两次候选生成都为空
+  时，HALCON 用区域**梯度幅值**的标准差 σ（`HRLU2Grey` 的第二个输出）
+  取 `candidate=(int)(1.6σ+1)`，然后跳过低阈值细化；此前误用灰度均值
+  （M12 U.png 得到 372 而不是 66，见 GAP 第三十八轮）。
   **数值语义**（2026-11-10 探针）：单值 `v` 是 `lo=hi=v`（不是 `low=v/2`），
   `[low,high]` 分别使用，第三项是 `min_size`；数值 0 是**字面零阈值**，
   只有 `'auto'` 才走估计。库内用 `CreateParams::contrastAuto` 区分；
@@ -627,11 +634,22 @@ sigma 越大，Dst5/Src5 分数越接近 HALCON，但瓶盖纹理模板会先丢
   **609/304/151/75/36/16**，与 HALCON **逐层完全相同**。
 - **模型点提取**：原始图梯度（无预平滑）→ low 阈值 NMS → `IPThinning`
   （regionMorphology 复刻）→ high→low 滞后 → min_size 段过滤 →
-  轮廓按 stride 抽样 → `IPGradientSubpixel` 亚像素（原始 Sobel 法向）；
-  `Optimization='auto'` 按细化面积选档（≤1400→1、≤2100→2、≤2800→3、
-  else 4）；无弱纹理过滤；按像素去重后，再按细化骨架的 8 邻域度数复刻
-  HALCON 的分支权重（dump 实测：3 度分叉像素在 HALCON 点表里出现 3 次，
-  其余 1 次）；原点 (w−1)/2；模型点为像素中心 +0.5 坐标。
+  **`gen_contours_skeleton_xld` 链生成 + 每链采样** → `IPGradientSubpixel`
+  亚像素（原始 Sobel 法向）。链生成按公开算子语义复刻：8 邻域骨架上按
+  文档的 6 个 junction 3×3 模板（×4 旋转）标 junction；只在端点（邻域数
+  ≤1）或 junction 处起轮廓（纯闭环回退到剩余首个像素）；走法按方向评分
+  （未访问区域 3 分、junction/已访问 2 分、junction 邻域抑制环上相邻方向、
+  前一像素方向清零、并列取方向索引大者），走到 junction 结束；junction
+  的最终出现次数等于 8 邻域度数（合并分支用单点补），闭环在末尾重复起点。
+  每条链取下标 0,s,2s,…，`L % s ≠ 0` 时补最后一个点，梯度为 0 的点不输出；
+  s 由 `Optimization` 决定（none=1；auto 按细化面积选 1/2/3/4，阈值
+  1400/2100/2800；low/medium/high=2/3/4）。点表写完后按 `sub_1823ED540`
+  的 LCG（seed 0、5n 次交换）随机置换，使评分早停与点的空间顺序无关。
+  逐点验证（oracle = `gen_contours_skeleton_xld(mask,1,'filter')`）：
+  wire 98 链/777 点、pcb_focus 114 链/3256 点与 HALCON **逐像素多重数
+  完全一致**，red=2/red=4 缩减点数 1694/934（wire 315）也完全一致；
+  合成圆 832/211 点与置换后顺序一致。原点 (w−1)/2；模型点为像素中心
+  +0.5 坐标。
 - **搜索/位姿**：每层用 HALCON 的**模型网格**（`IPComputeLevelRanges`）：
   查询范围只映射到 `model.Min + idx*level.step` 的索引区间，不再按请求
   区间重新离散化；全圆 `n=round(2π/step)`，细化角度 ±1 仅在整圈模型时
@@ -875,9 +893,9 @@ pcb_rotation 10 张、pcb_focus 121 张、brake_disk 20 张、wafer 5 组、
 对比按位姿做一对一贪心匹配（5px/5°/0.05 算找到，1px/1°/0.02 算精确），
 并输出 missing/extra、位置/角度/分数差和耗时。`pcb_focus`、`wire` 等
 重复纹理用 `match_mode=position/count` 避免“等价角度/不同实例”被误判。
-当前默认参数的基线：221 个案例、HALCON 544 个结果、匹配上 318 个
-（recall 58.5%），已知大缺口集中在 1105 bigModel2（自动 Contrast）、
-Dst3（低对比度）和 scaled 的 brake bike。
+当前默认参数的基线：221 个案例、HALCON 544 个结果、匹配上 378 个
+（recall 71.88%），已知大缺口集中在 1105 bigModel2、src_dst 的
+旋转对称歧义，以及 wire/scaled 的粗层候选。
 
 auto 参数另有独立审计（`contrast_audit.py`，25 个模板）：
 
@@ -885,9 +903,10 @@ auto 参数另有独立审计（`contrast_audit.py`，25 个模板）：
 python tools/halcon_ref/contrast_audit.py --only 1105
 ```
 
-结果：HALCON auto high 与本实现 P90 只有 **1/25 在 ±10%**、3/25 在 ±25%，
-中位误差 0.73 倍；bigModel2 是 0.11×、case2 是 6.5×、asym_template 是 50×。
-这组基准用于后续移植 `IPEstimateShapeModelContrast` 时逐模板对齐。
+结果：**25/25 模板的 low/high/min_contrast 逐值一致**（2026-11-11；
+脚本已改为 `--min-contrast auto`，与 determine_shape_model_params 的
+口径一致）。此前记录的“1/25 在 ±10%”是复刻完成前、且 MinContrast
+用字面 0 的旧口径结果，已作废。
 
 2026-11-05 通过 hook halcon.dll 的内部调用点，已拿到六组完整阈值轨迹
 （`_work/matching/halcon_traces/`）：候选生成器每个模板只给 1 个候选
