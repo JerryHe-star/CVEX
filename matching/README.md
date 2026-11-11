@@ -190,25 +190,39 @@ scaled 81 个，aniso 243 个。拟合二次曲面，解出
 LSQ 改变，2026-11-08 探针验证）。
 [shapeMatch.cpp:3540-3710](../shape_based_matching/matching/shapeMatch.cpp#L3540-L3710)
 
-**第二级：HALCON 轮廓点→图像边缘的稳健刚体 LSQ（2026-11-10 已复刻）**
+**第二级：HALCON 轮廓点→图像边缘的稳健 LSQ（2026-11-10/11 已复刻）**
 
-[stage2Refine](../shape_based_matching/matching/shapeMatch.cpp#L4606) 在
+[stage2Refine](../shape_based_matching/matching/shapeMatch.cpp#L4700) 在
 最低层→原图坐标转换后、候选合并前对每个候选执行**一次**（HALCON 每候选
-也只做一轮）：
+也只做一轮）。未知量个数按模型范围选择（与 `sub_1823C2820` 分支一致）：
 
 1. 用候选位姿变换 level 0 的模型点与法向
-   （`row = t_row − 0.5 + cosθ(x+0.5) − sinθ(y+0.5)`）；
+   （`row = t_row − 0.5 + cosθ·sr·(x+0.5) − sinθ·sc·(y+0.5)`，
+   法向 `normalize(R·diag(1/sr,1/sc)·n)`）；
 2. 按法向的 4 类方向表做 ±1 局部极大；失败时先在 ±法向、再在另外 4 个
    方向做 3 点窗搜索，取 `(edge−model)·n` 最小者；Sobel 二阶差分做
    亚像素修正（`|Δrow|,|Δcol| ≤ 0.8`）；
 3. `|r| ≤ 2.965204430954·median(|r|)` 稳健剔除（HSUBCSelect 取第 n/2 个）；
-4. 解含二阶项的 3 元正规方程，并按解出的角度增量旋转平移位姿
-   （`h=−δ`，`pose += (−(cos h·d0−sin h·d1), −(sin h·d0+cos h·d1), −δ)`）。
+   **所有分支都用“图像法向”残差** `(E−P)·n_img` 选点；
+4. 解正规方程并更新位姿：
+   - 3 元（角度可变、尺度不变）：含二阶项，`h=−δ`，
+     `pose += (−(cos h·d0−sin h·d1), −(sin h·d0+cos h·d1), −δ)`；
+   - 4 元（统一尺度）：`[row,col,scale,angle]`，
+     `φ=−atan2(x3,1+x2)`、`S=√((1+x2)²+x3²)`、`k=1/S−1`，平移旋转后
+     除以 S，`scaleRow/scaleCol += k`；
+   - 5 元（aniso）：模型系 `q=S⁻¹R⁻¹(E+0.5−T)`、`r=n·(q−u)`，解直接
+     加到 `(row,col,angle,sr,sc)`；
+   - 2 元（角度/尺度都固定）：`pose += −x`。
+
+**入口早停**：候选位姿恰好等于模型角度/尺度/aniso 范围的端点时不执行
+第二级（HALCON 23302-23305；case2 scaled 的 30.769° 候选因此不移动）。
+限幅：平移 ≤3px、角度 ≤3·angleStep、尺度 ≤3·scaleStep、aniso ≤3·anisoStep。
 
 阈值 = 模型 MinContrast；梯度用 `Sobel>>2`，幅值 `floor(sqrt(gx²+gy²))`。
-HALCON 的 4/5 元缩放/各向异性路径未复刻，故仅对未缩放、非 aniso 模型
-启用。同一输入点集时逐点边缘与 HALCON 位精确（max 1e-6）；用本实现自己
-的模型点时 razors 15 个候选的位姿增量角度 RMS 0.0015°。详见 GAP 第三十五轮。
+同一输入点集时逐点边缘与 HALCON 位精确（max 1e-6）；4/5 元的 M、rhs、
+解与 HALCON 逐值一致（GAP 第三十七轮）。case2 的 scaled/aniso 六个场景
+与 HALCON 位置差 ≤0.03px、角度差 ≤0.04°。固定角度下的 3 元尺度与固定列
+的 aniso 4 元分支尚未复刻，遇到时保持第一阶段结果。
 
 旧的 `refinePose`（点到线 ICP）代码保留但查找主流程不调用，仅作历史参考。
 
@@ -219,7 +233,7 @@ HALCON 的 4/5 元缩放/各向异性路径未复刻，故仅对未缩放、非 
 | 项 | HALCON | 本实现 |
 |---|---|---|
 | 第一级 | 27/81/243 个分数 + 二次曲面 LSQ | 相同思路（LSQ 位姿 + 离散分数） |
-| 第二级 | 轮廓点→边缘 + 稳健刚体 LSQ | 已复刻（`stage2Refine`，仅未缩放模型） |
+| 第二级 | 轮廓点→边缘 + 稳健 LSQ（2/3/4/5 元） | 已复刻（`stage2Refine`） |
 | 实测 | ~6.4ms / ~150 候选 | 随候选数变化，见 §2.5 的 221 计时 |
 
 差距主要不是解方程，而是：
@@ -679,10 +693,14 @@ min_size 4 vs 5；这些是未闭环项，没有用经验窗口或候选 bin 补
    HALCON 的 AVX2 档用未精化的 `rsqrtps`，我们 AVX2 相同、标量档用
    精确 `1/sqrt`（与 HALCON 标量档一致）；
 2. 亚像素阶段：第①级（27/81/243 个离散分数 + 二次曲面 LSQ）已对齐，
-   输出分数都保留离散候选分数；第②级（模型轮廓→边缘搜索 + 稳健刚体
-   LSQ，0x23C2820）2026-11-10 已复刻（`stage2Refine`），仅对未缩放/
-   非 aniso 模型启用；模型侧 contourPoints 我们 102 点 vs HALCON 121 点
-   （分叉点的多分支亚像素位置不同），故位姿仍有 ~0.03px 级差异；
+   输出分数都保留离散候选分数；第②级（模型轮廓→边缘搜索 + 稳健 LSQ，
+   0x23C2820）2026-11-10/11 已复刻（`stage2Refine`），2/3/4/5 元
+   （含缩放与 aniso）均落地，并复刻了模型范围端点的入口早停；固定角度
+   下的 3 元尺度、固定列的 aniso 4 元分支尚未复刻。其 contourPoints 表
+   2026-11-11 起由 `ModelLevel::contourPoints`（细化前边缘区域逐像素）
+   生成，与 HALCON 121 点逐点一致，第二级亚像素用反编译的精确式
+   （评分点表仍用旧拟合，因为我们的评分点集与 HALCON a15 表在部分模板
+   不同，见 GAP 第三十六/三十七轮）；
 3. 视图偏移取整已改两轴 floor（2026-11-09）；±1 档角/±1px 角点的
    打分仍有小幅位置耦合；
 4. cap_s090/r25 的宽尺度范围丢目标；

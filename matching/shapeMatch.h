@@ -103,6 +103,10 @@ struct ModelLevel
 {
     int level = 0;                      ///< 0 = 原始分辨率
     std::vector<ModelPoint> points;
+    /// HALCON `level+0x48` 的全分辨率轮廓点表（stage-2 用）：细化前的边缘
+    /// 区域逐像素、亚像素修正后的 {x, y, dx, dy}（坐标 = 记录值 + 0.5，
+    /// 与 points 同一模型系）。HALCON razors L0 = 121 点，见 GAP 第三十六轮。
+    std::vector<ModelPoint> contourPoints;
 
     // 该层的离散化网格（与 HALCON IPModelLevel +0x18..+0x38 对应）
     int numScale = 1;                   ///< 行向尺度的离散个数

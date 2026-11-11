@@ -2337,11 +2337,52 @@ void extractImageEdgesROI(const cv::Mat& gray, const cv::Rect& roiIn, double low
 }
 
 /**
- * 沿梯度方向对 3×3 幅值做二次曲面拟合，返回峰值偏移 t*。
- *   f(i,j) = c + a·i + b·j + d·i² + e·ij + f·j²
- *   t* = -(a·uy + b·ux) / (2(d·uy² + e·uy·ux + f·ux²))
- * 这是 HALCON 模型侧 IPGradientSubpixel 的等价做法；|t*|>1.5 时放弃修正。
+ * HALCON 模型侧 IPGradientSubpixel（`sub_1823D9000`，RVA 0x23D9000）：
+ * 在 3×3 幅值平面 M（uint16，= floor(sqrt(gx²+gy²))）上求沿梯度方向的
+ * 亚像素位移。设（行/列和）：
+ *   T/B/L/R/Mrow = 上/下/左/右/中行三像素和，C = 中列和，
+ *   Drow = B+T−2·Mrow，Ddiag = (AL+BR)−(AR+BL)，Dcol = L+R−2·C，
+ * 则
+ *   den = gr·(2·gr·Drow + 3·gr?…) —— 精确式为
+ *   den = uy·(2·uy·Drow + 3·ux·Ddiag) + 2·ux²·Dcol
+ *   t   = [uy·(B−T) + ux·(R−L)] / den
+ * 全部 double 运算；den=0 返回 false。
+ *
+ * 注意：本函数返回的是 HALCON 的 t 本身；调用点按 `p − u·t` 使用
+ * （HALCON 内存记录 = 像素 − 梯度·t）。旧的拟合实现交叉项系数不对
+ * （e=sijf/36 vs HALCON 的 3·gc·Ddiag），已在 2026-11-11 修正。
  */
+inline bool gradientSubpixelRaw(const cv::Mat& gx, const cv::Mat& gy, int r, int c,
+                                double uy, double ux, double* tOut)
+{
+    auto M = [&](int rr, int cc) {
+        const double x = gx.at<float>(rr, cc);
+        const double y = gy.at<float>(rr, cc);
+        return std::floor(std::sqrt(x * x + y * y));
+    };
+    const double AL = M(r - 1, c - 1), AT = M(r - 1, c), AR = M(r - 1, c + 1);
+    const double L = M(r, c - 1), C = M(r, c), R = M(r, c + 1);
+    const double BL = M(r + 1, c - 1), BT = M(r + 1, c), BR = M(r + 1, c + 1);
+    const double T = AL + AT + AR;
+    const double B = BL + BT + BR;
+    const double Mrow = L + C + R;
+    const double Drow = B + T - 2.0 * Mrow;
+    const double Ddiag = (AL + BR) - (AR + BL);
+    const double Lsum = AL + L + BL;
+    const double Rsum = AR + R + BR;
+    const double Csum = AT + C + BT;
+    const double Dcol = Lsum + Rsum - 2.0 * Csum;
+    const double den = uy * (2.0 * uy * Drow + 3.0 * ux * Ddiag) + 2.0 * ux * ux * Dcol;
+    if (den == 0.0)
+        return false;
+    *tOut = (uy * (B - T) + ux * (Rsum - Lsum)) / den;
+    return true;
+}
+
+/// 评分点/图像边缘用的旧二次拟合（沿梯度 3×3，返回 t 供 `p + u·t`，
+/// |t|>1.5 放弃）。注意：它与 HALCON 的精确式在高斯曲率交叉项上不同，
+/// 我们的评分点提取按此式校准；只用于 scoring 侧，stage-2 的
+/// contourPoints 必须用 gradientSubpixelRaw。
 double gradientSubpixel(const cv::Mat& mag, int r, int c, double uy, double ux)
 {
     double sf = 0, sif = 0, sjf = 0, siif = 0, sjjf = 0, sijf = 0;
@@ -2562,7 +2603,9 @@ void filterSmallSegments(cv::Mat& mask, int minSize)
 void extractEdgesHalcon(const cv::Mat& img8u, const EdgeParams& ep, int stride,
                         std::vector<ModelPoint>& out, int* thinAreaOut = nullptr,
                         const cv::Mat& domain = cv::Mat(),
-                        cv::Mat* thinOut = nullptr)
+                        cv::Mat* thinOut = nullptr,
+                        std::vector<ModelPoint>* contourOut = nullptr,
+                        double refRow = 0.0, double refCol = 0.0)
 {
     out.clear();
     cv::Mat gx, gy, mag;
@@ -2591,6 +2634,43 @@ void extractEdgesHalcon(const cv::Mat& img8u, const EdgeParams& ep, int stride,
     edgeMaskQuantized(gx, gy, mag, ep.low, ep.low,
                       std::max(ep.low, ep.minContrast), edge);
     clipDomain(edge);
+    // HALCON `level+0x48` 全分辨率轮廓点表（stage-2 用；`IPMatchShape.c`
+    // 31795-31840 的 a16 分支）：**细化前**的边缘区域逐像素，用
+    // sub_1823D9000 求亚像素 t，只保留 |gr·t|≤0.8 且 |gc·t|≤0.8 的点；
+    // 记录 x = row−refRow−gr·t，y = col−refCol−gc·t（存成 +0.5 的模型系）。
+    // 与评分点表（细化后的 XLD 轮廓点）是两张不同的表。
+    if (contourOut)
+    {
+        contourOut->clear();
+        contourOut->reserve((size_t)cv::countNonZero(edge));
+        const int rowsE = edge.rows, colsE = edge.cols;
+        for (int r = 1; r < rowsE - 1; ++r)
+        {
+            const uchar* pe = edge.ptr<uchar>(r);
+            for (int c = 1; c < colsE - 1; ++c)
+            {
+                if (!pe[c])
+                    continue;
+                const double x = gx.at<float>(r, c), y = gy.at<float>(r, c);
+                const double n = std::sqrt(x * x + y * y);
+                if (!(n > 0))
+                    continue;
+                const double uy = y / n, ux = x / n;
+                double tH = 0.0;
+                if (!gradientSubpixelRaw(gx, gy, r, c, uy, ux, &tH))
+                    continue;
+                if (std::fabs(uy * tH) > 0.8 || std::fabs(ux * tH) > 0.8)
+                    continue;
+                ModelPoint q;
+                q.row = (float)((r - refRow) - uy * tH + 0.5);
+                q.col = (float)((c - refCol) - ux * tH + 0.5);
+                q.dRow = (float)uy;
+                q.dCol = (float)ux;
+                q.mag = (float)n;
+                contourOut->push_back(q);
+            }
+        }
+    }
     thinMaskDispatch(edge, thin);
     {
         cv::Mat grown;
@@ -3439,8 +3519,16 @@ ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params
         ep.minSize = minSizeBase > 0 ? (minSizeBase >> l) : 0;
         int thinArea = 0;
         cv::Mat thinL0; // 仅第 0 层用于 auto 步长的区域半径（HALCON 的 RL）
-        extractEdgesHalcon(levelImg, ep, cell, pts, &thinArea, levelDomain,
-                           l == 0 ? &thinL0 : nullptr);
+        // HALCON 的参考点 = ROI 中心（level 0 坐标）；该层轮廓点表的参考
+        // v37 = (ref+0.5)/2^l − 0.5（sub_1823D7100 的 a5/a6 语义）。
+        std::vector<ModelPoint> contourPts;
+        {
+            const double refScale = 1.0 / (double)(1 << l);
+            const double refRowL = (model.originRow + 0.5) * refScale - 0.5;
+            const double refColL = (model.originCol + 0.5) * refScale - 0.5;
+            extractEdgesHalcon(levelImg, ep, cell, pts, &thinArea, levelDomain,
+                               l == 0 ? &thinL0 : nullptr, &contourPts, refRowL, refColL);
+        }
         if (l == 0 && autoOptimization)
         {
             const int autoStride = thinArea <= 1400 ? 1
@@ -3522,6 +3610,7 @@ ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params
         }
         modelLevels[l].level = l;
         modelLevels[l].points.swap(kept);
+        modelLevels[l].contourPoints.swap(contourPts);
     }
 
     // HALCON auto NumLevels：IPEstimateShapeModelLevels（0x23F3C80）的距离
@@ -4601,12 +4690,23 @@ inline bool s2FindEdge(const S2Img& im, float row, float col, float nx, float ny
     return true;
 }
 
-/// 对单个候选位姿执行 HALCON 第二级：边缘搜索 + 稳健刚体 LSQ + 位姿更新。
-/// 仅用于未缩放/非各向异性模型（HALCON 的 4/5 未知量路径未复刻）。
+/// 对单个候选位姿执行 HALCON 第二级：边缘搜索 + 稳健 LSQ + 位姿更新。
+/// mode 与 sub_1823C2820 的分支一一对应：
+///   2 = (row,col)，3 = (row,col,angle)，4 = (row,col,angle,uniform scale)，
+///   5 = (row,col,angle,scaleRow,scaleCol)。各向同性模型按角度/尺度范围选
+///   2/3/4；各向异性模型（aniso 范围非退化）走 5。
+/// 3 元的解与更新见 GAP 第三十五轮；4/5 元见第三十七轮（探针逐值验证：
+/// M 矩阵、rhs、解与位姿增量均与 HALCON 一致）。
 inline void stage2Refine(const cv::Mat& gray8, const std::vector<ModelPoint>& pts,
-                         Pose& p, float thr)
+                         Pose& p, float thr, int mode, double angleStep,
+                         double scaleStep, double anisoStep)
 {
     if (gray8.empty() || gray8.type() != CV_8U || pts.size() < 6)
+        return;
+    if (mode < 2 || mode > 5)
+        return;
+    const double sr = p.scaleR, sc = p.scaleC;
+    if (!(sr > 0.0) || !(sc > 0.0))
         return;
     S2Img im;
     im.data = gray8.ptr<uchar>(0);
@@ -4623,11 +4723,27 @@ inline void stage2Refine(const cv::Mat& gray8, const std::vector<ModelPoint>& pt
     for (int i = 0; i < n; ++i)
     {
         const ModelPoint& mp = pts[i];
-        const double x = p.scaleR * mp.row, y = p.scaleC * mp.col;
+        const double x = sr * mp.row, y = sc * mp.col;
         const float row = (float)(p.row - 0.5 + ca * x - sa * y);
         const float col = (float)(p.col - 0.5 + sa * x + ca * y);
-        const float nx = (float)(ca * mp.dRow - sa * mp.dCol);
-        const float ny = (float)(sa * mp.dRow + ca * mp.dCol);
+        float nx, ny;
+        if (mode >= 4)
+        {
+            // 法向 = normalize(R(θ)·diag(1/sr,1/sc)·n_model)
+            // （建模侧 contourPoints 是单位法向，缩放后需重新归一化）
+            const double ux = mp.dRow / sr, uy = mp.dCol / sc;
+            const double tx = ca * ux - sa * uy, ty = sa * ux + ca * uy;
+            const double tl = std::sqrt(tx * tx + ty * ty);
+            if (!(tl > 0.0))
+                continue;
+            nx = (float)(tx / tl);
+            ny = (float)(ty / tl);
+        }
+        else
+        {
+            nx = (float)(ca * mp.dRow - sa * mp.dCol);
+            ny = (float)(sa * mp.dRow + ca * mp.dCol);
+        }
         pr[i] = row;
         pc[i] = col;
         pnx[i] = nx;
@@ -4645,7 +4761,9 @@ inline void stage2Refine(const cv::Mat& gray8, const std::vector<ModelPoint>& pt
     if (cnt < 6)
         return;
 
-    // 稳健剔除：|r| <= 2.965204430954 * median(|r|)（HSUBCSelect 取第 n/2 个）
+    // 稳健剔除：|r| <= 2.965204430954 * median(|r|)（HSUBCSelect 取第 n/2 个）。
+    // 注意：4/5 元分支的剔除残差仍用“图像法向”这一路，5 元的模型系残差
+    // 只用于正规方程（探针验证：用错残差时 keep 集与 M 都不一致）。
     std::vector<float> ab;
     ab.reserve(cnt);
     for (int i = 0; i < n; ++i)
@@ -4662,42 +4780,143 @@ inline void stage2Refine(const cv::Mat& gray8, const std::vector<ModelPoint>& pt
         if (!found[i] || (double)std::fabs(rr[i]) > cutoff)
             continue;
         const double nx = pnx[i], ny = pny[i];
-        const double res = rr[i];
         // 位姿相对坐标（HALCON 的 out16/out17 已减去位姿平移）
         const double Arow = (double)er[i] - p.row;
         const double Acol = (double)ec[i] - p.col;
-        const double jt = -Acol * nx + Arow * ny;
-        const double J[3] = {nx, ny, jt};
-        for (int r = 0; r < 3; ++r)
+        if (mode == 2)
         {
-            b[r] -= res * J[r];
-            for (int c = r; c < 3; ++c)
-                A[r][c] += J[r] * J[c];
+            const double J[2] = {nx, ny};
+            for (int r = 0; r < 2; ++r)
+            {
+                b[r] -= rr[i] * J[r];
+                for (int c = r; c < 2; ++c)
+                    A[r][c] += J[r] * J[c];
+            }
         }
-        // 二阶项：r * (ny*(-Acol) - nx*Arow)
-        A[2][2] += res * (-Acol * ny - Arow * nx);
+        else if (mode == 3)
+        {
+            const double res = rr[i];
+            const double jt = -Acol * nx + Arow * ny;
+            const double J[3] = {nx, ny, jt};
+            for (int r = 0; r < 3; ++r)
+            {
+                b[r] -= res * J[r];
+                for (int c = r; c < 3; ++c)
+                    A[r][c] += J[r] * J[c];
+            }
+            // 二阶项：r * (ny*(-Acol) - nx*Arow)
+            A[2][2] += res * (-Acol * ny - Arow * nx);
+        }
+        else if (mode == 4)
+        {
+            // 未知量顺序 [row, col, scale, angle]（HALCON 的 M 行序）
+            const double J[4] = {nx, ny, nx * Arow + ny * Acol,
+                                 Arow * ny - Acol * nx};
+            for (int r = 0; r < 4; ++r)
+            {
+                b[r] -= rr[i] * J[r];
+                for (int c = r; c < 4; ++c)
+                    A[r][c] += J[r] * J[c];
+            }
+        }
+        else // mode == 5：模型系逆变换参数化，直接解位姿增量
+        {
+            const ModelPoint& mp = pts[i];
+            const double ux = mp.row, uy = mp.col;   // 已含 +0.5
+            const double mnx = mp.dRow, mny = mp.dCol;
+            const double Dx = (double)er[i] - p.row + 0.5;
+            const double Dy = (double)ec[i] - p.col + 0.5;
+            const double qx = (ca * Dx + sa * Dy) / sr;
+            const double qy = (-sa * Dx + ca * Dy) / sc;
+            const double res = mnx * (qx - ux) + mny * (qy - uy);
+            const double J[5] = {
+                -mnx * ca / sr + mny * sa / sc,
+                -mnx * sa / sr - mny * ca / sc,
+                mnx * (ca * Dy - sa * Dx) / sr + mny * (-ca * Dx - sa * Dy) / sc,
+                -mnx * (ca * Dx + sa * Dy) / (sr * sr),
+                -mny * (ca * Dy - sa * Dx) / (sc * sc)};
+            for (int r = 0; r < 5; ++r)
+            {
+                b[r] -= res * J[r];
+                for (int c = r; c < 5; ++c)
+                    A[r][c] += J[r] * J[c];
+            }
+        }
         ++used;
     }
     if (used < 6)
         return;
-    for (int r = 0; r < 3; ++r)
+    for (int r = 0; r < mode; ++r)
         for (int c = 0; c < r; ++c)
             A[r][c] = A[c][r];
     double x[5] = {0};
-    if (!solveSmall(3, A, b, x))
+    if (!solveSmall(mode, A, b, x))
         return;
 
-    // 位姿更新：(cos,sin) 用解出的角度增量 h=-δ，平移先解在模型系再旋转。
-    const double delta = x[2];
-    const double h = -delta;
-    const double ch = std::cos(h), sh = std::sin(h);
-    const double dRow = -(ch * x[0] - sh * x[1]);
-    const double dCol = -(sh * x[0] + ch * x[1]);
-    if (std::fabs(dRow) <= 3.0 && std::fabs(dCol) <= 3.0)
+    const double limAngle = 3.0 * angleStep;
+    const double limScale = 3.0 * scaleStep;
+    const double limAniso = 3.0 * anisoStep;
+    if (mode == 2)
     {
-        p.row += dRow;
-        p.col += dCol;
-        p.angle += -delta;
+        const double dRow = -x[0], dCol = -x[1];
+        if (std::fabs(dRow) <= 3.0 && std::fabs(dCol) <= 3.0)
+        {
+            p.row += dRow;
+            p.col += dCol;
+        }
+    }
+    else if (mode == 3)
+    {
+        // 位姿更新：(cos,sin) 用解出的角度增量 h=-δ，平移先解在模型系再旋转。
+        const double delta = x[2];
+        const double h = -delta;
+        const double ch = std::cos(h), sh = std::sin(h);
+        const double dRow = -(ch * x[0] - sh * x[1]);
+        const double dCol = -(sh * x[0] + ch * x[1]);
+        if (std::fabs(dRow) <= 3.0 && std::fabs(dCol) <= 3.0 &&
+            std::fabs(delta) <= limAngle)
+        {
+            p.row += dRow;
+            p.col += dCol;
+            p.angle += -delta;
+        }
+    }
+    else if (mode == 4)
+    {
+        // 解 [row,col,scale,angle] 是 (1+a, b) 形式的相似变换参数：
+        // φ = -atan2(b,1+a)，S = |(1+a,b)|，尺度增量 k = 1/S-1；
+        // 平移先按 φ 旋转再除以 S（探针逐值一致）。
+        const double phi = -std::atan2(x[3], 1.0 + x[2]);
+        const double S = std::sqrt((1.0 + x[2]) * (1.0 + x[2]) + x[3] * x[3]);
+        if (!(S > 0.0))
+            return;
+        const double k = 1.0 / S - 1.0;
+        const double C = -1.0 - k;
+        const double cph = std::cos(phi), sph = std::sin(phi);
+        const double dRow = (x[0] * cph - x[1] * sph) * C;
+        const double dCol = (x[1] * cph + x[0] * sph) * C;
+        if (std::fabs(dRow) <= 3.0 && std::fabs(dCol) <= 3.0 &&
+            std::fabs(phi) <= limAngle && std::fabs(k) <= limScale)
+        {
+            p.row += dRow;
+            p.col += dCol;
+            p.angle += phi;
+            p.scaleR += k;
+            p.scaleC += k;
+        }
+    }
+    else // mode == 5：解就是位姿增量 [row,col,angle,scaleRow,scaleCol]
+    {
+        if (std::fabs(x[0]) <= 3.0 && std::fabs(x[1]) <= 3.0 &&
+            std::fabs(x[2]) <= limAngle && std::fabs(x[3]) <= limScale &&
+            std::fabs(x[4]) <= limAniso)
+        {
+            p.row += x[0];
+            p.col += x[1];
+            p.angle += x[2];
+            p.scaleR += x[3];
+            p.scaleC += x[4];
+        }
     }
 }
 
@@ -6504,16 +6723,60 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
 
     // ---------------- HALCON 第二级亚像素（least_squares）
     // 第一阶段（分数面二次 LSQ）之后，对每个候选在全分辨率图像上做
-    // “边缘搜索 + 稳健刚体 LSQ”。HALCON 的 4/5 未知量（缩放/各向异性）
-    // 路径未复刻，故仅对未缩放模型启用；其余模型保持第一阶段结果。
-    if (doSubpixel && subSpec.leastSquares && model.scaleMin == 1.0 &&
-        model.scaleMax == 1.0 && !model.anisoEnabled && !model.levels.empty() &&
-        !model.levels[0].points.empty())
+    // “边缘搜索 + 稳健 LSQ”。未知量个数由模型的范围决定（sub_1823C2820）：
+    // 角度/尺度各向同性 → 2/3/4 元；aniso 范围非退化 → 5 元。
+    // 固定角度的 3 元尺度/固定列的 aniso 等分支尚未复刻，遇到时保持第一阶段。
+    if (doSubpixel && subSpec.leastSquares && !model.levels.empty())
     {
-        const float s2Thr = (float)(int)std::lround(model.minContrastUsed);
+        const double kVarEps = 1.1920928955078125e-7;   // 2^-23（HALCON 判据）
+        const bool angleVar = std::fabs(model.angleExtent) > kVarEps;
+        const bool scaleVar = std::fabs(model.scaleMax - model.scaleMin) > kVarEps;
+        const bool anisoVar = std::fabs(model.anisoMax - model.anisoMin) > kVarEps;
+        int s2Mode = 0;
+        if (!model.anisoEnabled)
+            s2Mode = scaleVar ? (angleVar ? 4 : 0) : (angleVar ? 3 : 2);
+        else if (angleVar && scaleVar && anisoVar)
+            s2Mode = 5;
+        // HALCON 的第二级用 `level+0x48` 的全分辨率轮廓点表（细化前边缘
+        // 区域，razors 121 点），不是评分点表；旧模型文件没有该表时退回
+        // 评分点（精度差 ~0.03px，见 GAP 第三十六轮）。
+        const std::vector<ModelPoint>& s2Pts =
+            model.levels[0].contourPoints.size() >= 6 ? model.levels[0].contourPoints
+                                                      : model.levels[0].points;
+        if (s2Mode > 0 && s2Pts.size() >= 6)
+        {
+            const float s2Thr = (float)(int)std::lround(model.minContrastUsed);
+            const double s2AngStep = model.levels[0].angleStep;
+            const double s2SclStep = model.levels[0].scaleStep;
+            const double s2AniStep = model.levels[0].anisoStep;
+            // HALCON sub_1823C2820 的入口早停（反编译 23302-23305）：候选
+            // 位姿落在模型角度/尺度/aniso 范围的边界上时不做第二级
+            // （否则 LSQ 会把它推到范围外）。比较是逐 double 相等。
+            const double kTwoPiEps = 6.283185187970297;
+            const bool fullCircleS2 = model.angleExtent >= kTwoPiEps;
+            const bool anisoRangeUsed =
+                model.anisoEnabled && anisoVar &&
+                !(model.anisoMin == 0.0 || model.anisoMax == 0.0) &&
+                !(!scaleVar && !anisoVar);
 #pragma omp parallel for schedule(dynamic, 4)
-        for (int i = 0; i < (int)finalPoses.size(); ++i)
-            stage2Refine(pyr[0], model.levels[0].points, finalPoses[i], s2Thr);
+            for (int i = 0; i < (int)finalPoses.size(); ++i)
+            {
+                const Pose& q = finalPoses[i];
+                const bool atAngle =
+                    angleVar && !fullCircleS2 &&
+                    (q.angle == model.angleStart ||
+                     q.angle == model.angleStart + model.angleExtent);
+                const bool atScale =
+                    scaleVar && (q.scaleR == model.scaleMin || q.scaleR == model.scaleMax);
+                const bool atAniso =
+                    anisoRangeUsed &&
+                    (q.scaleC == model.anisoMin || q.scaleC == model.anisoMax);
+                if (atAngle || atScale || atAniso)
+                    continue;
+                stage2Refine(pyr[0], s2Pts, finalPoses[i], s2Thr, s2Mode, s2AngStep,
+                             s2SclStep, s2AniStep);
+            }
+        }
     }
 
     // NumMatches=0 时 HALCON 关闭整个候选管理（`if (a13 > 0)` 守卫），
@@ -6666,6 +6929,7 @@ const char kMagicV1[8] = {'H', 'S', 'M', 'O', 'D', 'E', 'L', '1'};
 const char kMagicV2[8] = {'H', 'S', 'M', 'O', 'D', 'E', 'L', '2'};
 const char kMagicV3[8] = {'H', 'S', 'M', 'O', 'D', 'E', 'L', '3'};
 const char kMagicV4[8] = {'H', 'S', 'M', 'O', 'D', 'E', 'L', '4'};
+const char kMagicV5[8] = {'H', 'S', 'M', 'O', 'D', 'E', 'L', '5'};
 template <typename T>
 void wr(std::ofstream& f, const T& v) { f.write((const char*)&v, sizeof(T)); }
 template <typename T>
@@ -6677,7 +6941,7 @@ void ShapeModel::save(const std::string& path) const
     std::ofstream f(path.c_str(), std::ios::binary);
     if (!f)
         throw std::runtime_error("shapeMatch: cannot write " + path);
-    f.write(kMagicV4, 8);
+    f.write(kMagicV5, 8);
     auto wd = [&](double v) { wr(f, v); };
     wd(originRow); wd(originCol);
     wd(angleStart); wd(angleExtent); wd(angleStep);
@@ -6703,6 +6967,11 @@ void ShapeModel::save(const std::string& path) const
         {
             wr(f, p.row); wr(f, p.col); wr(f, p.dRow); wr(f, p.dCol); wr(f, p.mag);
         }
+        wr(f, (int)lv.contourPoints.size());
+        for (const ModelPoint& p : lv.contourPoints)
+        {
+            wr(f, p.row); wr(f, p.col); wr(f, p.dRow); wr(f, p.dCol); wr(f, p.mag);
+        }
     }
 }
 
@@ -6713,7 +6982,8 @@ ShapeModel ShapeModel::load(const std::string& path)
         throw std::runtime_error("shapeMatch: cannot read " + path);
     char magic[8];
     f.read(magic, 8);
-    const bool v4 = std::memcmp(magic, kMagicV4, 8) == 0;
+    const bool v5 = std::memcmp(magic, kMagicV5, 8) == 0;
+    const bool v4 = v5 || std::memcmp(magic, kMagicV4, 8) == 0;
     const bool v3 = v4 || std::memcmp(magic, kMagicV3, 8) == 0;
     const bool v2 = v3 || std::memcmp(magic, kMagicV2, 8) == 0;
     if (!v2 && std::memcmp(magic, kMagicV1, 8) != 0)
@@ -6769,6 +7039,19 @@ ShapeModel ShapeModel::load(const std::string& path)
         {
             ModelPoint& p = m.levels[i].points[j];
             rd(f, p.row); rd(f, p.col); rd(f, p.dRow); rd(f, p.dCol); rd(f, p.mag);
+        }
+        if (v5)
+        {
+            int nc = 0;
+            rd(f, nc);
+            if (nc < 0 || nc > 10000000)
+                throw std::runtime_error("shapeMatch: bad model file " + path);
+            m.levels[i].contourPoints.resize(nc);
+            for (int j = 0; j < nc; ++j)
+            {
+                ModelPoint& p = m.levels[i].contourPoints[j];
+                rd(f, p.row); rd(f, p.col); rd(f, p.dRow); rd(f, p.dCol); rd(f, p.mag);
+            }
         }
     }
     return m;
