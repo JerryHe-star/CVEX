@@ -1,0 +1,2814 @@
+SHAPE	pixel	1
+CTOR	rect	0	0	0	0
+RUN	0	0	0
+FEAT	pixel	64
+area	1
+row	0
+column	0
+circularity	0
+compactness	1
+connect_num	1
+holes_num	0
+contlength	1
+convexity	1
+rectangularity	1
+max_diameter	0
+anisometry	0
+bulkiness	0
+struct_factor	-1
+ra	0
+rb	0
+phi	-0
+euler_number	1
+area_holes	0
+inner_radius	0.5
+outer_radius	0.5
+moments_m11	0
+moments_m20	0
+moments_m02	0
+moments_ia	0
+moments_ib	0
+moments_m11_invar	0
+moments_m20_invar	0
+moments_m02_invar	0
+moments_phi1	0
+moments_phi2	0
+moments_m21	0
+moments_m12	0
+moments_m03	0
+moments_m30	0
+moments_m21_invar	0
+moments_m12_invar	0
+moments_m03_invar	0
+moments_m30_invar	0
+moments_i1	0
+moments_i2	0
+moments_i3	0
+moments_i4	0
+moments_psi1	0
+moments_psi2	0
+moments_psi3	0
+moments_psi4	0
+orientation	-0
+dist_mean	0
+dist_deviation	0
+roundness	1
+num_sides	0
+row1	0
+column1	0
+row2	0
+column2	0
+width	1
+height	1
+ratio	1
+rect2_phi	0
+rect2_len1	0
+rect2_len2	0
+inner_width	1
+inner_height	1
+SHAPE	hpair	1
+CTOR	rect	0	0	0	1
+RUN	0	0	1
+FEAT	hpair	64
+area	2
+row	0
+column	0.5
+circularity	1
+compactness	1
+connect_num	1
+holes_num	0
+contlength	2
+convexity	1
+rectangularity	1
+max_diameter	1
+anisometry	0
+bulkiness	0
+struct_factor	-1
+ra	1.0000000000000002
+rb	0
+phi	-0
+euler_number	1
+area_holes	0
+inner_radius	0.5
+outer_radius	1
+moments_m11	0
+moments_m20	0
+moments_m02	0.5
+moments_ia	0.5
+moments_ib	0
+moments_m11_invar	0
+moments_m20_invar	0
+moments_m02_invar	0.125
+moments_phi1	0.125
+moments_phi2	0.015625
+moments_m21	0
+moments_m12	0
+moments_m03	0
+moments_m30	0
+moments_m21_invar	0
+moments_m12_invar	0
+moments_m03_invar	0
+moments_m30_invar	0
+moments_i1	0
+moments_i2	0
+moments_i3	0
+moments_i4	0
+moments_psi1	0
+moments_psi2	0
+moments_psi3	0
+moments_psi4	0
+orientation	-0
+dist_mean	0
+dist_deviation	0
+roundness	1
+num_sides	0
+row1	0
+column1	0
+row2	0
+column2	1
+width	2
+height	1
+ratio	0.5
+rect2_phi	0
+rect2_len1	0.5
+rect2_len2	0
+inner_width	2
+inner_height	1
+SHAPE	run1x10	1
+CTOR	rect	0	0	0	9
+RUN	0	0	9
+FEAT	run1x10	64
+area	10
+row	0
+column	4.5
+circularity	0.15719006725125467
+compactness	2.5783100780887045
+connect_num	1
+holes_num	0
+contlength	18
+convexity	1
+rectangularity	1
+max_diameter	9
+anisometry	0
+bulkiness	0
+struct_factor	-1
+ra	5.7445626465380295
+rb	0
+phi	-0
+euler_number	1
+area_holes	0
+inner_radius	0.5
+outer_radius	5
+moments_m11	0
+moments_m20	0
+moments_m02	82.5
+moments_ia	82.5
+moments_ib	0
+moments_m11_invar	0
+moments_m20_invar	0
+moments_m02_invar	0.82499999999999996
+moments_phi1	0.82499999999999996
+moments_phi2	0.68062499999999992
+moments_m21	0
+moments_m12	0
+moments_m03	0
+moments_m30	0
+moments_m21_invar	0
+moments_m12_invar	0
+moments_m03_invar	0
+moments_m30_invar	0
+moments_i1	0
+moments_i2	0
+moments_i3	0
+moments_i4	0
+moments_psi1	0
+moments_psi2	0
+moments_psi3	0
+moments_psi4	0
+orientation	-0
+dist_mean	2
+dist_deviation	1.4142135623730951
+roundness	0.29289321881345243
+num_sides	1.6621150304962837
+row1	0
+column1	0
+row2	0
+column2	9
+width	10
+height	1
+ratio	0.10000000000000001
+rect2_phi	0
+rect2_len1	4.5
+rect2_len2	0
+inner_width	10
+inner_height	1
+SHAPE	rect2x10	2
+CTOR	rect	0	0	1	9
+RUN	0	0	9
+RUN	1	0	9
+FEAT	rect2x10	64
+area	20
+row	0.5
+column	4.5
+circularity	0.31054623042321039
+compactness	1.5915494309189535
+connect_num	1
+holes_num	0
+contlength	20
+convexity	1
+rectangularity	1
+max_diameter	9.0553851381374173
+anisometry	5.7445626465380286
+bulkiness	0.90235379042251052
+struct_factor	4.1836278784231586
+ra	5.7445626465380295
+rb	1.0000000000000002
+phi	-0
+euler_number	1
+area_holes	0
+inner_radius	1
+outer_radius	5.0276925690687087
+moments_m11	0
+moments_m20	5
+moments_m02	165
+moments_ia	165
+moments_ib	5
+moments_m11_invar	0
+moments_m20_invar	0.012500000000000001
+moments_m02_invar	0.41249999999999998
+moments_phi1	0.42499999999999999
+moments_phi2	0.15999999999999998
+moments_m21	0
+moments_m12	0
+moments_m03	0
+moments_m30	0
+moments_m21_invar	0
+moments_m12_invar	0
+moments_m03_invar	0
+moments_m30_invar	0
+moments_i1	825
+moments_i2	0
+moments_i3	0
+moments_i4	0
+moments_psi1	0.0051562500000000002
+moments_psi2	0
+moments_psi3	0
+moments_psi4	0
+orientation	-3.1415926535897931
+dist_mean	2
+dist_deviation	1.4142135623730951
+roundness	0.29289321881345243
+num_sides	1.6621150304962837
+row1	0
+column1	0
+row2	1
+column2	9
+width	10
+height	2
+ratio	0.20000000000000001
+rect2_phi	0
+rect2_len1	4.5
+rect2_len2	0.5
+inner_width	10
+inner_height	2
+SHAPE	sq5	5
+CTOR	rect	0	0	4	4
+RUN	0	0	4
+RUN	1	0	4
+RUN	2	0	4
+RUN	3	0	4
+RUN	4	0	4
+FEAT	sq5	64
+area	25
+row	2
+column	2
+circularity	0.99471839432434572
+compactness	1
+connect_num	1
+holes_num	0
+contlength	16
+convexity	1
+rectangularity	1
+max_diameter	5.6568542494923806
+anisometry	1
+bulkiness	1.0053096491487339
+struct_factor	0.0053096491487338859
+ra	2.8284271247461903
+rb	2.8284271247461903
+phi	-0
+euler_number	1
+area_holes	0
+inner_radius	2.5
+outer_radius	3.3284271247461903
+moments_m11	0
+moments_m20	50
+moments_m02	50
+moments_ia	50
+moments_ib	50
+moments_m11_invar	0
+moments_m20_invar	0.080000000000000002
+moments_m02_invar	0.080000000000000002
+moments_phi1	0.16
+moments_phi2	0
+moments_m21	0
+moments_m12	0
+moments_m03	0
+moments_m30	0
+moments_m21_invar	0
+moments_m12_invar	0
+moments_m03_invar	0
+moments_m30_invar	0
+moments_i1	2500
+moments_i2	0
+moments_i3	0
+moments_i4	0
+moments_psi1	0.0064000000000000003
+moments_psi2	0
+moments_psi3	0
+moments_psi4	0
+orientation	-3.1415926535897931
+dist_mean	2.3251407699364424
+dist_deviation	0.30613787740063808
+roundness	0.86833576643662469
+num_sides	3.6772333978738319
+row1	0
+column1	0
+row2	4
+column2	4
+width	5
+height	5
+ratio	1
+rect2_phi	1.5707963267948966
+rect2_len1	2
+rect2_len2	2
+inner_width	5
+inner_height	5
+SHAPE	sq11	11
+CTOR	rect	0	0	10	10
+RUN	0	0	10
+RUN	1	0	10
+RUN	2	0	10
+RUN	3	0	10
+RUN	4	0	10
+RUN	5	0	10
+RUN	6	0	10
+RUN	7	0	10
+RUN	8	0	10
+RUN	9	0	10
+RUN	10	0	10
+FEAT	sq11	64
+area	121
+row	5
+column	5
+circularity	0.77030992456477343
+compactness	1.0522640865579858
+connect_num	1
+holes_num	0
+contlength	40
+convexity	1
+rectangularity	1
+max_diameter	14.142135623730951
+anisometry	1
+bulkiness	1.038543025980097
+struct_factor	0.038543025980096957
+ra	6.324555320336759
+rb	6.324555320336759
+phi	-0
+euler_number	1
+area_holes	0
+inner_radius	5.5
+outer_radius	7.5710678118654755
+moments_m11	0
+moments_m20	1210
+moments_m02	1210
+moments_ia	1210
+moments_ib	1210
+moments_m11_invar	0
+moments_m20_invar	0.082644628099173556
+moments_m02_invar	0.082644628099173556
+moments_phi1	0.16528925619834711
+moments_phi2	0
+moments_m21	0
+moments_m12	0
+moments_m03	0
+moments_m30	0
+moments_m21_invar	0
+moments_m12_invar	0
+moments_m03_invar	0
+moments_m30_invar	0
+moments_i1	1464100
+moments_i2	0
+moments_i3	0
+moments_i4	0
+moments_psi1	0.0068301345536507067
+moments_psi2	0
+moments_psi3	0
+moments_psi4	0
+orientation	-3.1415926535897931
+dist_mean	5.7507588717876361
+dist_deviation	0.65480714607874679
+roundness	0.88613552390604777
+num_sides	3.9384014395324667
+row1	0
+column1	0
+row2	10
+column2	10
+width	11
+height	11
+ratio	1
+rect2_phi	1.5707963267948966
+rect2_len1	5
+rect2_len2	5
+inner_width	11
+inner_height	11
+SHAPE	rect20x10	20
+CTOR	rect	0	0	19	9
+RUN	0	0	9
+RUN	1	0	9
+RUN	2	0	9
+RUN	3	0	9
+RUN	4	0	9
+RUN	5	0	9
+RUN	6	0	9
+RUN	7	0	9
+RUN	8	0	9
+RUN	9	0	9
+RUN	10	0	9
+RUN	11	0	9
+RUN	12	0	9
+RUN	13	0	9
+RUN	14	0	9
+RUN	15	0	9
+RUN	16	0	9
+RUN	17	0	9
+RUN	18	0	9
+RUN	19	0	9
+FEAT	rect20x10	64
+area	200
+row	9.5
+column	4.5
+circularity	0.57612649083039036
+compactness	1.2477747538404593
+connect_num	1
+holes_num	0
+contlength	56
+convexity	1
+rectangularity	1
+max_diameter	21.023796041628639
+anisometry	2.0075614636426531
+bulkiness	1.0406451570586057
+struct_factor	1.089159114637213
+ra	11.532562594670797
+rb	5.7445626465380295
+phi	-1.5707963267948966
+euler_number	1
+area_holes	0
+inner_radius	5
+outer_radius	11.01189802081432
+moments_m11	0
+moments_m20	6650
+moments_m02	1650
+moments_ia	6650
+moments_ib	1650
+moments_m11_invar	0
+moments_m20_invar	0.16625000000000001
+moments_m02_invar	0.041250000000000002
+moments_phi1	0.20750000000000002
+moments_phi2	0.015625
+moments_m21	0
+moments_m12	0
+moments_m03	0
+moments_m30	0
+moments_m21_invar	0
+moments_m12_invar	0
+moments_m03_invar	0
+moments_m30_invar	0
+moments_i1	10972500
+moments_i2	0
+moments_i3	0
+moments_i4	0
+moments_psi1	0.0068578125000000002
+moments_psi2	0
+moments_psi3	0
+moments_psi4	0
+orientation	1.5707963267948966
+dist_mean	7.1773909038928343
+dist_deviation	2.1008644033558737
+roundness	0.70729413633909521
+num_sides	2.5212481226433407
+row1	0
+column1	0
+row2	19
+column2	9
+width	10
+height	20
+ratio	2
+rect2_phi	1.5707963267948966
+rect2_len1	9.5
+rect2_len2	4.5
+inner_width	10
+inner_height	20
+SHAPE	rect10x20	10
+CTOR	rect	0	0	9	19
+RUN	0	0	19
+RUN	1	0	19
+RUN	2	0	19
+RUN	3	0	19
+RUN	4	0	19
+RUN	5	0	19
+RUN	6	0	19
+RUN	7	0	19
+RUN	8	0	19
+RUN	9	0	19
+FEAT	rect10x20	64
+area	200
+row	4.5
+column	9.5
+circularity	0.57612649083039036
+compactness	1.2477747538404593
+connect_num	1
+holes_num	0
+contlength	56
+convexity	1
+rectangularity	1
+max_diameter	21.023796041628639
+anisometry	2.0075614636426531
+bulkiness	1.0406451570586057
+struct_factor	1.089159114637213
+ra	11.532562594670797
+rb	5.7445626465380295
+phi	-0
+euler_number	1
+area_holes	0
+inner_radius	5
+outer_radius	11.01189802081432
+moments_m11	0
+moments_m20	1650
+moments_m02	6650
+moments_ia	6650
+moments_ib	1650
+moments_m11_invar	0
+moments_m20_invar	0.041250000000000002
+moments_m02_invar	0.16625000000000001
+moments_phi1	0.20750000000000002
+moments_phi2	0.015625
+moments_m21	0
+moments_m12	0
+moments_m03	0
+moments_m30	0
+moments_m21_invar	0
+moments_m12_invar	0
+moments_m03_invar	0
+moments_m30_invar	0
+moments_i1	10972500
+moments_i2	0
+moments_i3	0
+moments_i4	0
+moments_psi1	0.0068578125000000002
+moments_psi2	0
+moments_psi3	0
+moments_psi4	0
+orientation	-3.1415926535897931
+dist_mean	7.1773909038928343
+dist_deviation	2.1008644033558737
+roundness	0.70729413633909521
+num_sides	2.5212481226433407
+row1	0
+column1	0
+row2	9
+column2	19
+width	20
+height	10
+ratio	0.5
+rect2_phi	0
+rect2_len1	9.5
+rect2_len2	4.5
+inner_width	20
+inner_height	10
+SHAPE	L	11
+RUN	0	0	10
+RUN	1	0	10
+RUN	2	0	10
+RUN	3	0	10
+RUN	4	0	10
+RUN	5	0	10
+RUN	6	0	5
+RUN	7	0	5
+RUN	8	0	5
+RUN	9	0	5
+RUN	10	0	5
+FEAT	L	64
+area	96
+row	4.21875
+column	4.21875
+circularity	0.59658980078953971
+compactness	1.2877294672805502
+connect_num	1
+holes_num	0
+contlength	39.414213562373092
+convexity	0.90566037735849059
+rectangularity	0.68932038834951459
+max_diameter	14.142135623730951
+anisometry	1.3988473302876265
+bulkiness	1.1307199866440294
+struct_factor	0.58170463461986133
+ra	6.9522178715380702
+rb	4.9699618543137074
+phi	0.78539816339744828
+euler_number	1
+area_holes	0
+inner_radius	3.5
+outer_radius	7.5710678118654755
+moments_m11	-283.59375
+moments_m20	876.40625
+moments_m02	876.40625
+moments_ia	1160
+moments_ib	592.8125
+moments_m11_invar	-0.030771891276041668
+moments_m20_invar	0.095096164279513895
+moments_m02_invar	0.095096164279513895
+moments_phi1	0.19019232855902779
+moments_phi2	0.0037876371708181174
+moments_m21	-537.646484375
+moments_m12	-537.646484375
+moments_m03	974.853515625
+moments_m30	974.853515625
+moments_m21_invar	-0.00060769142927946868
+moments_m12_invar	-0.00060769142927946868
+moments_m03_invar	0.0011018580860561794
+moments_m30_invar	0.0011018580860561794
+moments_i1	687662.5
+moments_i2	-2207828440475.4639
+moments_i3	-1237836499.0234375
+moments_i4	6823906219745179
+moments_psi1	0.0080963711679717647
+moments_psi2	-3.3208785504081176e-08
+moments_psi3	-1.6472694833440758e-05
+moments_psi4	1.0691767011357673e-06
+orientation	0.78539816339744828
+dist_mean	4.4304628199219733
+dist_deviation	1.2656099051675695
+roundness	0.71433912062716309
+num_sides	2.5504328215225578
+row1	0
+column1	0
+row2	10
+column2	10
+width	11
+height	11
+ratio	1
+rect2_phi	1.5707963267948966
+rect2_len1	5
+rect2_len2	5
+inner_width	11
+inner_height	6
+SHAPE	holed20	24
+RUN	0	0	19
+RUN	1	0	19
+RUN	2	0	19
+RUN	3	0	19
+RUN	4	0	19
+RUN	5	0	19
+RUN	6	0	19
+RUN	7	0	19
+RUN	8	0	7
+RUN	8	12	19
+RUN	9	0	7
+RUN	9	12	19
+RUN	10	0	7
+RUN	10	12	19
+RUN	11	0	7
+RUN	11	12	19
+RUN	12	0	19
+RUN	13	0	19
+RUN	14	0	19
+RUN	15	0	19
+RUN	16	0	19
+RUN	17	0	19
+RUN	18	0	19
+RUN	19	0	19
+FEAT	holed20	64
+area	384
+row	9.5
+column	9.5
+circularity	0.67718003487299505
+compactness	1.1969778011702963
+connect_num	1
+holes_num	1
+contlength	76
+convexity	0.95999999999999996
+rectangularity	0.96135265700483097
+max_diameter	26.870057685088806
+anisometry	1
+bulkiness	1.1317369368400734
+struct_factor	0.13173693684007337
+ra	11.761519176251568
+rb	11.761519176251568
+phi	-0
+euler_number	0
+area_holes	16
+inner_radius	4.5
+outer_radius	13.935028842544403
+moments_m11	0
+moments_m20	13280
+moments_m02	13280
+moments_ia	13280
+moments_ib	13280
+moments_m11_invar	0
+moments_m20_invar	0.090060763888888895
+moments_m02_invar	0.090060763888888895
+moments_phi1	0.18012152777777779
+moments_phi2	0
+moments_m21	0
+moments_m12	0
+moments_m03	0
+moments_m30	0
+moments_m21_invar	0
+moments_m12_invar	0
+moments_m03_invar	0
+moments_m30_invar	0
+moments_i1	176358400
+moments_i2	0
+moments_i3	0
+moments_i4	0
+moments_psi1	0.0081109411922501932
+moments_psi2	0
+moments_psi3	0
+moments_psi4	0
+orientation	-3.1415926535897931
+dist_mean	8.849241928962865
+dist_deviation	3.2630413760502681
+roundness	0.63126317460362413
+num_sides	2.2606894700062612
+row1	0
+column1	0
+row2	19
+column2	19
+width	20
+height	20
+ratio	1
+rect2_phi	1.5707963267948966
+rect2_len1	9.5
+rect2_len2	9.5
+inner_width	20
+inner_height	8
+SHAPE	circle5	10
+CTOR	circle	10	10	5
+RUN	5	8	11
+RUN	6	6	13
+RUN	7	6	13
+RUN	8	5	14
+RUN	9	5	14
+RUN	10	5	14
+RUN	11	5	14
+RUN	12	6	13
+RUN	13	6	13
+RUN	14	8	11
+FEAT	circle5	64
+area	80
+row	9.5
+column	9.5
+circularity	1
+compactness	1
+connect_num	1
+holes_num	0
+contlength	31.313708498984759
+convexity	1
+rectangularity	0.81578947368421051
+max_diameter	9.8994949366116654
+anisometry	1
+bulkiness	0.99745566751475923
+struct_factor	-0.0025443324852407745
+ra	5.0398412673416617
+rb	5.0398412673416617
+phi	-0
+euler_number	1
+area_holes	0
+inner_radius	5
+outer_radius	5.4497474683058327
+moments_m11	0
+moments_m20	508
+moments_m02	508
+moments_ia	508
+moments_ib	508
+moments_m11_invar	0
+moments_m20_invar	0.079375000000000001
+moments_m02_invar	0.079375000000000001
+moments_phi1	0.15875
+moments_phi2	0
+moments_m21	0
+moments_m12	0
+moments_m03	0
+moments_m30	0
+moments_m21_invar	0
+moments_m12_invar	0
+moments_m03_invar	0
+moments_m30_invar	0
+moments_i1	258064
+moments_i2	0
+moments_i3	0
+moments_i4	0
+moments_psi1	0.006300390625
+moments_psi2	0
+moments_psi3	0
+moments_psi4	0
+orientation	-3.1415926535897931
+dist_mean	3.957136355611798
+dist_deviation	0.23528191044168964
+roundness	0.94054237981766142
+num_sides	5.3533071033686435
+row1	5
+column1	5
+row2	14
+column2	14
+width	10
+height	10
+ratio	1
+rect2_phi	1.5707963267948966
+rect2_len1	4.5
+rect2_len2	4.5
+inner_width	8
+inner_height	8
+SHAPE	tri	11
+RUN	0	0	0
+RUN	1	0	1
+RUN	2	0	2
+RUN	3	0	3
+RUN	4	0	4
+RUN	5	0	10
+RUN	6	0	5
+RUN	7	0	5
+RUN	8	0	5
+RUN	9	0	5
+RUN	10	0	5
+FEAT	tri	64
+area	56
+row	5.9821428571428568
+column	2.6785714285714284
+circularity	0.32666360246634091
+compactness	1.8916357307487437
+connect_num	1
+holes_num	0
+contlength	36.485281374238568
+convexity	0.73684210526315785
+rectangularity	0.51388888888888884
+max_diameter	11.180339887498949
+anisometry	1.1784591386564547
+bulkiness	1.3624411697957999
+struct_factor	0.60558124742765096
+ra	5.349771351295435
+rb	4.5396324537774229
+phi	-1.1383730191136667
+euler_number	1
+area_holes	0
+inner_radius	3
+outer_radius	6.75
+moments_m11	42.678571428571452
+moments_m20	380.98214285714289
+moments_m02	308.21428571428561
+moments_ia	400.68074915597902
+moments_ib	288.51567941544943
+moments_m11_invar	0.013609238338192428
+moments_m20_invar	0.12148665269679301
+moments_m02_invar	0.098282616618075774
+moments_phi1	0.21976926931486879
+moments_phi2	0.0012792727629253177
+moments_m21	-347.0114795918368
+moments_m12	-177.95663265306106
+moments_m03	743.06632653061138
+moments_m30	-196.58992346938726
+moments_m21_invar	-0.0019759673355038082
+moments_m12_invar	-0.0010133281287186878
+moments_m03_invar	0.0042311994723180767
+moments_m30_invar	-0.00111943059555728
+moments_i1	115602.67857142855
+moments_i2	-55743748079.239952
+moments_i3	-127763897.37301835
+moments_i4	136725473771707.27
+moments_psi1	0.011754814743066503
+moments_psi2	-1.8378746868499756e-07
+moments_psi3	-7.3976190368087367e-05
+moments_psi4	8.0497267775401938e-06
+orientation	-1.1383730191136667
+dist_mean	3.4865080748163071
+dist_deviation	1.3080245069979979
+roundness	0.62483250320109662
+num_sides	2.2423004534264273
+row1	0
+column1	0
+row2	10
+column2	10
+width	11
+height	11
+ratio	1
+rect2_phi	1.5707963267948966
+rect2_len1	5
+rect2_len2	5
+inner_width	6
+inner_height	6
+SHAPE	diag3	3
+RUN	0	0	0
+RUN	1	1	1
+RUN	2	2	2
+FEAT	diag3	64
+area	3
+row	1
+column	1
+circularity	0.47746482927568595
+compactness	1
+connect_num	1
+holes_num	0
+contlength	5.6568542494923806
+convexity	1
+rectangularity	1
+max_diameter	2.8284271247461903
+anisometry	0
+bulkiness	0
+struct_factor	-1
+ra	2.3094010767585034
+rb	0
+phi	-0.78539816339744828
+euler_number	1
+area_holes	0
+inner_radius	0.5
+outer_radius	1.9142135623730951
+moments_m11	2
+moments_m20	2
+moments_m02	2
+moments_ia	4
+moments_ib	0
+moments_m11_invar	0.22222222222222221
+moments_m20_invar	0.22222222222222221
+moments_m02_invar	0.22222222222222221
+moments_phi1	0.44444444444444442
+moments_phi2	0.19753086419753085
+moments_m21	0
+moments_m12	0
+moments_m03	0
+moments_m30	0
+moments_m21_invar	0
+moments_m12_invar	0
+moments_m03_invar	0
+moments_m30_invar	0
+moments_i1	0
+moments_i2	0
+moments_i3	0
+moments_i4	0
+moments_psi1	0
+moments_psi2	0
+moments_psi3	0
+moments_psi4	0
+orientation	2.3561944901923448
+dist_mean	0.94280904158206347
+dist_deviation	0.66666666666666652
+roundness	0.29289321881345276
+num_sides	1.6621150304962842
+row1	0
+column1	0
+row2	2
+column2	2
+width	3
+height	3
+ratio	1
+rect2_phi	-0.78539816339744828
+rect2_len1	1.4142135623730951
+rect2_len2	0
+inner_width	1
+inner_height	1
+SHAPE	rand0	11
+RUN	0	2	17
+RUN	1	0	17
+RUN	2	0	16
+RUN	3	1	15
+RUN	4	2	15
+RUN	5	2	18
+RUN	6	0	17
+RUN	7	0	17
+RUN	8	0	17
+RUN	9	0	17
+RUN	10	0	17
+FEAT	rand0	64
+area	187
+row	5.1229946524064172
+column	8.6363636363636367
+circularity	0.60509061641622419
+compactness	1.4971271505391812
+connect_num	1
+holes_num	0
+contlength	59.313708498984759
+convexity	0.93034825870646765
+rectangularity	0.91052631578947363
+max_diameter	19.723082923316021
+anisometry	1.5604107757012116
+bulkiness	1.066259697103731
+struct_factor	0.6638031210565718
+ra	9.9516898892552828
+rb	6.3776090528362515
+phi	0.015629221932507226
+euler_number	1
+area_holes	0
+inner_radius	5.5
+outer_radius	10.36154146165801
+moments_m11	-42.636363636363647
+moments_m20	1902.1711229946523
+moments_m02	4629.2727272727279
+moments_ia	4629.9391547265968
+moments_ib	1901.5046955407836
+moments_m11_invar	-0.0012192617357191697
+moments_m20_invar	0.054395925619681783
+moments_m02_invar	0.13238218785989669
+moments_phi1	0.18677811347957848
+moments_phi2	0.0060878034949203245
+moments_m21	44.21536217792837
+moments_m12	959.57462323772472
+moments_m03	-0.89256198347675308
+moments_m30	-397.21856501472757
+moments_m21_invar	6.7615827460821093e-06
+moments_m12_invar	0.00014674183126563354
+moments_m03_invar	-1.3649400140609691e-07
+moments_m30_invar	-6.0744186258589552e-05
+moments_i1	8803851.0427807495
+moments_i2	-1409357267361.3003
+moments_i3	-3526904399.4955921
+moments_i4	2.4855723441108214e+17
+moments_psi1	0.007199565045017493
+moments_psi2	-2.6952871073611553e-11
+moments_psi3	-4.4106484324102661e-07
+moments_psi4	2.5419601399076351e-08
+orientation	-3.125963431657286
+dist_mean	6.8136943038140263
+dist_deviation	1.5417980940264913
+roundness	0.7737206828954073
+num_sides	2.8472366169217254
+row1	0
+column1	0
+row2	10
+column2	18
+width	19
+height	11
+ratio	0.57894736842105265
+rect2_phi	0
+rect2_len1	9
+rect2_len2	5
+inner_width	14
+inner_height	11
+SHAPE	rand1	10
+RUN	0	2	13
+RUN	1	0	12
+RUN	2	1	11
+RUN	3	1	10
+RUN	4	0	13
+RUN	5	1	13
+RUN	6	0	12
+RUN	7	0	11
+RUN	8	1	11
+RUN	9	2	11
+FEAT	rand1	64
+area	119
+row	4.420168067226891
+column	6.26890756302521
+circularity	0.58414048211116087
+compactness	1.4387790575197479
+connect_num	1
+holes_num	0
+contlength	46.384776310850242
+convexity	0.90839694656488545
+rectangularity	0.81512605042016806
+max_diameter	14.7648230602334
+anisometry	1.2644820930913621
+bulkiness	1.0484660557668939
+struct_factor	0.32576655273136668
+ra	7.0865046010171726
+rb	5.6042743821641086
+phi	0.10887028100883152
+euler_number	1
+area_holes	0
+inner_radius	5
+outer_radius	7.8824115301167001
+moments_m11	-60.445378151260513
+moments_m20	940.99159663865555
+moments_m02	1487.3949579831931
+moments_ia	1494.0017869420667
+moments_ib	934.38476767978193
+moments_m11_invar	-0.0042684399513636404
+moments_m20_invar	0.066449516039732759
+moments_m02_invar	0.10503459910904549
+moments_phi1	0.17148411514877826
+moments_phi2	0.0015616869539393527
+moments_m21	159.10535979097531
+moments_m12	-265.06298990184348
+moments_m03	167.77077889979552
+moments_m30	-16.950921545089386
+moments_m21_invar	9.4415636620031292e-05
+moments_m12_invar	-0.00015729256996036781
+moments_m03_invar	9.9557833355662888e-05
+moments_m30_invar	-1.0058944909702518e-05
+moments_i1	1395972.512605042
+moments_i2	-2081583709.4331863
+moments_i3	-69586912.393564522
+moments_i4	986599752555810.12
+moments_psi1	0.0069612786986050206
+moments_psi2	-3.6553104371577544e-12
+moments_psi3	-2.059201459187506e-07
+moments_psi4	1.4558761344299494e-08
+orientation	0.10887028100883152
+dist_mean	5.0712375849013931
+dist_deviation	0.89148442467308697
+roundness	0.82420771857991715
+num_sides	3.2078930837311619
+row1	0
+column1	0
+row2	9
+column2	13
+width	14
+height	10
+ratio	0.7142857142857143
+rect2_phi	0
+rect2_len1	6.5
+rect2_len2	4.5
+inner_width	9
+inner_height	10
+SHAPE	rand2	7
+RUN	0	1	11
+RUN	1	2	11
+RUN	2	2	11
+RUN	3	2	10
+RUN	4	2	9
+RUN	5	0	12
+RUN	6	2	11
+FEAT	rand2	64
+area	71
+row	3.0140845070422535
+column	6.154929577464789
+circularity	0.54032065294724529
+compactness	1.6098990055665359
+connect_num	1
+holes_num	0
+contlength	37.899494936611667
+convexity	0.85542168674698793
+rectangularity	0.86486486486486491
+max_diameter	12.083045973594572
+anisometry	1.4738327091313426
+bulkiness	1.0982987995398441
+struct_factor	0.61870869516150973
+ra	6.0483733033793197
+rb	4.1038397817511783
+phi	0.011858502966492645
+euler_number	1
+area_holes	0
+inner_radius	3.5
+outer_radius	6.6611687202997452
+moments_m11	-4.1549295774647881
+moments_m20	298.98591549295776
+moments_m02	649.29577464788736
+moments_ia	649.34504820231177
+moments_ib	298.93664193853328
+moments_m11_invar	-0.0008242272520263416
+moments_m20_invar	0.059310834257678587
+moments_m02_invar	0.12880297057089612
+moments_phi1	0.1881138048285747
+moments_phi2	0.0048318744116267404
+moments_m21	19.793096607815784
+moments_m12	70.118428883158089
+moments_m03	8.9506050386823119
+moments_m30	-17.633406070224169
+moments_m21_invar	5.5301727546277663e-05
+moments_m12_invar	0.0001959102371348131
+moments_m03_invar	2.5007907101716101e-05
+moments_m30_invar	-4.9267572302120273e-05
+moments_i1	194113.02816901411
+moments_i2	-28477700.807350233
+moments_i3	-2480625.3090768373
+moments_i4	3991904823086.7793
+moments_psi1	0.0076387322888640903
+moments_psi2	-8.7482550417819086e-12
+moments_psi3	-2.7274244494595879e-07
+moments_psi4	1.7271829499617331e-08
+orientation	-3.1297341506233005
+dist_mean	3.761556582655059
+dist_deviation	1.0561240257835895
+roundness	0.71923218418314083
+num_sides	2.5713341411160924
+row1	0
+column1	0
+row2	6
+column2	12
+width	13
+height	7
+ratio	0.53846153846153844
+rect2_phi	0
+rect2_len1	6
+rect2_len2	3
+inner_width	8
+inner_height	7
+SHAPE	rand3	9
+RUN	0	0	6
+RUN	1	0	9
+RUN	2	2	8
+RUN	3	2	7
+RUN	4	1	7
+RUN	5	0	6
+RUN	6	1	9
+RUN	7	1	8
+RUN	8	2	8
+FEAT	rand3	64
+area	68
+row	3.9852941176470589
+column	4.3088235294117645
+circularity	0.62833080628125859
+compactness	1.6506232569097488
+connect_num	1
+holes_num	0
+contlength	37.556349186104043
+convexity	0.81927710843373491
+rectangularity	0.64383561643835618
+max_diameter	11.313708498984761
+anisometry	1.1640266850761272
+bulkiness	1.1303837527000127
+struct_factor	0.31579685251930845
+ra	5.3367141531953877
+rb	4.5847008677866921
+phi	-1.1497977275677247
+euler_number	1
+area_holes	0
+inner_radius	3
+outer_radius	6.1596157113358858
+moments_m11	47.308823529411768
+moments_m20	462.98529411764707
+moments_m02	378.51470588235298
+moments_ia	484.16880519957112
+moments_ib	357.33119480042888
+moments_m11_invar	0.010231146957052718
+moments_m20_invar	0.10012657744758803
+moments_m02_invar	0.081858716670059034
+moments_phi1	0.18198529411764708
+moments_phi2	0.00075242020961441866
+moments_m21	-0.59385813148789168
+moments_m12	-62.558391003460187
+moments_m03	52.314446366782178
+moments_m30	-16.573961937716263
+moments_m21_invar	-1.8886695103802784e-06
+moments_m12_invar	-0.00019895682056362009
+moments_m03_invar	0.00016637761540422787
+moments_m30_invar	-5.2710798957218928e-05
+moments_i1	173008.61764705885
+moments_i2	17171792.2718536
+moments_i3	-1391198.0021499074
+moments_i4	2907913410862.7236
+moments_psi1	0.0080915567663680226
+moments_psi2	8.1231878988735014e-12
+moments_psi3	-2.0693147641949759e-07
+moments_psi4	2.022941996979191e-08
+orientation	1.9917949260220684
+dist_mean	3.5539286018302745
+dist_deviation	0.90781988722332174
+roundness	0.74455877173340113
+num_sides	2.688769210936063
+row1	0
+column1	0
+row2	8
+column2	9
+width	10
+height	9
+ratio	0.90000000000000002
+rect2_phi	0
+rect2_len1	4.5
+rect2_len2	4
+inner_width	5
+inner_height	9
+SHAPE	rand4	14
+RUN	0	0	9
+RUN	1	1	9
+RUN	2	1	8
+RUN	3	2	7
+RUN	4	2	6
+RUN	5	2	9
+RUN	6	1	9
+RUN	7	0	9
+RUN	8	2	8
+RUN	9	2	7
+RUN	10	0	6
+RUN	11	0	9
+RUN	12	2	9
+RUN	13	1	8
+FEAT	rand4	64
+area	111
+row	6.4594594594594597
+column	4.6396396396396398
+circularity	0.55860727248762865
+compactness	2.2515867424682399
+connect_num	1
+holes_num	0
+contlength	56.041630560342618
+convexity	0.81021897810218979
+rectangularity	0.81967213114754101
+max_diameter	15.264337522473747
+anisometry	1.6824885890735861
+bulkiness	1.1553334074896866
+struct_factor	0.94383527467690143
+ra	8.2873614823845525
+rb	4.9256568729228336
+phi	1.5548748364542826
+euler_number	1
+area_holes	0
+inner_radius	3.5
+outer_radius	8.1547158377181468
+moments_m11	-19.621621621621625
+moments_m20	1905.5675675675675
+moments_m02	673.58558558558559
+moments_ia	1905.8799994269816
+moments_ib	673.27315372617159
+moments_m11_invar	-0.00159253482847347
+moments_m20_invar	0.1546601385900144
+moments_m02_invar	0.054669717197109453
+moments_phi1	0.20932985578712385
+moments_phi2	0.010008229039050309
+moments_m21	-6.8341855368886399
+moments_m12	-28.249817384952678
+moments_m03	45.395016638259619
+moments_m30	-246.35938641344137
+moments_m21_invar	-4.9970975627845814e-06
+moments_m12_invar	-2.065602299520315e-05
+moments_m03_invar	3.3192444919908672e-05
+moments_m30_invar	-0.00018013586004809876
+moments_i1	1283177.8378378379
+moments_i2	160071959.66171274
+moments_i3	2321282.6829868504
+moments_i4	20526131330893.73
+moments_psi1	0.0084526898712019415
+moments_psi2	5.6374859679867845e-13
+moments_psi3	1.1180653283157868e-08
+moments_psi4	6.5125989766009635e-10
+orientation	1.5548748364542826
+dist_mean	4.9017497345638974
+dist_deviation	1.523085130651916
+roundness	0.68927725544367824
+num_sides	2.4510985087582551
+row1	0
+column1	0
+row2	13
+column2	9
+width	10
+height	14
+ratio	1.3999999999999999
+rect2_phi	1.5707963267948966
+rect2_len1	6.5
+rect2_len2	4.5
+inner_width	5
+inner_height	14
+SHAPE	rand5	14
+RUN	0	2	18
+RUN	1	1	18
+RUN	2	1	17
+RUN	3	2	16
+RUN	4	0	15
+RUN	5	0	18
+RUN	6	2	17
+RUN	7	0	16
+RUN	8	0	15
+RUN	9	0	18
+RUN	10	2	17
+RUN	11	2	16
+RUN	12	2	16
+RUN	13	1	15
+FEAT	rand5	64
+area	231
+row	6.3636363636363633
+column	8.8354978354978346
+circularity	0.59067512927066568
+compactness	1.758950687435153
+connect_num	1
+holes_num	0
+contlength	71.455844122715718
+convexity	0.91666666666666663
+rectangularity	0.8362068965517242
+max_diameter	21.400934559032695
+anisometry	1.2253705258126555
+bulkiness	1.0538173275272964
+struct_factor	0.29131669274261052
+ra	9.7442279762505493
+rb	7.952066555369659
+phi	0.12309584144764496
+euler_number	1
+area_holes	0
+inner_radius	7
+outer_radius	11.200467279516348
+moments_m11	-223.18181818181813
+moments_m20	3679.4545454545455
+moments_m02	5455.7489177489169
+moments_ia	5483.3612787690581
+moments_ib	3651.8421844344048
+moments_m11_invar	-0.0041824894245201198
+moments_m20_invar	0.06895400283830036
+moments_m02_invar	0.10224225403850971
+moments_phi1	0.17119625687681006
+moments_phi2	0.00117808053911313
+moments_m21	793.61707988981061
+moments_m12	-1440.6096025186921
+moments_m03	423.47583441091439
+moments_m30	354.94214876033402
+moments_m21_invar	6.4383571792409519e-05
+moments_m12_invar	-0.00011687197027245786
+moments_m03_invar	3.4355216738696217e-05
+moments_m30_invar	2.8795301784628935e-05
+moments_i1	20024370.030303027
+moments_i2	-6265781900162.75
+moments_i3	-12336775947.12632
+moments_i4	2.1198883609385979e+18
+moments_psi1	0.0070325194573794027
+moments_psi2	-1.4482898096178838e-11
+moments_psi3	-3.514939208122577e-07
+moments_psi4	2.1211980128339066e-08
+orientation	0.12309584144764496
+dist_mean	7.5390795162301698
+dist_deviation	1.1414486619899589
+roundness	0.84859575236835716
+num_sides	3.4423939720802967
+row1	0
+column1	0
+row2	13
+column2	18
+width	19
+height	14
+ratio	0.73684210526315785
+rect2_phi	0
+rect2_len1	9
+rect2_len2	6.5
+inner_width	14
+inner_height	14
+SHAPE	rand6	12
+RUN	0	2	17
+RUN	1	2	17
+RUN	2	1	16
+RUN	3	1	19
+RUN	4	1	19
+RUN	5	2	19
+RUN	6	0	19
+RUN	7	0	18
+RUN	8	0	17
+RUN	9	1	17
+RUN	10	0	17
+RUN	11	1	17
+FEAT	rand6	64
+area	213
+row	5.577464788732394
+column	9.305164319248826
+circularity	0.63874953302539983
+compactness	1.3513511758614178
+connect_num	1
+holes_num	0
+contlength	60.142135623730951
+convexity	0.95945945945945943
+rectangularity	0.82775119617224879
+max_diameter	20.248456731316587
+anisometry	1.5482994960418484
+bulkiness	1.0307276818269511
+struct_factor	0.59587515032905092
+ra	10.401939452813506
+rb	6.718299320903709
+phi	0.06105783191344314
+euler_number	1
+area_holes	0
+inner_radius	6
+outer_radius	10.624228365658293
+moments_m11	-204.53521126760566
+moments_m20	2415.9718309859154
+moments_m02	5749.1643192488264
+moments_ia	5761.6683382349001
+moments_ib	2403.4678119998416
+moments_m11_invar	-0.0045082591916860773
+moments_m20_invar	0.053251599792499625
+moments_m02_invar	0.12672010225591981
+moments_phi1	0.17997170204841945
+moments_phi2	0.0054789184579752655
+moments_m21	-467.7198968458635
+moments_m12	700.43933082060607
+moments_m03	483.62741078710542
+moments_m30	-185.43225550485795
+moments_m21_invar	-4.8400186477753938e-05
+moments_m12_invar	7.2482257985365711e-05
+moments_m03_invar	5.0046314098891483e-05
+moments_m30_invar	-1.9188740538834345e-05
+moments_i1	13847984.394366197
+moments_i2	-943051603870.74072
+moments_i3	-3687568612.0644741
+moments_i4	4.1306984387837459e+17
+moments_psi1	0.0067277237700574489
+moments_psi2	-4.906134201380231e-12
+moments_psi3	-1.8538854058539656e-07
+moments_psi4	1.008899374277482e-08
+orientation	-3.0805348216763502
+dist_mean	7.2395754733485171
+dist_deviation	1.4451805996797067
+roundness	0.80037771482596787
+num_sides	3.0209187828646278
+row1	0
+column1	0
+row2	11
+column2	19
+width	20
+height	12
+ratio	0.59999999999999998
+rect2_phi	0
+rect2_len1	9.5
+rect2_len2	5.5
+inner_width	15
+inner_height	12
+SHAPE	rand7	10
+RUN	0	2	19
+RUN	1	0	18
+RUN	2	2	17
+RUN	3	1	17
+RUN	4	0	17
+RUN	5	2	16
+RUN	6	1	19
+RUN	7	2	18
+RUN	8	1	18
+RUN	9	0	18
+FEAT	rand7	64
+area	176
+row	4.5284090909090908
+column	9.4034090909090917
+circularity	0.49753125723839686
+compactness	1.8403696957225033
+connect_num	1
+holes_num	0
+contlength	63.798989873223334
+convexity	0.89795918367346939
+rectangularity	0.92222222222222228
+max_diameter	21.023796041628639
+anisometry	1.7642295627644231
+bulkiness	1.0717364356271963
+struct_factor	0.89078910322526994
+ra	10.292075014648551
+rb	5.833750455083405
+phi	0.011544839759545617
+euler_number	1
+area_holes	0
+inner_radius	5
+outer_radius	11.01189802081432
+moments_m11	-36.51704545454546
+moments_m20	1497.8579545454543
+moments_m02	4660.357954545454
+moments_ia	4660.7795567147314
+moments_ib	1497.436352376177
+moments_m11_invar	-0.0011788818909654398
+moments_m20_invar	0.048355434999530419
+moments_m02_invar	0.15045060545407588
+moments_phi1	0.19880604045360628
+moments_phi2	0.010428982880194077
+moments_m21	251.51801394627964
+moments_m12	184.75238894628143
+moments_m03	71.353241218998619
+moments_m30	-57.412383780991377
+moments_m21_invar	4.613506019804916e-05
+moments_m12_invar	3.3888477616520089e-05
+moments_m03_invar	1.3088072807649951e-05
+moments_m30_invar	-1.0530950607837038e-05
+moments_i1	6979220.7386363614
+moments_i2	-2225946294.7782011
+moments_i3	-370345167.3403939
+moments_i4	23186288239635000
+moments_psi1	0.0072737147101617156
+moments_psi2	-7.8052713123021549e-14
+moments_psi3	-7.0797513860550789e-08
+moments_psi4	4.6194671651899302e-09
+orientation	0.011544839759545617
+dist_mean	6.743483082250556
+dist_deviation	1.7718552444034035
+roundness	0.73724924897237698
+num_sides	2.6531708816042778
+row1	0
+column1	0
+row2	9
+column2	19
+width	20
+height	10
+ratio	0.5
+rect2_phi	0
+rect2_len1	9.5
+rect2_len2	4.5
+inner_width	15
+inner_height	10
+SHAPE	rand8	14
+RUN	0	1	17
+RUN	1	2	16
+RUN	2	2	16
+RUN	3	0	16
+RUN	4	2	15
+RUN	5	2	14
+RUN	6	0	17
+RUN	7	1	16
+RUN	8	1	16
+RUN	9	2	16
+RUN	10	0	15
+RUN	11	1	14
+RUN	12	1	17
+RUN	13	2	17
+FEAT	rand8	64
+area	219
+row	6.5114155251141552
+column	8.5479452054794525
+circularity	0.61237227748566658
+compactness	1.8858758058971268
+connect_num	1
+holes_num	0
+contlength	72.041630560342611
+convexity	0.8902439024390244
+rectangularity	0.91479820627802688
+max_diameter	20.615528128088304
+anisometry	1.1317087028977808
+bulkiness	1.0695858248053016
+struct_factor	0.21045958642826101
+ra	9.1859117374241439
+rb	8.1168517250978951
+phi	0.039904026591586053
+euler_number	1
+area_holes	0
+inner_radius	6.5
+outer_radius	10.807764064044152
+moments_m11	-40.369863013698634
+moments_m20	3608.7214611872141
+moments_m02	4618.2465753424658
+moments_ia	4619.8583510141334
+moments_ib	3607.109685515547
+moments_m11_invar	-0.00084172271248928571
+moments_m20_invar	0.075242831908993016
+moments_m02_invar	0.096291707331841822
+moments_phi1	0.17153453924083484
+moments_phi2	0.00044588914506548977
+moments_m21	947.52442609620152
+moments_m12	205.77062613373386
+moments_m03	244.33252017263629
+moments_m30	-173.96167719605455
+moments_m21_invar	9.0210703549773607e-05
+moments_m12_invar	1.9590748736557533e-05
+moments_m03_invar	2.3262100625387914e-05
+moments_m30_invar	-1.656232267827718e-05
+moments_i1	16664335.803652966
+moments_i2	762828970571.95654
+moments_i3	-3638516147.6813335
+moments_i4	5.8546157183586304e+17
+moments_psi1	0.0072445522518750048
+moments_psi2	3.0059796062659245e-12
+moments_psi3	-1.5059671644552121e-07
+moments_psi4	1.0534480683974793e-08
+orientation	0.039904026591586053
+dist_mean	7.3588855896453689
+dist_deviation	1.1053519251847959
+roundness	0.84979357108906162
+num_sides	3.4553348029656643
+row1	0
+column1	0
+row2	13
+column2	17
+width	18
+height	14
+ratio	0.77777777777777779
+rect2_phi	0
+rect2_len1	8.5
+rect2_len2	6.5
+inner_width	13
+inner_height	14
+SHAPE	rand9	8
+RUN	0	0	10
+RUN	1	0	10
+RUN	2	1	9
+RUN	3	1	9
+RUN	4	2	12
+RUN	5	0	11
+RUN	6	0	11
+RUN	7	1	11
+FEAT	rand9	64
+area	86
+row	3.5930232558139537
+column	5.5232558139534884
+circularity	0.63051737733495217
+compactness	1.473080502338417
+connect_num	1
+holes_num	0
+contlength	39.899494936611667
+convexity	0.88659793814432986
+rectangularity	0.72727272727272729
+max_diameter	13.038404810405298
+anisometry	1.4044135158623372
+bulkiness	1.0823341008799261
+struct_factor	0.52004463995447847
+ra	6.4506348776755651
+rb	4.59311648942281
+phi	-0.15986649127949723
+euler_number	1
+area_holes	0
+inner_radius	4
+outer_radius	7.0192024052026492
+moments_m11	69.313953488372107
+moments_m20	464.75581395348837
+moments_m02	883.45348837209303
+moments_ia	894.62984198931542
+moments_ib	453.57946033626592
+moments_m11_invar	0.0093718163180600469
+moments_m20_invar	0.062838806645955703
+moments_m02_invar	0.11945017419849825
+moments_phi1	0.18228898084445394
+moments_phi2	0.003556170700566894
+moments_m21	-65.221200648999542
+moments_m12	147.59004867495929
+moments_m03	121.8626284478092
+moments_m30	-103.76852352623064
+moments_m21_invar	-0.00010254002894241944
+moments_m12_invar	0.00023203939381903369
+moments_m03_invar	0.00019159103671344851
+moments_m30_invar	-0.00016314369100555712
+moments_i1	405785.72093023255
+moments_i2	-2318095326.1709509
+moments_i3	-30896598.312425323
+moments_i4	100645303756261.47
+moments_psi1	0.007418275459185701
+moments_psi2	-1.0474825068210696e-10
+moments_psi3	-8.8801746625364428e-07
+moments_psi4	5.2882326262845614e-08
+orientation	2.981726162310296
+dist_mean	4.1875119079916105
+dist_deviation	0.9471939890333414
+roundness	0.77380506375977598
+num_sides	2.8477383258251883
+row1	0
+column1	0
+row2	7
+column2	12
+width	13
+height	8
+ratio	0.61538461538461542
+rect2_phi	0
+rect2_len1	6
+rect2_len2	3.5
+inner_width	8
+inner_height	8
+SHAPE	rand10	14
+RUN	0	1	19
+RUN	1	0	18
+RUN	2	1	17
+RUN	3	0	16
+RUN	4	2	19
+RUN	5	2	19
+RUN	6	2	19
+RUN	7	0	18
+RUN	8	0	18
+RUN	9	1	18
+RUN	10	0	17
+RUN	11	1	17
+RUN	12	0	16
+RUN	13	1	16
+FEAT	rand10	64
+area	250
+row	6.4000000000000004
+column	9.2319999999999993
+circularity	0.58352452994166726
+compactness	1.561574192613989
+connect_num	1
+holes_num	0
+contlength	70.041630560342611
+convexity	0.93283582089552242
+rectangularity	0.83199999999999996
+max_diameter	22.472205054244231
+anisometry	1.3185678716528375
+bulkiness	1.0501995311180594
+struct_factor	0.38475936055714755
+ra	10.497411519642407
+rb	7.9612219782693483
+phi	0.11523832084438511
+euler_number	1
+area_holes	0
+inner_radius	7
+outer_radius	11.736102527122116
+moments_m11	-334.20000000000005
+moments_m20	3999.9999999999995
+moments_m02	6848.5440000000008
+moments_ia	6887.2280382950685
+moments_ib	3961.3159617049319
+moments_m11_invar	-0.0053472000000000007
+moments_m20_invar	0.063999999999999987
+moments_m02_invar	0.10957670400000001
+moments_phi1	0.173576704
+moments_phi2	0.0021916061388636181
+moments_m21	-1070.9199999999969
+moments_m12	-1324.7312000000029
+moments_m03	688.29158400000995
+moments_m30	89.999999999996362
+moments_m21_invar	-6.8538879999999804e-05
+moments_m12_invar	-8.4782796800000182e-05
+moments_m03_invar	4.4050661376000637e-05
+moments_m30_invar	5.759999999999767e-06
+moments_i1	27282486.359999999
+moments_i2	-10779800950713.164
+moments_i3	-19092403130.844185
+moments_i4	4.505944317432962e+18
+moments_psi1	0.0069843165081600002
+moments_psi2	-1.1303440561695007e-11
+moments_psi3	-3.1280993289575113e-07
+moments_psi4	1.8899300274386343e-08
+orientation	0.11523832084438511
+dist_mean	7.9272476144813231
+dist_deviation	1.2971332940410136
+roundness	0.83637028170137651
+num_sides	3.3184042944767347
+row1	0
+column1	0
+row2	13
+column2	19
+width	20
+height	14
+ratio	0.69999999999999996
+rect2_phi	0
+rect2_len1	9.5
+rect2_len2	6.5
+inner_width	15
+inner_height	14
+SHAPE	rand11	8
+RUN	0	2	15
+RUN	1	1	14
+RUN	2	0	17
+RUN	3	2	17
+RUN	4	0	17
+RUN	5	1	16
+RUN	6	1	15
+RUN	7	2	14
+FEAT	rand11	64
+area	124
+row	3.475806451612903
+column	8.4032258064516121
+circularity	0.5187843418874154
+compactness	1.4513944741854443
+connect_num	1
+holes_num	0
+contlength	47.556349186104043
+convexity	0.96875
+rectangularity	0.8833333333333333
+max_diameter	17.11724276862369
+anisometry	2.0879890617788743
+bulkiness	1.0184433015946466
+struct_factor	1.1264984737715853
+ra	9.1615391942278723
+rb	4.3877333276940869
+phi	0.0073765106668206952
+euler_number	1
+area_holes	0
+inner_radius	4
+outer_radius	9.058621384311845
+moments_m11	-14.790322580645162
+moments_m20	596.92741935483878
+moments_m02	2601.8387096774195
+moments_ia	2601.9478126285785
+moments_ib	596.81831640368
+moments_m11_invar	-0.00096190963713873321
+moments_m20_invar	0.038822022590715322
+moments_m02_invar	0.16921427612366152
+moments_phi1	0.20803629871437684
+moments_phi2	0.017005840862000202
+moments_m21	-152.94146722164356
+moments_m12	-134.63683662851147
+moments_m03	398.48491155047464
+moments_m30	9.5771331945893508
+moments_m21_invar	-8.0215851275156273e-05
+moments_m12_invar	-7.0615305707109259e-05
+moments_m03_invar	0.00020900025990991126
+moments_m30_invar	5.0230843598891812e-06
+moments_i1	1552890.1129032259
+moments_i2	-7524741428.4732695
+moments_i3	-111663074.10155967
+moments_i4	1412917310492832.8
+moments_psi1	0.0065683151801943064
+moments_psi2	-8.7553745422418887e-12
+moments_psi3	-2.4771812477168875e-07
+moments_psi4	1.3258005937513207e-08
+orientation	0.0073765106668206952
+dist_mean	5.4244601639133823
+dist_deviation	1.7031774204308952
+roundness	0.6860190011604459
+num_sides	2.439049652252971
+row1	0
+column1	0
+row2	7
+column2	17
+width	18
+height	8
+ratio	0.44444444444444442
+rect2_phi	0
+rect2_len1	8.5
+rect2_len2	3.5
+inner_width	13
+inner_height	8
+SHAPE	rand12	7
+RUN	0	0	16
+RUN	1	0	16
+RUN	2	0	16
+RUN	3	0	15
+RUN	4	1	15
+RUN	5	1	14
+RUN	6	0	17
+FEAT	rand12	64
+area	114
+row	2.9561403508771931
+column	7.9473684210526319
+circularity	0.39782096669847899
+compactness	1.6808784208999752
+connect_num	1
+holes_num	0
+contlength	49.071067811865476
+convexity	0.92682926829268297
+rectangularity	0.93913043478260871
+max_diameter	18.027756377319946
+anisometry	2.3356281873531346
+bulkiness	1.063043775135899
+struct_factor	1.4828750055976929
+ra	9.49193854226856
+rb	4.063976703854288
+phi	-0.0060738205363317296
+euler_number	1
+area_holes	0
+inner_radius	3.5
+outer_radius	9.513878188659973
+moments_m11	12.736842105263161
+moments_m20	470.78070175438586
+moments_m02	2567.6842105263158
+moments_ia	2567.7615727707962
+moments_ib	470.70333950990539
+moments_m11_invar	0.00098005864152532788
+moments_m20_invar	0.036225046303046002
+moments_m02_invar	0.19757496233658939
+moments_phi1	0.2338000086396354
+moments_phi2	0.02603763746379481
+moments_m21	78.906740535549091
+moments_m12	-125.02770083102519
+moments_m03	279.44044321329477
+moments_m30	62.954447522314467
+moments_m21_invar	5.3259802297838665e-05
+moments_m12_invar	-8.4390136797169157e-05
+moments_m03_invar	0.000188614339643841
+moments_m30_invar	4.2492458895796863e-05
+moments_i1	1208653.9473684209
+moments_i2	1115812586.22387
+moments_i3	-33525817.06373623
+moments_i4	402956472280518.44
+moments_psi1	0.007156201644024693
+moments_psi2	3.0098353771716134e-12
+moments_psi3	-1.3398167766977683e-07
+moments_psi4	9.5346503423897854e-09
+orientation	-0.0060738205363317296
+dist_mean	5.3957363629089423
+dist_deviation	2.0103692838724272
+roundness	0.6274152129277496
+num_sides	2.2496297463588588
+row1	0
+column1	0
+row2	6
+column2	17
+width	18
+height	7
+ratio	0.3888888888888889
+rect2_phi	0
+rect2_len1	8.5
+rect2_len2	3
+inner_width	14
+inner_height	7
+SHAPE	rand13	9
+RUN	0	0	5
+RUN	1	1	8
+RUN	2	0	8
+RUN	3	1	7
+RUN	4	1	6
+RUN	5	2	6
+RUN	6	1	5
+RUN	7	0	5
+RUN	8	0	8
+FEAT	rand13	64
+area	61
+row	3.9344262295081966
+column	3.639344262295082
+circularity	0.54627473367520774
+compactness	1.8400390404895559
+connect_num	1
+holes_num	0
+contlength	37.556349186104043
+convexity	0.77215189873417722
+rectangularity	0.79710144927536231
+max_diameter	11.313708498984761
+anisometry	1.2278992575135332
+bulkiness	1.1968826201644596
+struct_factor	0.4696512806307922
+ra	5.3419169259652888
+rb	4.3504521183460474
+phi	1.4715939618979919
+euler_number	1
+area_holes	0
+inner_radius	3
+outer_radius	6.1568542494923806
+moments_m11	-14.44262295081967
+moments_m20	433.73770491803276
+moments_m02	290.06557377049182
+moments_ia	435.17516576969513
+moments_ib	288.62811291882952
+moments_m11_invar	-0.0038813821421176216
+moments_m20_invar	0.11656482260629744
+moments_m02_invar	0.077953661319669937
+moments_phi1	0.19451848392596738
+moments_phi2	0.0015510822852345609
+moments_m21	-54.369524321418979
+moments_m12	-21.876646062886294
+moments_m03	120.7030368180596
+moments_m30	189.34264982531579
+moments_m21_invar	-0.00023953337205060766
+moments_m12_invar	-9.6380957273455907e-05
+moments_m03_invar	0.00053177594960837952
+moments_m30_invar	0.00083417841063928601
+moments_i1	125603.78688524591
+moments_i2	269445135.94561279
+moments_i3	-4800068.8182667252
+moments_i4	5987457513210.3076
+moments_psi1	0.009071589575905566
+moments_psi2	3.7772175420865381e-10
+moments_psi3	-1.5273501742649905e-06
+moments_psi4	1.3759867743180981e-07
+orientation	-1.6699986916918013
+dist_mean	3.4567646596385608
+dist_deviation	1.0092175302469606
+roundness	0.70804563526390474
+num_sides	2.5243118086681551
+row1	0
+column1	0
+row2	8
+column2	8
+width	9
+height	9
+ratio	1
+rect2_phi	1.5707963267948966
+rect2_len1	4
+rect2_len2	4
+inner_width	4
+inner_height	9
+SHAPE	rand14	9
+RUN	0	0	12
+RUN	1	0	15
+RUN	2	2	14
+RUN	3	2	13
+RUN	4	2	12
+RUN	5	2	15
+RUN	6	0	14
+RUN	7	2	13
+RUN	8	2	13
+FEAT	rand14	64
+area	118
+row	3.9152542372881354
+column	7.398305084745763
+circularity	0.53608835926816956
+compactness	1.6955624227701465
+connect_num	1
+holes_num	0
+contlength	50.142135623730951
+convexity	0.87407407407407411
+rectangularity	0.81818181818181812
+max_diameter	15.811388300841896
+anisometry	1.516617198190233
+bulkiness	1.0748080944350313
+struct_factor	0.63007244077424063
+ra	7.8247328660545037
+rb	5.1593328068491475
+phi	-0.061849571418268058
+euler_number	1
+area_holes	0
+inner_radius	4.5
+outer_radius	8.4232428826698094
+moments_m11	62.98305084745764
+moments_m20	789.15254237288138
+moments_m02	1802.2796610169491
+moments_ia	1806.180110540849
+moments_ib	785.25209284898176
+moments_m11_invar	0.0045233446457524874
+moments_m20_invar	0.056675706863895531
+moments_m02_invar	0.12943691906183202
+moments_phi1	0.18611262592572755
+moments_phi2	0.0053760365876501731
+moments_m21	-210.98592358517678
+moments_m12	-402.85090491238111
+moments_m03	69.972134444123569
+moments_m30	46.703820741167192
+moments_m21_invar	-0.00012841254679469224
+moments_m12_invar	-0.00024518749781646438
+moments_m03_invar	4.2587201249959566e-05
+moments_m30_invar	2.8425387175153737e-05
+moments_i1	1418306.7118644067
+moments_i2	-38171172335.248032
+moments_i3	-248711448.77648655
+moments_i4	2951553354944979
+moments_psi1	0.0073154682353299052
+moments_psi2	-7.2931546937015413e-11
+moments_psi3	-7.8076749814874941e-07
+moments_psi4	4.7791268502510767e-08
+orientation	3.0797430821715253
+dist_mean	5.226790650512239
+dist_deviation	1.2349509869473723
+roundness	0.76372671692401839
+num_sides	2.7896950207941384
+row1	0
+column1	0
+row2	8
+column2	15
+width	16
+height	9
+ratio	0.5625
+rect2_phi	0
+rect2_len1	7.5
+rect2_len2	4
+inner_width	11
+inner_height	9
+SHAPE	rand15	7
+RUN	0	2	15
+RUN	1	2	14
+RUN	2	0	13
+RUN	3	1	16
+RUN	4	1	15
+RUN	5	1	14
+RUN	6	0	14
+FEAT	rand15	64
+area	101
+row	3.0594059405940595
+column	7.7227722772277225
+circularity	0.46922303463719744
+compactness	1.6178117125116833
+connect_num	1
+holes_num	0
+contlength	45.313708498984759
+convexity	0.91818181818181821
+rectangularity	0.91000000000000003
+max_diameter	16.278820596099706
+anisometry	2.1436119615932374
+bulkiness	1.0439252082453108
+struct_factor	1.2377705634033593
+ra	8.4819074404038624
+rb	3.9568296839040284
+phi	0.040386928770440457
+euler_number	1
+area_holes	0
+inner_radius	3.5
+outer_radius	8.6552920893429679
+moments_m11	-57.336633663366342
+moments_m20	397.64356435643566
+moments_m02	1814.2376237623762
+moments_ia	1816.5545341463544
+moments_ib	395.32665397245728
+moments_m11_invar	-0.0056206875466489892
+moments_m20_invar	0.038980841521070057
+moments_m02_invar	0.1778489975259657
+moments_phi1	0.21682983904703576
+moments_phi2	0.019410733266188251
+moments_m21	-3.8510930300949653
+moments_m12	170.97176747377699
+moments_m03	97.022840897952449
+moments_m30	-34.888344279972557
+moments_m21_invar	-3.7378329537629929e-06
+moments_m12_invar	0.00016594351308382404
+moments_m03_invar	9.4169413499503978e-05
+moments_m30_invar	-3.386228323564915e-05
+moments_i1	718132.42574257427
+moments_i2	-700688060.08509874
+moments_i3	-22777256.484296322
+moments_i4	131956763694152.78
+moments_psi1	0.0069011114587437953
+moments_psi2	-6.343237601041732e-12
+moments_psi3	-2.1244758359598352e-07
+moments_psi4	1.1827597698596156e-08
+orientation	0.040386928770440457
+dist_mean	4.9314007125481796
+dist_deviation	1.6662908232110627
+roundness	0.66210597752255096
+num_sides	2.3559272713552306
+row1	0
+column1	0
+row2	6
+column2	16
+width	17
+height	7
+ratio	0.41176470588235292
+rect2_phi	0
+rect2_len1	8
+rect2_len2	3
+inner_width	12
+inner_height	7
+SHAPE	rand16	7
+RUN	0	0	6
+RUN	1	1	5
+RUN	2	2	4
+RUN	3	2	7
+RUN	4	1	6
+RUN	5	0	5
+RUN	6	1	4
+FEAT	rand16	64
+area	37
+row	2.8918918918918921
+column	3.189189189189189
+circularity	0.63545306683748659
+compactness	1.6331714175654137
+connect_num	1
+holes_num	0
+contlength	27.556349186104047
+convexity	0.78723404255319152
+rectangularity	0.61904761904761907
+max_diameter	7.810249675906654
+anisometry	1.1700803278814429
+bulkiness	1.2025004155742927
+struct_factor	0.40702208053273958
+ra	4.0707682834522636
+rb	3.4790502724055137
+phi	1.3656022648304502
+euler_number	1
+area_holes	0
+inner_radius	2
+outer_radius	4.4840658961780182
+moments_m11	-8.2432432432432439
+moments_m20	151.56756756756758
+moments_m02	113.67567567567569
+moments_ia	153.28317836243826
+moments_ib	111.96006488080501
+moments_m11_invar	-0.0060213610250133267
+moments_m20_invar	0.1107140741910647
+moments_m02_invar	0.083035555643298536
+moments_phi1	0.19374962983436322
+moments_phi2	0.00091112754337323374
+moments_m21	-57.539079620160663
+moments_m12	-15.448502556610688
+moments_m03	26.230825420014664
+moments_m30	-20.796201607012506
+moments_m21_invar	-0.0011359461358687671
+moments_m12_invar	-0.00030498692193178464
+moments_m03_invar	0.00051785334373116428
+moments_m30_invar	-0.00041056209122880197
+moments_i1	17161.594594594597
+moments_i2	-18844373.529111262
+moments_i3	-616587.81160049734
+moments_i4	89755114606.683594
+moments_psi1	0.0091569478793948854
+moments_psi2	-3.9189025437929349e-09
+moments_psi3	-6.4950555095066216e-06
+moments_psi4	5.0447568773114815e-07
+orientation	1.3656022648304502
+dist_mean	2.2811481375401983
+dist_deviation	0.91642863086355519
+roundness	0.59825992193047306
+num_sides	2.1709713814090583
+row1	0
+column1	0
+row2	6
+column2	7
+width	8
+height	7
+ratio	0.875
+rect2_phi	0
+rect2_len1	3.5
+rect2_len2	3
+inner_width	3
+inner_height	7
+SHAPE	rand17	12
+RUN	0	2	11
+RUN	1	0	10
+RUN	2	0	13
+RUN	3	2	13
+RUN	4	1	12
+RUN	5	2	11
+RUN	6	1	11
+RUN	7	1	10
+RUN	8	1	13
+RUN	9	0	13
+RUN	10	1	12
+RUN	11	1	11
+FEAT	rand17	64
+area	140
+row	5.5714285714285712
+column	6.3642857142857139
+circularity	0.7257632880687952
+compactness	1.6095367928398543
+connect_num	1
+holes_num	0
+contlength	53.213203435596427
+convexity	0.88607594936708856
+rectangularity	0.87412587412587417
+max_diameter	15.264337522473747
+anisometry	1.0151664849673794
+bulkiness	1.0740167852541822
+struct_factor	0.090305844682452951
+ra	6.9704890865487465
+rb	6.8663506821471909
+phi	-0.290898069435643
+euler_number	1
+area_holes	0
+inner_radius	5
+outer_radius	8.1485600150408573
+moments_m11	13.857142857142851
+moments_m20	1654.2857142857142
+moments_m02	1696.4214285714286
+moments_ia	1700.5701336993275
+moments_ib	1650.1370091578151
+moments_m11_invar	0.00070699708454810464
+moments_m20_invar	0.084402332361516036
+moments_m02_invar	0.086552113702623903
+moments_phi1	0.17095444606413995
+moments_phi2	6.6209393248136212e-06
+moments_m21	-186.12244897959127
+moments_m12	100.9040816326535
+moments_m03	284.28581632653277
+moments_m30	-88.040816326529466
+moments_m21_invar	-6.7828880823466209e-05
+moments_m12_invar	3.677262450169588e-05
+moments_m03_invar	0.00010360270274290552
+moments_m30_invar	-3.2084845600047184e-05
+moments_i1	2806173.7142857141
+moments_i2	-10945617812.338326
+moments_i3	-178125424.51486886
+moments_i4	4037683483011446
+moments_psi1	0.0073047004224430293
+moments_psi2	-3.7840766342192501e-12
+moments_psi3	-1.6897780431895031e-07
+moments_psi4	9.9706593519186655e-09
+orientation	2.8506945841541502
+dist_mean	5.5464330377168141
+dist_deviation	0.87692385743601198
+roundness	0.84189408733996052
+num_sides	3.3726766353080233
+row1	0
+column1	0
+row2	11
+column2	13
+width	14
+height	12
+ratio	0.8571428571428571
+rect2_phi	0
+rect2_len1	6.5
+rect2_len2	5.5
+inner_width	9
+inner_height	12
+SHAPE	rand18	14
+RUN	0	1	17
+RUN	1	0	16
+RUN	2	2	15
+RUN	3	0	14
+RUN	4	2	17
+RUN	5	1	16
+RUN	6	0	15
+RUN	7	1	15
+RUN	8	1	14
+RUN	9	0	17
+RUN	10	1	17
+RUN	11	1	16
+RUN	12	1	15
+RUN	13	0	14
+FEAT	rand18	64
+area	221
+row	6.4705882352941178
+column	8.2036199095022617
+circularity	0.58993328104319009
+compactness	1.8510485856254273
+connect_num	1
+holes_num	0
+contlength	71.698484809834994
+convexity	0.90204081632653066
+rectangularity	0.84375
+max_diameter	21.400934559032695
+anisometry	1.1536229423636888
+bulkiness	1.0652123243523699
+struct_factor	0.22885337586144505
+ra	9.2976080463607556
+rb	8.0594860807038309
+phi	0.12439245926741255
+euler_number	1
+area_holes	0
+inner_radius	6.5
+outer_radius	11.200467279516348
+moments_m11	-146.1764705882353
+moments_m20	3607.0588235294117
+moments_m02	4757.8371040723987
+moments_ia	4776.1147249523092
+moments_ib	3588.7812026495012
+moments_m11_invar	-0.0029929049484702466
+moments_m20_invar	0.073853091122815087
+moments_m02_invar	0.097414817552310531
+moments_phi1	0.17126790867512562
+moments_phi2	0.00059098487246069485
+moments_m21	-123.85653446898846
+moments_m12	-304.76523822198624
+moments_m03	688.76317028726976
+moments_m30	-271.34948096885819
+moments_m21_invar	-1.1474720164451669e-05
+moments_m12_invar	-2.8235053075260671e-05
+moments_m03_invar	6.3810639240886069e-05
+moments_m30_invar	-2.5139241738323126e-05
+moments_i1	17140430.746606339
+moments_i2	98473946135.654266
+moments_i3	-355102331.20269799
+moments_i4	87191727537091888
+moments_psi1	0.00718542791737262
+moments_psi2	3.5432239663486102e-13
+moments_psi3	-1.3791376273820533e-08
+moments_psi4	1.4195813069614745e-09
+orientation	0.12439245926741255
+dist_mean	7.370889496478858
+dist_deviation	1.132647896084257
+roundness	0.84633497807485336
+num_sides	3.418375375471935
+row1	0
+column1	0
+row2	13
+column2	17
+width	18
+height	14
+ratio	0.77777777777777779
+rect2_phi	0
+rect2_len1	8.5
+rect2_len2	6.5
+inner_width	13
+inner_height	14
+SHAPE	rand19	12
+RUN	0	1	9
+RUN	1	0	8
+RUN	2	2	8
+RUN	3	1	11
+RUN	4	1	11
+RUN	5	2	10
+RUN	6	1	9
+RUN	7	1	8
+RUN	8	0	8
+RUN	9	1	8
+RUN	10	0	11
+RUN	11	0	11
+FEAT	rand19	64
+area	114
+row	5.7105263157894735
+column	5.1491228070175437
+circularity	0.58329161236796867
+compactness	1.872957255426823
+connect_num	1
+holes_num	0
+contlength	51.798989873223334
+convexity	0.82014388489208634
+rectangularity	0.82113821138211385
+max_diameter	14.866068747318506
+anisometry	1.2035924566633187
+bulkiness	1.1339922158706113
+struct_factor	0.36486447693678947
+ra	7.0375623350237921
+rb	5.8471306429867482
+phi	-1.5572497788213238
+euler_number	1
+area_holes	0
+inner_radius	4
+outer_radius	7.9636861918389856
+moments_m11	5.9210526315789629
+moments_m20	1411.4473684210527
+moments_m02	974.4649122807017
+moments_ia	1411.5275831513475
+moments_ib	974.38469755040694
+moments_m11_invar	0.0004556057734363622
+moments_m20_invar	0.10860629181448543
+moments_m02_invar	0.074981910763365786
+moments_phi1	0.18358820257785122
+moments_phi2	0.0011314293075540482
+moments_m21	-111.47553093259452
+moments_m12	418.04986149584511
+moments_m03	360.67713142505448
+moments_m30	-118.5041551246527
+moments_m21_invar	-7.5242808132998097e-05
+moments_m12_invar	0.00028217174886189345
+moments_m03_invar	0.00024344679025736291
+moments_m30_invar	-7.9986929260725771e-05
+moments_i1	1375370.8771929825
+moments_i2	-53270243148.83976
+moments_i3	-363830128.19819319
+moments_i4	4442452990957661.5
+moments_psi1	0.0081432997045530215
+moments_psi2	-1.4369318320966051e-10
+moments_psi3	-1.4540009828882429e-06
+moments_psi4	1.0511615731487239e-07
+orientation	-1.5572497788213238
+dist_mean	5.0171933102055704
+dist_deviation	1.1041175824406377
+roundness	0.77993321879889888
+num_sides	2.8849284740158629
+row1	0
+column1	0
+row2	11
+column2	11
+width	12
+height	12
+ratio	1
+rect2_phi	1.5707963267948966
+rect2_len1	5.5
+rect2_len2	5.5
+inner_width	7
+inner_height	12
+SHAPE	rand20	9
+RUN	0	0	8
+RUN	1	1	8
+RUN	2	1	11
+RUN	3	0	10
+RUN	4	2	10
+RUN	5	1	9
+RUN	6	1	8
+RUN	7	2	11
+RUN	8	0	10
+FEAT	rand20	64
+area	86
+row	4.0697674418604652
+column	5.2093023255813957
+circularity	0.62642452743937915
+compactness	1.8713211634238702
+connect_num	1
+holes_num	0
+contlength	44.970562748477143
+convexity	0.83495145631067957
+rectangularity	0.73333333333333339
+max_diameter	13.038404810405298
+anisometry	1.1621791617880004
+bulkiness	1.0969263240864575
+struct_factor	0.27482491586999158
+ra	5.9074432839627002
+rb	5.0830745191422677
+phi	-0.34331835387718967
+euler_number	1
+area_holes	0
+inner_radius	4
+outer_radius	7.0460858281435241
+moments_m11	61.744186046511622
+moments_m20	577.58139534883719
+moments_m02	728.23255813953483
+moments_ia	750.30455229457459
+moments_ib	555.50940119379754
+moments_m11_invar	0.0083483215314374831
+moments_m20_invar	0.07809375275133007
+moments_m02_invar	0.098463028412592593
+moments_phi1	0.17655678116392265
+moments_phi2	0.00069368528053355243
+moments_m21	-146.59221200649029
+moments_m12	66.083829096808927
+moments_m03	159.9491617090311
+moments_m30	35.081665765278331
+moments_m21_invar	-0.00023047060637190796
+moments_m12_invar	0.00010389624356473161
+moments_m03_invar	0.00025147025058961964
+moments_m30_invar	5.515499541750778e-05
+moments_i1	416801.23255813948
+moments_i2	-1898862491.2367425
+moments_i3	-30970574.964933924
+moments_i4	108664435517628.47
+moments_psi1	0.0076196529236079308
+moments_psi2	-8.5804290271127573e-11
+moments_psi3	-8.9014367312141443e-07
+moments_psi4	5.7095839723705674e-08
+orientation	2.7982742997126033
+dist_mean	4.1901461471173729
+dist_deviation	0.88091350263846513
+roundness	0.78976544690583339
+num_sides	2.9478974871673307
+row1	0
+column1	0
+row2	8
+column2	11
+width	12
+height	9
+ratio	0.75
+rect2_phi	0
+rect2_len1	5.5
+rect2_len2	4
+inner_width	7
+inner_height	9
+SHAPE	rand21	14
+RUN	0	1	12
+RUN	1	1	12
+RUN	2	0	12
+RUN	3	2	12
+RUN	4	0	11
+RUN	5	1	10
+RUN	6	0	9
+RUN	7	2	12
+RUN	8	1	11
+RUN	9	0	10
+RUN	10	2	10
+RUN	11	2	9
+RUN	12	1	9
+RUN	13	2	9
+FEAT	rand21	64
+area	147
+row	6.0068027210884356
+column	5.8639455782312924
+circularity	0.63460937479182633
+compactness	1.7870685847037269
+connect_num	1
+holes_num	0
+contlength	57.455844122715718
+convexity	0.88023952095808389
+rectangularity	0.76666666666666661
+max_diameter	16.401219466856727
+anisometry	1.2766082729307704
+bulkiness	1.075102515036729
+struct_factor	0.37248476494456617
+ra	8.0137815037482945
+rb	6.2774005728089746
+phi	1.3365839310627352
+euler_number	1
+area_holes	0
+inner_radius	4
+outer_radius	8.7248361074299119
+moments_m11	-205.8639455782313
+moments_m20	2310.9931972789113
+moments_m02	1497.2789115646253
+moments_ia	2360.1105041258215
+moments_ib	1448.1616047177149
+moments_m11_invar	-0.0095267687342418111
+moments_m20_invar	0.10694586502285675
+moments_m02_invar	0.069289597462382585
+moments_phi1	0.17623546248523933
+moments_phi2	0.0017810317766489279
+moments_m21	45.222638715350442
+moments_m12	-1254.2214817899953
+moments_m03	321.50446573187179
+moments_m30	1285.8368272479042
+moments_m21_invar	1.4236521730001779e-05
+moments_m12_invar	-0.0003948409886501673
+moments_m03_invar	0.00010121269883198446
+moments_m30_invar	0.00040479380355435936
+moments_i1	3417821.4149659849
+moments_i2	-9845665614368.2637
+moments_i3	-5922736308.7353544
+moments_i4	1.6339180883893344e+17
+moments_psi1	0.0073194766151843177
+moments_psi2	-2.0896412578365299e-09
+moments_psi3	-3.9930160351201376e-06
+moments_psi4	2.3590633224065671e-07
+orientation	1.3365839310627352
+dist_mean	5.6826415670319079
+dist_deviation	1.2031561912907014
+roundness	0.7882751926021756
+num_sides	2.938077307154225
+row1	0
+column1	0
+row2	13
+column2	12
+width	13
+height	14
+ratio	1.0769230769230769
+rect2_phi	1.5707963267948966
+rect2_len1	6.5
+rect2_len2	6
+inner_width	8
+inner_height	14
+SHAPE	rand22	11
+RUN	0	1	7
+RUN	1	0	6
+RUN	2	1	5
+RUN	3	2	5
+RUN	4	1	8
+RUN	5	0	7
+RUN	6	0	6
+RUN	7	0	6
+RUN	8	2	6
+RUN	9	0	6
+RUN	10	2	5
+FEAT	rand22	64
+area	69
+row	4.8550724637681162
+column	3.4637681159420288
+circularity	0.6087974709063807
+compactness	1.8267753564548985
+connect_num	1
+holes_num	0
+contlength	39.798989873223334
+convexity	0.80232558139534882
+rectangularity	0.83333333333333337
+max_diameter	11.401754250991379
+anisometry	1.5433788054404445
+bulkiness	1.1077946393384026
+struct_factor	0.70974676713543183
+ra	6.1279541137845399
+rb	3.9704796335049859
+phi	1.5138324547744066
+euler_number	1
+area_holes	0
+inner_radius	3
+outer_radius	6.2008771254956896
+moments_m11	-21.362318840579707
+moments_m20	646.55072463768113
+moments_m02	273.15942028985506
+moments_ia	647.76892295619268
+moments_ib	271.94122197134351
+moments_m11_invar	-0.0044869394750219928
+moments_m20_invar	0.1358014544502586
+moments_m02_invar	0.057374379392954228
+moments_phi1	0.19317583384321282
+moments_phi2	0.0062313366054540954
+moments_m21	-16.713715605964985
+moments_m12	-56.446544843520336
+moments_m03	35.069523209409887
+moments_m30	-70.680949380382572
+moments_m21_invar	-5.087749682950843e-05
+moments_m12_invar	-0.00017182647916349426
+moments_m03_invar	0.00010675361469369145
+moments_m30_invar	-0.00021515681269122786
+moments_i1	176155.07246376813
+moments_i2	67698284.596816793
+moments_i3	-1498607.9234115309
+moments_i4	3105816697089.5859
+moments_psi1	0.0077713915438916183
+moments_psi2	2.7674944390428432e-11
+moments_psi3	-2.0125393901914128e-07
+moments_psi4	1.8400762602479733e-08
+orientation	1.5138324547744066
+dist_mean	3.5909844965530771
+dist_deviation	1.0795537995493805
+roundness	0.69937107760124695
+num_sides	2.4896371783185285
+row1	0
+column1	0
+row2	10
+column2	8
+width	9
+height	11
+ratio	1.2222222222222223
+rect2_phi	1.5707963267948966
+rect2_len1	5
+rect2_len2	4
+inner_width	4
+inner_height	11
+SHAPE	rand23	11
+RUN	0	1	10
+RUN	1	0	10
+RUN	2	2	9
+RUN	3	0	9
+RUN	4	0	9
+RUN	5	0	9
+RUN	6	2	8
+RUN	7	0	11
+RUN	8	1	11
+RUN	9	0	10
+RUN	10	0	9
+FEAT	rand23	64
+area	110
+row	5.0909090909090908
+column	5.0545454545454547
+circularity	0.69507044458510325
+compactness	1.7348728092669594
+connect_num	1
+holes_num	0
+contlength	48.970562748477143
+convexity	0.88709677419354838
+rectangularity	0.86842105263157898
+max_diameter	14.142135623730951
+anisometry	1.0704658807882401
+bulkiness	1.0935232301751094
+struct_factor	0.17057930775179986
+ra	6.4020907744387214
+rb	5.9806584117604213
+phi	1.5530552970244524
+euler_number	1
+area_holes	0
+inner_radius	4
+outer_radius	7.5710678118654755
+moments_m11	-2.5454545454545325
+moments_m20	1127.0909090909092
+moments_m02	983.67272727272734
+moments_ia	1127.1360728142172
+moments_ib	983.62756354941928
+moments_m11_invar	-0.0002103681442524407
+moments_m20_invar	0.093148009015777619
+moments_m02_invar	0.081295266716754327
+moments_phi1	0.17444327573253193
+moments_phi2	0.00014066451903152081
+moments_m21	72.935537190082513
+moments_m12	206.82314049586779
+moments_m03	85.017520661156624
+moments_m30	-213.47107438016496
+moments_m21_invar	5.4797548602616464e-05
+moments_m12_invar	0.00015538928662349195
+moments_m03_invar	6.3874921608682658e-05
+moments_m30_invar	-0.00016038397774617954
+moments_i1	1108682.1090909094
+moments_i2	-6133046775.3417969
+moments_i3	-89970593.693331316
+moments_i4	830599707201512.25
+moments_psi1	0.0075724479823161628
+moments_psi2	-2.3645550279904588e-11
+moments_psi3	-4.6169140555769392e-07
+moments_psi4	2.9112013028516086e-08
+orientation	1.5530552970244524
+dist_mean	4.7706369652671503
+dist_deviation	0.99550135390497374
+roundness	0.79132737176339996
+num_sides	2.9583005636022448
+row1	0
+column1	0
+row2	10
+column2	11
+width	12
+height	11
+ratio	0.91666666666666663
+rect2_phi	0
+rect2_len1	5.5
+rect2_len2	5
+inner_width	7
+inner_height	11

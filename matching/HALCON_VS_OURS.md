@@ -35,13 +35,16 @@
 | 细化 | `IPThinning`（CIPSkel.c） | `regionMorphology::Thinning` 逐像素复刻 | **一致**（117 组输入 0 差异） |
 | 滞后 | low 阈值 NMS → 细化 → high→low 8 邻域生长 | 同序 | **一致** |
 | min_size 过滤 | 细化后 8 连通段面积 `< (min_size>>L)` 或无 high 像素的段丢弃（`sub_1823D7100`，`sub_1823F3820` 自动估） | 同（`autoMinSizeFromThin` + `filterSmallSegments`） | **bigModel2 逐层点数完全一致**；wire 的 auto Contrast 17/18、min_size 5 也已一致 |
-| 点缩减 | `Optimization` 按细化面积选 stride 1/2/3/4；**每条 XLD 链**取下标 0,s,2s,…，`L%s≠0` 补最后一点，梯度 0 不输出；写表后 LCG（seed 0、5n 次交换）随机置换 | 同规则；链生成按 `gen_contours_skeleton_xld` 语义复刻（6 个 junction 3×3 模板、端点/junction 起点、方向评分走法、junction 度数补齐、闭环首点重复） | **wire 98 链/777 点、pcb_focus 114 链/3256 点逐像素多重数完全一致；red=2/red=4 缩减点数 1694/934（wire 315）完全一致；合成圆 832/211 点与置换后顺序一致** |
-| 模型点坐标 | XLD 轮廓，像素中心 `+0.5`；3 度分叉点重复 3 次；无分叉闭合轮廓的首点重复 1 次 | 同（含闭环首点） | **一致**（bigModel2 609/304/151/75/36/16、U.png 192/90/40 完全相同） |
+| 点缩减 | `Optimization` 按细化面积选 stride 1/2/3/4；**每条 XLD 链**取下标 0,s,2s,…，`L%s≠0` 补最后一点，梯度 0 不输出；写表后 LCG（seed 0、5n 次交换）随机置换 | 同规则；链生成按 `gen_contours_skeleton_xld` 语义复刻（两步预处理：孔洞填补 + 按行优先删除 8 连通冗余像素；6 个 junction 3×3 模板；线性游标 + 固定优先级预走起点选择；普通/junction 起点两套方向评分；junction 度数补齐、闭环首点重复） | **pcb_focus L0 114 链/3256 点、L1 103 链/1515 点与 HALCON 总点数一致，L0 的 114 条链逐点顺序完全一致（此前 12 条方向相反）；预处理点集在 16 个合成骨架上逐像素一致；red=2/red=4 缩减点数 1694/934（wire 315）完全一致；合成圆 832/211 点与置换后顺序一致** |
+| 点表置换 | `sub_1823ED540`：下标数组 0..n-1 做 5n 次 LCG 交换，写表循环按 `out[perm[k]]=emitted[k]` 写槽位 | 2026-11-12 起同槽位语义（此前直接交换点数组 = 逆置换） | **U.png L2 34/40、L1 80/90 与 HALCON dump 同索引**（位置差 ≤0.06px）；L0 因链遍历方向相反仍 0/192（见 GAP 第四十五轮） |
+| 模型点坐标 | XLD 轮廓，像素中心 `+0.5`；第 l 层相对 `(centerRow+0.5)/2^l − 0.5`；3 度分叉点重复 3 次；无分叉闭合轮廓的首点重复 1 次 | 同（含闭环首点） | **一致**（bigModel2 609/304/151/75/36/16、U.png 192/90/40 完全相同；U.png 的 L1/L2 点与 HALCON dump 均值差 0.003px，2026-11-12 修正了此前 0.25/0.375px 的层原点偏差） |
+| 候选早停 | SIMD 内核按 **8 点/组**检查：组内**所有** lane 都低于阈值才停止整组，单个 lane 中途低、后来恢复仍算分（`Greediness.analysis.md` §4.4） | 同（2026-11-12 由“逐 lane 永久淘汰”改为组级判定） | **阈值 s=MinScore·(0.9+0.1·Greediness)^(层数−1) 与 HALCON 探针逐值一致**（U.png 0.9 → s=0.88209） |
 | auto Contrast | 阈值稳定性扫描（`sub_1823EDC80`） | 逐行复刻（含空候选的梯度 std 兜底） | **low/high/min_contrast 25/25 逐值一致**（`--min-contrast auto` 口径；2026-11-11） |
 | Contrast 数值语义 | 单值 `v` → `lo=hi=v`；`[low,high]` 分别使用；第三项 `min_size`；数值 0 是**字面零阈值**（不是 auto） | 同（2026-11-10 起；`contrastAuto` 显式区分，UI 仍保留 0=auto 的界面约定） | **探针逐项一致**（bigModel2：auto 52/102/min_size 10；26→lo=hi=26，952 vs 我们 946；52→644 vs 643；[30,60]→30/60） |
 | auto MinContrast | `IPEstimateNoise`（foerstner → immerkaer）+ `round(2.5σ)` | 逐行复刻 | **25/25 一致** |
 | auto NumLevels | `IPEstimateShapeModelLevels`：尺度预处理 + 逐层区域 + 像素中心放大 + chamfer DT + 椭圆轴判据 | 已逐行复刻（`estimateHalconLevelsImage`） | **8/8 模板一致**（含 cap 0.8、brake 0.3） |
-| auto AngleStep | `acos(1−2/R²)`，钳制 ≤ π/16 | 同式（`autoAngleStep`） | **一致**（cap 0.007257 vs 0.007255） |
+| auto AngleStep | **逐层** `acos(1−2/R_l²)`（R_l 为该层区域像素半径；数组本身**无 π/16 上限**，仅自检视图偏移的逐层放大截断 π/16）；之后 `sub_1823E7D60` 的 0.85 视图自检可把数组**所有层**整体减半 | 同式逐层（`angleAutoL[]`）+ 0.85 自检（角度轴，2026-11-13 启用）；角度上层模型网格仍按 2× 递推（find 侧粗层限制，见 GAP 第四十八轮） | **27/27 决策一致**（仅 brake/wire/U/1113 减半）；步长与 HALCON `angleStepOut[l]` 逐位相同（U 0.036353625、1113 0.033870749；test_scaled/model1 全层一致） |
+| auto ScaleStep/AnisoStep | **逐层** `2/R_l`（均匀）、`√2/rowR_l`/`√2/colR_l`（aniso）；0.85 自检可整体减半 | 同式逐层（`scaleAutoL/anisoAutoL`，2026-11-13 改用逐层半径，逐位一致）；scale/aniso 的 0.85 自检**未启用**（EA800 语义下决策 22/25，最后一环是变换的边界外推与 Sobel 边界语义） | 步长公式逐位一致；减半尚未复刻 |
 | 视图生成 | 默认 **no_pregeneration**：查找时按 (angle,scale,aniso) 逐点旋转构造；`IPShapeModelGenerateView`（变换图像+重提取）只用于预生成/每层 9 个校验视图 | 查找期旋转模型点（`makeView`） | **架构相同**；±1 档角/±1px 角点的取整与打分仍待闭环（见 GAP 第三十一轮） |
 | 视图点记录 | 16B：整数偏移 + float 法向，偏移 `cvtps(x−0.5)`（两轴 floor） | 整数偏移（**两轴 floor**，配合模型点 +0.5）+ float 法向 | **取整一致**；±1 档角样本仍有位置耦合，见 GAP 第三十一轮 |
 | 搜索侧梯度 | 两平面 **int32**，stride=width，RL + `vmaskmovps`，内核里 `vcvtdq2ps` | 两平面 **float32**，padded，replicate 边界 | **数值等价，内存布局不同** |
@@ -50,6 +53,7 @@
 | Metric | 0 有符号、1 取 `\|Σ\|`、2/3 逐点 `\|·\|` | 同 | **一致** |
 | 贪心早停 | `thr(k)=min(k·s, k·e+(s−1)n)`，每 8 点 | 同式 | **一致** |
 | 顶层扫描 | 按行/RL 段扫描，分数图取局部极大 | 按视角逐行扫 + 3×3 局部极大 | **结构等价** |
+| 查询范围→层网格索引 | `IPComputeLevelRanges`：请求子区间映射到模型该层网格索引；单视图层（n=1）clamp 到 0 | 同（2026-11-13 修复：此前单视图层在非零 extent 请求下返回空列表） | **一致**（1113“7”模板 + NumLevels=3 + 0..5°：修复前 0 命中，修复后 2 个、score 0.9987） |
 | 候选管理 | `HMatchInfoList`（136B/条），每层插入排序 | `vector<Pose>` + 排序 + 按位置轮转 | **策略不同** |
 | 逐层细化 | 5×5 位置（粗层×2 ±2）、角度 ±1 档（环形回绕）、尺度 ±1 档 | 同位置/角度/尺度，角度越界跳过 | **基本一致** |
 | 亚像素 | **两级**：① 27/81/243 个离散分数 + 二次曲面 LU 解（0x23D92C0）；② 模型轮廓点到图像边缘的边缘搜索 + 稳健刚体 LSQ（0x23C2820，阈值 = MinContrast，每候选一轮）；输出分数不变 | ①②均复刻（第②级 `stage2Refine`，2026-11-10）；②只做未缩放/非 aniso 的 3 元刚体路径 | **①一致；②未缩放模型一致（逐点边缘位精确），缩放/aniso 的 4/5 元路径未复刻**（见 GAP 第三十五轮） |
@@ -190,18 +194,44 @@ min_size 的自动值来自 `sub_1823F3820`（0x23F3820）：对 L0 细化区域
   本实现已逐行复刻（`halconAngleLevel0`）：`create_shape_model(-3.14,6.28)`
   得到与 HALCON 相同的 `start=-π, extent=2π, step=2π/70`。
 - ScaleStep/AnisoStep：估计公式同样是 `2/√R_l²`、`√2/√rowR_l²`、
-  `√2/√colR_l²`（R_l 为第 l 层区域像素半径），但模型头的 auto 值会被
+  `√2/√colR_l²`（R_l 为第 l 层**区域像素**半径），但模型头的 auto 值会被
   **覆盖为第 0 层离散后的有效步长**（`IPMatchShape.c:29201-29204`），
-  因此公布值呈 `range/n` 的量化（razors 0.1 等）。此外
-  `sub_1823E7D60`（0x23e7d60）会对每个自动轴做**视图质量校验**：
-  在名义位姿 **±半个离散步**（相邻离散视图的中点，`step0·2^(l−1)`）生成
-  视图，与层图像自匹配分数 < 0.85 时该轴步长数组整体减半
-  （brake_part01 在 L1 就触发，wire L3、wafer L4、pcb/bigModel1 L5、
-  model1 L6）。视图由 `IPBImageTransform` **变换模板图像后重提取**生成
-  （记录里的点是 16.16 定点 + 方向、ref≈(-0.5,-0.5)）。我们的重提取
-  尝试仍未能复现触发矩阵，**已回退**；本实现 scale/aniso 仍用模型点
-  半径、不减半（见 HALCON_GAP_AND_SPEEDUP 第三十轮）。角度轴的校验
-  未触发时两者一致。
+  因此公布值呈 `range/n` 的量化（razors 0.1 等）。2026-11-13 起本实现的
+  auto ScaleStep/AnisoStep 也改用**第 0 层区域像素**到取整原点的整体/
+  行向/列向最大距离（与角度同源）；此前用最终模型点，会因亚像素/点缩减
+  略偏小。
+- **auto 步长 0.85 自检**（`sub_1823E7D60`，0x23e7d60）：在名义位姿
+  **±半个离散步**（`v365/v366/v367[0]=各轴步长/2`，逐层 ×2，角度截断
+  π/16）生成视图。每个视图由 `sub_1823EA800` 调 `IPBImageTransform` 把
+  **该层图像**变换到填充画布（a9=6 double 内部仿射 `[s,0,tr|0,s,tc]`，
+  a3/a4=源高/宽，a7/a8=画布高/宽），同时得到变换写出的**有效像素区域 V**
+  （RL 区域，每行一个 run）；`HRLRegionTransform` 把该层 **pyramid
+  region**（输入区域，不是建模细化区域）变换为 R_t。记录管线（反编译
+  39415-40660）：阈值域 = `erode(V,3×3) ∩ R_t`；Sobel 域 =
+  `erode(V,3×3) ∩ dilate(R_t,2r+1)`；先按 a9 阈值，再 NMS、细化，按段
+  做 a10 滞后、丢弃面积 < a11 的段，得到视图记录。a9/a10/a11 运行时实测
+  = 模型 Contrast 的 low/high 与 **level-0 min_size**（所有层传同一值）。
+  分数 = Σ(记录单位梯度 · 中心平面梯度)/|g_center| ÷ 记录数；中心平面
+  （源图 Sobel）**只在 `erode(V,3×3) ∩ R_t` 内有效，其外为 0**，因此
+  落在未计算区域的记录计入分母但贡献 0；|g_center|≤MinContrast 的项也
+  记 0。任一层任一方向 <0.85 时该轴 auto 步长数组整体 ×0.5。
+  **角度轴已复刻并验证**（2026-11-13）：27 个普通模型（25 模板 + U.png +
+  1113 的“7”）中仅 brake/wire/U/1113 减半，其余 23 个不减半，本实现
+  **27/27 一致**；减半后的 step0 与 HALCON 的 `angleStepOut[0]` 逐位相同
+  （U 0.036353625、1113 0.033870749、brake 0.003578701、wire 0.010460076）。
+  **scale/aniso 轴已默认启用**（2026-11-14）：第五十轮闭环仿射插值核
+  （n=1 双线性、n>1 为 n×n 子样本抗混叠，每子样本取整后 `(Σ+N/2)/N`）；
+  第五十一/五十二轮闭环区域语义：V=变换后的图像矩形，R_t=变换后的
+  **pyramid region（图像域，PNG alpha 即 domain）**，阈值域=
+  `erode(V,3)∩R_t`，Sobel 域=`erode(V,3)∩dilate(R_t,2r+1)`；norm 只在
+  Sobel 域内计算（域外为 0，NMS 邻域按 0 比较）。评分平面的有效域是
+  `erode(V_center,3)`（图像内缩 1，不按 alpha 域裁剪）。第五十三轮
+  逐行复刻 auto min_size（`sub_1823F3A25` 的 3% 面积分位 + 去重回退，
+  cap 7→4、pcb 18、model2 4、wafer_mirror 130 全对）。
+  逐视图分数：test_scaled/model1 L3 **0.4938/0.6770** vs
+  0.493704/0.676945；cap L4 四值与栈帧数组逐位相同。25 模板决策审计
+  **scaled 25/25、aniso 25/25**，角度仍 27/27；221 套件启用前后逐案
+  0 变化。
 
 ### 2.5 auto Optimization
 
@@ -755,6 +785,33 @@ NMS/细化/滞后、点表、归一化点积、贪心早停、二次曲面 LSQ �
 我们用查找期解析旋转 + 连续重打分；HALCON 用 int32 梯度和 RL 掩码，
 我们用 float32 padded 梯度；候选管理与结果 NMS 仍是简化版。
 auto NumLevels（含低尺度预处理）与 min_size 已逐行复刻并在 8 个模板上
-逐层对齐。在 221 案例上，当前实现 recall 71.88%、mean pos 0.44px、
-mean angle 0.56°（含 Dst10 旋转对称歧义）、0 error；
-cap_s090/r25 的宽尺度范围、复杂分叉簇的 XLD 链拆分仍是未闭环项。
+逐层对齐。2026-11-12 修正了点表 LCG 的槽位写语义（此前直接交换点数组，
+得到的是 HALCON 的逆置换）：U.png 的 L2/L1 点表与 HALCON dump 同索引
+**34/40、80/90**（修正前 3/40、2/90），用户 U.png + M12 在 MinScore 0.9
+下双实例全中（HALCON 的 2 个实例位置差 ≤0.014px）。
+2026-11-13 起 auto **角度步长的 0.85 自检**也已复刻（变换层图 + 区域位图
++ 带符号 cos 均值）：27 个普通模型的减半决策 **27/27 与 HALCON 一致**，
+减半后的 step0 与 `angleStepOut[0]` 逐位相同。
+同一轮把 auto 步长改为**逐层独立**：每层用该层区域半径
+`acos(1-2/R_l²)`/`2/R_l`/`√2/行|列半径`，探针 dump 与本实现逐位一致
+（scale/aniso 模型行/列全层亦然）；自检减半是整轴所有层 ×0.5。
+scale/aniso 轴的自检：用“栈帧分数数组 oracle”（聚合前读 sub_1823E7D60
+的 6 个分数/层）与记录/平面 dump **逐位验证了分数公式**（同像素单位
+梯度、中心平面只在 `erode(V_center,3)` 内有效、MinContrast 门限、
+分母=全部视图记录数），并按 EA800 的区域语义（填充画布 + 有效域腐蚀 +
+中心平面 1px 内缩判有效）移植；逐视图分数与 HALCON 栈帧数组逐位相同
+（cap L4 四值 0.979719/0.977264/0.938662/0.865407），三套自检审计
+**scaled 25/25、aniso 25/25、角度 27/27**，自 2026-11-14 起
+scale/aniso 自检在建模时**默认启用**（触发时该轴 auto 步长全层 ×0.5，
+a11 用 level-0 min_size）。
+在 221 案例上，当前实现 recall **77.76%**、mean pos **0.31px**、
+mean angle **1.44°**（被 Dst10 的 180° 对称配对拉高，其余多数 <0.5°）、
+matched 423、accurate 378、0 error；仍未闭环：scale/aniso 自检的仿射
+简单路径边界语义（IPBImageTransform 的越界外推 + Sobel 边界）、
+find 侧粗候选语义（HALCON 同位置保留相邻角度索引、细化每层用候选记录
+角度经 sub_1823BF4E0 映射后 ±1；本实现按 dj≤1 去重并用上一层选中角度
+映射。两项一起改可让 wire 00 的前三匹配与 golden 完全一致
+0.9813/0.9505/0.9331，但 221 整体回退，需专轮闭环，见 GAP 第五十六轮）、
+U.png L0 的 junction 起点分支（emitted 链序整体逆序）、
+cap_s090/r25 的宽尺度范围、pcb L1 的 junction 链分组（10/108 组）、
+pcb L0 细化掩膜差异。

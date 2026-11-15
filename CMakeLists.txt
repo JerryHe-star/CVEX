@@ -40,7 +40,7 @@ set(SBM_SOURCES
     matching/shapeMatch.cpp
     matching/planarDeformMatch.cpp
     matching/nccMatch.cpp
-    matching/regionMorphology.cpp
+    vision/src/morphology/regionMorphology.cpp
     matching/templateMask.cpp
     ncc/ncc_geometry.cpp
     ncc/ncc_template.cpp
@@ -64,6 +64,7 @@ add_library(shape_based_matching STATIC ${SBM_SOURCES})
 target_include_directories(shape_based_matching PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/MIPP
+    ${CMAKE_CURRENT_SOURCE_DIR}/vision/src/morphology
     ${EIGEN3_INCLUDE_DIR}
     ${OpenCV_INCLUDE_DIRS})
 

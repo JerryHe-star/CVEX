@@ -1,0 +1,2750 @@
+#include "region_primitives.h"
+
+#include "region_bridge.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <map>
+#include <memory>
+#include <stdexcept>
+
+#include <opencv2/imgproc.hpp>
+
+namespace hv {
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kEps = 1e-9;
+
+struct Pt
+{
+    double x = 0.0; // col
+    double y = 0.0; // row
+};
+
+double dist2(const Pt& a, const Pt& b)
+{
+    const double dx = a.x - b.x;
+    const double dy = a.y - b.y;
+    return dx * dx + dy * dy;
+}
+
+// ---------------------------------------------------------------- MEC
+
+Pt circleCenter2(const Pt& a, const Pt& b)
+{
+    return {0.5 * (a.x + b.x), 0.5 * (a.y + b.y)};
+}
+
+bool inside(const Pt& c, double r2, const Pt& p)
+{
+    return dist2(c, p) <= r2 + 1e-7;
+}
+
+// 三点外接圆；退化时返回最大两点圆。
+void circleFrom3(const Pt& a, const Pt& b, const Pt& c, Pt& center,
+                 double& r2)
+{
+    const double ax = a.x, ay = a.y, bx = b.x, by = b.y, cx = c.x, cy = c.y;
+    const double d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+    if (std::abs(d) < 1e-12)
+    {
+        // 共线：取最远两点
+        const double ab = dist2(a, b), ac = dist2(a, c), bc = dist2(b, c);
+        if (ab >= ac && ab >= bc)
+        {
+            center = circleCenter2(a, b);
+            r2 = ab * 0.25;
+        }
+        else if (ac >= bc)
+        {
+            center = circleCenter2(a, c);
+            r2 = ac * 0.25;
+        }
+        else
+        {
+            center = circleCenter2(b, c);
+            r2 = bc * 0.25;
+        }
+        return;
+    }
+    const double ux = ((ax * ax + ay * ay) * (by - cy) +
+                       (bx * bx + by * by) * (cy - ay) +
+                       (cx * cx + cy * cy) * (ay - by)) /
+                      d;
+    const double uy = ((ax * ax + ay * ay) * (cx - bx) +
+                       (bx * bx + by * by) * (ax - cx) +
+                       (cx * cx + cy * cy) * (bx - ax)) /
+                      d;
+    center = {ux, uy};
+    r2 = dist2(center, a);
+}
+
+// 最小包围圆（像素中心）。
+CircleParams mec(std::vector<Pt> pts)
+{
+    if (pts.empty())
+        return {0.0, 0.0, 0.0};
+    // 固定洗牌，保证可复现
+    uint32_t state = 12345u;
+    for (size_t i = pts.size(); i > 1; --i)
+    {
+        state = state * 1664525u + 1013904223u;
+        size_t j = size_t(state % i);
+        std::swap(pts[i - 1], pts[j]);
+    }
+    Pt c{0.0, 0.0};
+    double r2 = -1.0;
+    for (size_t i = 0; i < pts.size(); ++i)
+    {
+        if (r2 >= 0.0 && inside(c, r2, pts[i]))
+            continue;
+        c = pts[i];
+        r2 = 0.0;
+        for (size_t j = 0; j < i; ++j)
+        {
+            if (inside(c, r2, pts[j]))
+                continue;
+            c = circleCenter2(pts[i], pts[j]);
+            r2 = dist2(c, pts[i]);
+            for (size_t k = 0; k < j; ++k)
+            {
+                if (inside(c, r2, pts[k]))
+                    continue;
+                circleFrom3(pts[i], pts[j], pts[k], c, r2);
+            }
+        }
+    }
+    return {c.y, c.x, std::sqrt(std::max(0.0, r2))};
+}
+
+// ---------------------------------------------------------------- 凸包
+
+double cross(const Pt& o, const Pt& a, const Pt& b)
+{
+    return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+}
+
+std::vector<Pt> hull(std::vector<Pt> pts)
+{
+    if (pts.size() <= 1)
+        return pts;
+    std::sort(pts.begin(), pts.end(), [](const Pt& a, const Pt& b) {
+        return a.x < b.x || (a.x == b.x && a.y < b.y);
+    });
+    pts.erase(std::unique(pts.begin(), pts.end(), [](const Pt& a, const Pt& b) {
+                  return a.x == b.x && a.y == b.y;
+              }),
+              pts.end());
+    if (pts.size() <= 2)
+        return pts;
+    std::vector<Pt> h(2 * pts.size());
+    size_t k = 0;
+    for (size_t i = 0; i < pts.size(); ++i)
+    {
+        while (k >= 2 && cross(h[k - 2], h[k - 1], pts[i]) <= 0)
+            --k;
+        h[k++] = pts[i];
+    }
+    const size_t lower = k + 1;
+    for (size_t i = pts.size() - 1; i-- > 0;)
+    {
+        while (k >= lower && cross(h[k - 2], h[k - 1], pts[i]) <= 0)
+            --k;
+        h[k++] = pts[i];
+    }
+    h.resize(k - 1);
+    return h;
+}
+
+double wrapPiHalfOpen(double phi)
+{
+    // (-pi/2, pi/2]
+    while (phi <= -0.5 * kPi)
+        phi += kPi;
+    while (phi > 0.5 * kPi)
+        phi -= kPi;
+    return phi;
+}
+
+double wrapPiHalfClosed(double phi)
+{
+    // [-pi/2, pi/2)
+    while (phi < -0.5 * kPi)
+        phi += kPi;
+    while (phi >= 0.5 * kPi)
+        phi -= kPi;
+    return phi;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------- 查询
+
+AreaInfo areaCenter(const Region& region)
+{
+    AreaInfo info;
+    double sr = 0.0, sc = 0.0;
+    for (const Run& r : region.runs())
+    {
+        const double len = double(r.length());
+        info.area += r.length();
+        sr += double(r.row) * len;
+        sc += 0.5 * (double(r.cb) + double(r.ce)) * len;
+    }
+    if (info.area > 0)
+    {
+        info.row = sr / double(info.area);
+        info.col = sc / double(info.area);
+    }
+    return info;
+}
+
+BBox border(const Region& region)
+{
+    return region.bbox();
+}
+
+namespace {
+
+// 凸包顶点只可能来自每行的最左/最右像素（行内其他 run 端点落在该行
+// 两极端点之间的线段上）。按“行极值”构造可把输入从 2·runs 降到 2·rows；
+// 与“所有 run 端点”的凸包顶点集相同。
+std::vector<Pt> rowExtremePoints(const Region& region)
+{
+    std::vector<Pt> pts;
+    const std::vector<Run>& runs = region.runs();
+    pts.reserve(size_t(region.bbox().height()) * 2);
+    size_t i = 0;
+    while (i < runs.size())
+    {
+        const int32_t row = runs[i].row;
+        const double cb = double(runs[i].cb);
+        double ce = double(runs[i].ce);
+        size_t j = i + 1;
+        while (j < runs.size() && runs[j].row == row)
+        {
+            ce = double(runs[j].ce);
+            ++j;
+        }
+        pts.push_back({cb, double(row)});
+        if (ce != cb)
+            pts.push_back({ce, double(row)});
+        i = j;
+    }
+    return pts;
+}
+
+} // namespace
+
+std::vector<cv::Point2d> convexHullPoints(const Region& region)
+{
+    std::vector<Pt> h = hull(rowExtremePoints(region));
+    std::vector<cv::Point2d> out;
+    out.reserve(h.size());
+    for (const Pt& p : h)
+        out.emplace_back(p.x, p.y);
+    return out;
+}
+
+namespace {
+
+// HRLInterpol（RVA 0x2866400）的逐行槽值。
+// 输入一条从 (r1,c1) 到 (r2,c2) 的边（会按行交换成 r1<=r2），输出一槽一行
+// （row 升序）：行主导时是 Bresenham 列；列主导时取该行所有 Bresenham 列的
+// 最左（right=false）或最右（right=true）——对应 a8 标志的 0/1 语义。
+void interpolSlots(int32_t r1, int32_t c1, int32_t r2, int32_t c2, bool right,
+                   std::vector<std::pair<int32_t, int32_t>>& out)
+{
+    if (r1 == r2 && c1 == c2)
+    {
+        out.emplace_back(r1, c1);
+        return;
+    }
+    if (r2 < r1)
+    {
+        std::swap(r1, r2);
+        std::swap(c1, c2);
+    }
+    const int32_t dr = r2 - r1;
+    const int32_t dc = c2 - c1;
+    const int32_t dca = std::abs(dc);
+    if (dca <= dr)
+    {
+        // 行主导：每行一个 Bresenham 列。HALCON 对 dc>0 用 err>=0 步进，
+        // 对 dc<0 用 err>0 步进（严格/非严格差是原码的取整约定）。
+        int32_t col = c1;
+        int32_t err = 2 * dca - dr;
+        const int32_t delta = 2 * (dca - dr);
+        const bool inc = dc >= 0;
+        for (int32_t y = r1; y <= r2; ++y)
+        {
+            out.emplace_back(y, col);
+            if (y == r2)
+                break;
+            const bool step = inc ? (err >= 0) : (err > 0);
+            if (step)
+            {
+                col += inc ? 1 : -1;
+                err += delta;
+            }
+            else
+            {
+                err += 2 * dca;
+            }
+        }
+        return;
+    }
+
+    // 列主导：按列生成 Bresenham 点，再按行取最左/最右列。
+    int32_t col = dc > 0 ? c1 : c2;
+    int32_t row = dc > 0 ? r1 : r2;
+    const int32_t step = dc > 0 ? 1 : -1;
+    const bool strict = dc <= 0; // dc<0 时 err>0 才换行
+    int32_t err = 2 * dr - dca;
+    const int32_t delta = 2 * (dr - dca);
+    std::vector<int32_t> lo(size_t(dr + 1), std::numeric_limits<int32_t>::max());
+    std::vector<int32_t> hi(size_t(dr + 1), std::numeric_limits<int32_t>::min());
+    auto emit = [&](int32_t y, int32_t c) {
+        const size_t i = size_t(y - r1);
+        lo[i] = std::min(lo[i], c);
+        hi[i] = std::max(hi[i], c);
+    };
+    auto stepCond = [&](int32_t e) { return strict ? (e > 0) : (e >= 0); };
+
+    const int32_t ncol = dca + 1;
+    int32_t i = 0;
+    while (i + 1 < ncol)
+    {
+        emit(row, col);
+        if (stepCond(err))
+        {
+            row += step;
+            err += delta;
+        }
+        else
+        {
+            err += 2 * dr;
+        }
+        emit(row, col + 1);
+        if (stepCond(err))
+        {
+            row += step;
+            err += delta;
+        }
+        else
+        {
+            err += 2 * dr;
+        }
+        col += 2;
+        i += 2;
+    }
+    if (i < ncol)
+        emit(row, col);
+
+    for (int32_t y = r1; y <= r2; ++y)
+    {
+        const size_t k = size_t(y - r1);
+        const int32_t v = right ? hi[k] : lo[k];
+        if (v != std::numeric_limits<int32_t>::max() &&
+            v != std::numeric_limits<int32_t>::min())
+            out.emplace_back(y, v);
+    }
+}
+
+// HConvexHull（RVA 0x27FBAA0）的顶点：左端点下凸包 + 底点 + 右端点上凸包。
+// 斜率比较用 (dy << 15) / dx 的整数除法（向零截断），与 HALCON 逐位一致。
+std::vector<std::pair<int32_t, int32_t>> convexHullVertices(const Region& region)
+{
+    const std::vector<Run>& runs = region.runs();
+    std::vector<int32_t> pr, pc;
+    pr.reserve(runs.size() + 2);
+    pc.reserve(runs.size() + 2);
+    auto slope = [](int32_t dy, int32_t dx) -> int64_t {
+        if (dx == 0)
+            return 0;
+        return (int64_t(dy) << 15) / dx;
+    };
+    auto addLower = [&](int32_t row, int32_t col) {
+        while (pr.size() >= 2)
+        {
+            const int64_t s1 =
+                slope(pc[pc.size() - 1] - pc[pc.size() - 2],
+                      pr[pr.size() - 1] - pr[pr.size() - 2]);
+            const int64_t s2 = slope(col - pc.back(), row - pr.back());
+            if (s1 >= s2)
+            {
+                pr.pop_back();
+                pc.pop_back();
+            }
+            else
+            {
+                break;
+            }
+        }
+        pr.push_back(row);
+        pc.push_back(col);
+    };
+
+    pr.push_back(runs.front().row);
+    pc.push_back(runs.front().cb);
+    int32_t lastRow = runs.front().row;
+    for (size_t i = 1; i < runs.size(); ++i)
+    {
+        const Run& r = runs[i];
+        if (r.row > lastRow)
+        {
+            addLower(r.row, r.cb);
+            lastRow = r.row;
+        }
+    }
+
+    const Run& last = runs.back();
+    if (last.ce != pc.back())
+    {
+        pr.push_back(last.row);
+        pc.push_back(last.ce);
+    }
+
+    // 上凸包：从倒数第二个 run 反向扫描，只处理 row 严格变小的行。
+    const size_t base = pr.size();
+    int32_t v19 = last.row;
+    std::vector<std::pair<int32_t, int32_t>> out;
+    for (size_t i = runs.size() - 1; i-- > 0;)
+    {
+        const Run& r = runs[i];
+        if (r.row < v19)
+        {
+            while (pr.size() > base)
+            {
+                const int64_t s1 =
+                    slope(pc[pc.size() - 1] - pc[pc.size() - 2],
+                          pr[pr.size() - 1] - pr[pr.size() - 2]);
+                const int64_t s2 = slope(r.ce - pc.back(), r.row - pr.back());
+                if (s1 >= s2)
+                {
+                    pr.pop_back();
+                    pc.pop_back();
+                }
+                else
+                {
+                    break;
+                }
+            }
+            pr.push_back(r.row);
+            pc.push_back(r.ce);
+            v19 = r.row;
+        }
+    }
+
+    if (!pc.empty() && pc.front() == pc.back())
+    {
+        pr.pop_back();
+        pc.pop_back();
+    }
+    out.reserve(pr.size());
+    for (size_t i = 0; i < pr.size(); ++i)
+        out.emplace_back(pr[i], pc[i]);
+    return out;
+}
+
+} // namespace
+
+Region convexHullRegion(const Region& region)
+{
+    // HRLConvex（RVA 0x27FB5C0）的快速路径：单个游程，或带“凸原始
+    // region”标志（gen_circle/gen_ellipse/gen_rectangle*）时直接返回输入。
+    if (region.runs().size() <= 1 || region.isRectangle() ||
+        region.convexPrimitive())
+        return region;
+
+    const std::vector<std::pair<int32_t, int32_t>> verts =
+        convexHullVertices(region);
+    if (verts.empty())
+        return Region();
+    if (verts.size() == 1)
+    {
+        Region out;
+        out.addRun(verts[0].first, verts[0].second, verts[0].second);
+        return out;
+    }
+
+    // HRLConvex 的两条槽链：
+    //   · 左链写 (row, cb)（下凸包边，a8=0，每行取首个槽）；
+    //   · 右链写 (row, ce)（上凸包边，a8=1，每行取末个槽）。
+    // 相邻边共享顶点行：后一条边的首槽覆盖前一条边的末槽（反编译里
+    // out.nruns += slots - 1 的语义），这决定了顶点行最终取哪条边的值。
+    std::vector<std::pair<int32_t, int32_t>> left, right;
+    auto addSlots = [](std::vector<std::pair<int32_t, int32_t>>& dst,
+                       std::vector<std::pair<int32_t, int32_t>>& slots) {
+        if (slots.empty())
+            return;
+        if (dst.empty())
+        {
+            dst.swap(slots);
+            return;
+        }
+        dst.back() = slots.front(); // 共享顶点：覆盖
+        dst.insert(dst.end(), slots.begin() + 1, slots.end());
+    };
+
+    std::vector<std::pair<int32_t, int32_t>> slots;
+    if (verts.size() == 2)
+    {
+        // count==2 走 HRLConvex 的单独分支：同一线段分别按 a8=0/1 写两遍。
+        slots.clear();
+        interpolSlots(verts[0].first, verts[0].second, verts[1].first,
+                      verts[1].second, false, slots);
+        addSlots(left, slots);
+        slots.clear();
+        interpolSlots(verts[0].first, verts[0].second, verts[1].first,
+                      verts[1].second, true, slots);
+        addSlots(right, slots);
+    }
+    else
+    {
+        for (size_t i = 0; i + 1 < verts.size(); ++i)
+        {
+            if (verts[i + 1].first <= verts[i].first)
+                continue;
+            slots.clear();
+            interpolSlots(verts[i].first, verts[i].second,
+                          verts[i + 1].first, verts[i + 1].second, false,
+                          slots);
+            addSlots(left, slots);
+        }
+        if (verts.front().first != verts.back().first)
+        {
+            slots.clear();
+            interpolSlots(verts.front().first, verts.front().second,
+                          verts.back().first, verts.back().second, true,
+                          slots);
+            addSlots(right, slots);
+        }
+        for (size_t j = verts.size() - 1; j > 0; --j)
+        {
+            if (verts[j - 1].first <= verts[j].first)
+                continue;
+            slots.clear();
+            interpolSlots(verts[j].first, verts[j].second,
+                          verts[j - 1].first, verts[j - 1].second, true,
+                          slots);
+            addSlots(right, slots);
+        }
+    }
+
+    Region out;
+    const size_t n = std::min(left.size(), right.size());
+    for (size_t k = 0; k < n; ++k)
+    {
+        // 同一槽位被左右两链各写一次：row 由后写的右链决定。
+        const int32_t row = right[k].first;
+        const int32_t cb = left[k].second;
+        const int32_t ce = right[k].second;
+        if (cb <= ce)
+            out.addRun(row, cb, ce);
+    }
+    return out;
+}
+
+CircleParams smallestCircle(const Region& region)
+{
+    std::vector<Pt> pts;
+    for (const Run& r : region.runs())
+    {
+        pts.push_back({double(r.cb), double(r.row)});
+        pts.push_back({double(r.ce), double(r.row)});
+    }
+    CircleParams c = mec(std::move(pts));
+    c.radius += 0.5;
+    if (region.runs().size() == 1 && region.runs()[0].length() >= 1)
+    {
+        // 单 run 的闭式解与 HALCON 一致，同时避免 MEC 的数值抖动。
+        const Run& r = region.runs()[0];
+        c.row = double(r.row);
+        c.col = 0.5 * (double(r.cb) + double(r.ce));
+        c.radius = 0.5 * double(r.length() - 1) + 0.5;
+    }
+    if (c.radius < 0.5)
+        c.radius = 0.5;
+    return c;
+}
+
+CircleParams innerCircle(const Region& region)
+{
+    // HRLInnerCircle（RVA 0x28584E0，size 0x420）的逐行复刻。
+    //
+    // 原理：HALCON 不在连续距离场上求圆心，而是对整数“直径” k 做二分：
+    //   · 结构元是 HRLCircle(0,0,k/2) 生成的数字圆盘（与形态学
+    //     CircleStructuringElement 相同：k=floor(2R)，偶数直径的圆心在
+    //     两像素之间、奇数直径在像素中心）；
+    //   · 用 HRLMinkowskiSub2 做 Minkowski 减法（即按反射结构元腐蚀）；
+    //     结果非空 ⇔ 圆盘能放在某个整数位置；
+    //   · 腐蚀结果的“首个像素”（行优先、同行取最左）就是 HALCON 返回的
+    //     圆心；k 为偶数时圆心再 +0.5（数字圆盘圆心在两像素之间）。
+    // 二分按反编译的原始步进（含失败分支对 mid+1 的复测），保证与 HALCON
+    // 同样的边界行为；退化分支（单游程 / bbox 高为 1 / 上界为 1）返回 0.5。
+    const std::vector<Run>& runs = region.runs();
+    if (runs.empty())
+        return {0.0, 0.0, 0.0};
+
+    const BBox bb = region.bbox();
+    if (runs.size() == 1 || bb.height() <= 1)
+        return {double(runs.front().row), double(runs.front().cb), 0.5};
+
+    // 直径上界：数字圆盘在行/列方向的跨度都等于 k，故
+    // k <= min(bbox 宽, bbox 高)。HALCON 用 min(高, 最大弦长)；
+    // max chord <= bbox 宽，因此这个上界不会截掉可行解。
+    const int64_t maxK = std::min(bb.width(), bb.height());
+    if (maxK <= 1)
+        return {double(runs.front().row), double(runs.front().cb), 0.5};
+
+    const match::regionMorph::Region morphIn = toRegionMorph(region);
+    auto erodeDisk = [&](int64_t k) {
+        // ErosionCircle = erodeSE(in, reflect(CircleSE(R)))，正是
+        // HRLMinkowskiSub2 的反射结构元语义。R=k/2 时 floor(2R)=k。
+        return match::regionMorph::ErosionCircle(morphIn,
+                                                 0.5 * double(k));
+    };
+
+    int64_t lo = 1; // 反编译 v20：已知可行直径的下界
+    int64_t hi = maxK; // 反编译 v19：min(bbox 高, 最大弦长)
+    int64_t centerRow = runs.front().row;
+    int64_t centerCol = runs.front().cb;
+    int64_t bestK = 1;
+
+    while (true)
+    {
+        const int64_t mid = (lo + hi) / 2;
+        const match::regionMorph::Region er = erodeDisk(mid + 1);
+        if (!er.runs.empty())
+        {
+            lo = mid + 1;
+            centerRow = er.runs.front().x;
+            centerCol = er.runs.front().y;
+        }
+        else
+        {
+            // 失败分支：反编译还额外测一次 mid+1（直径 mid+2），命中即
+            // 以 k=mid+2 结束（0x28586D2–0x2858756）。
+            if (mid + 1 < hi)
+            {
+                const match::regionMorph::Region er2 = erodeDisk(mid + 2);
+                if (!er2.runs.empty())
+                {
+                    centerRow = er2.runs.front().x;
+                    centerCol = er2.runs.front().y;
+                    bestK = mid + 2;
+                    break;
+                }
+            }
+            hi = mid;
+        }
+        if (!(hi > lo))
+        {
+            bestK = lo;
+            break;
+        }
+    }
+
+    double row = double(centerRow);
+    double col = double(centerCol);
+    if ((bestK % 2) == 0)
+    {
+        row += 0.5;
+        col += 0.5;
+    }
+    return {row, col, 0.5 * double(bestK)};
+}
+
+Rect2Params smallestRectangle(const Region& region)
+{
+    std::vector<Pt> h = hull(rowExtremePoints(region));
+    Rect2Params out;
+    if (h.empty())
+        return out;
+    if (h.size() == 1)
+    {
+        out.row = h[0].y;
+        out.col = h[0].x;
+        return out;
+    }
+
+    // 候选矩形的 phi/len；len1 是长边，phi 用 HALCON 约定。
+    auto candidate = [](double ux, double uy, double w, double hh,
+                        double& len1, double& len2, double& phi) {
+        if (w >= hh)
+        {
+            len1 = 0.5 * w;
+            len2 = 0.5 * hh;
+            phi = std::abs(w - hh) < 1e-9 ? 0.5 * kPi
+                                          : -std::atan2(uy, ux);
+        }
+        else
+        {
+            len1 = 0.5 * hh;
+            len2 = 0.5 * w;
+            phi = -std::atan2(ux, -uy);
+        }
+        phi = wrapPiHalfOpen(phi);
+        if (phi <= -0.5 * kPi + 1e-12)
+            phi = 0.5 * kPi;
+    };
+    auto axisScore = [](double phi) {
+        double r = std::fmod(std::fabs(phi), 0.5 * kPi);
+        return std::min(r, 0.5 * kPi - r);
+    };
+
+    double bestArea = std::numeric_limits<double>::infinity();
+    double bestScore = std::numeric_limits<double>::infinity();
+    double bestPhi = 0.0;
+    double bux = 1.0, buy = 0.0; // 最佳 u 方向（col,row）
+    double bcu = 0.0, bcv = 0.0, bw = 0.0, bh = 0.0;
+    for (size_t i = 0; i < h.size(); ++i)
+    {
+        const Pt& a = h[i];
+        const Pt& b = h[(i + 1) % h.size()];
+        double ux = b.x - a.x, uy = b.y - a.y;
+        const double len = std::hypot(ux, uy);
+        if (len < kEps)
+            continue;
+        ux /= len;
+        uy /= len;
+        const double vx = -uy, vy = ux;
+        double minu = std::numeric_limits<double>::infinity(), maxu = -minu;
+        double minv = minu, maxv = -minu;
+        for (const Pt& p : h)
+        {
+            const double pu = p.x * ux + p.y * uy;
+            const double pv = p.x * vx + p.y * vy;
+            minu = std::min(minu, pu);
+            maxu = std::max(maxu, pu);
+            minv = std::min(minv, pv);
+            maxv = std::max(maxv, pv);
+        }
+        const double w = maxu - minu, hh = maxv - minv;
+        const double area = w * hh;
+        double l1 = 0.0, l2 = 0.0, ph = 0.0;
+        candidate(ux, uy, w, hh, l1, l2, ph);
+        const double score = axisScore(ph);
+        const bool better =
+            area < bestArea - 1e-9 ||
+            (area <= bestArea + 1e-9 &&
+             (score < bestScore - 1e-12 ||
+              (std::abs(score - bestScore) <= 1e-12 &&
+               std::fabs(ph) > std::fabs(bestPhi) + 1e-12)));
+        if (better)
+        {
+            bestArea = area;
+            bestScore = score;
+            bestPhi = ph;
+            bux = ux;
+            buy = uy;
+            bcu = 0.5 * (minu + maxu);
+            bcv = 0.5 * (minv + maxv);
+            bw = w;
+            bh = hh;
+        }
+    }
+
+    double phi;
+    double len1, len2;
+    candidate(bux, buy, bw, bh, len1, len2, phi);
+    // v = (-uy, ux)（col,row）
+    out.row = bcu * buy + bcv * bux;
+    out.col = bcu * bux - bcv * buy;
+    out.phi = phi;
+    out.len1 = len1;
+    out.len2 = len2;
+    return out;
+}
+
+cv::Rect innerRectangle1(const Region& region)
+{
+    const BBox bb = region.bbox();
+    if (region.empty() || bb.empty())
+        return {};
+    const int w = int(bb.width());
+    const int h = int(bb.height());
+    cv::Mat mask = cv::Mat::zeros(h, w, CV_8U);
+    for (const Run& r : region.runs())
+    {
+        const int y = int(r.row - bb.row1);
+        mask.row(y).colRange(int(r.cb - bb.col1),
+                             int(r.ce - bb.col1) + 1)
+            .setTo(1);
+    }
+
+    // 直方图法求最大全 1 矩形；tie 时优先更大的 row2（HALCON 实测）。
+    std::vector<int> height(w, 0);
+    int bestArea = 0, bestR1 = 0, bestC1 = 0, bestR2 = -1, bestC2 = -1;
+    for (int y = 0; y < h; ++y)
+    {
+        for (int x = 0; x < w; ++x)
+            height[x] = mask.at<uint8_t>(y, x) ? height[x] + 1 : 0;
+        std::vector<int> st;
+        for (int x = 0; x <= w; ++x)
+        {
+            const int cur = (x == w) ? 0 : height[x];
+            while (!st.empty() && height[st.back()] >= cur)
+            {
+                const int hh = height[st.back()];
+                st.pop_back();
+                const int left = st.empty() ? 0 : st.back() + 1;
+                const int area = hh * (x - left);
+                const int width = x - left;
+                const int r2 = y;
+                const int r1 = y - hh + 1;
+                const int bestWidth = bestC2 - bestC1 + 1;
+                if (area > bestArea ||
+                    (area == bestArea &&
+                     (width > bestWidth ||
+                      (width == bestWidth && r2 > bestR2))))
+                {
+                    bestArea = area;
+                    bestR1 = r1;
+                    bestC1 = left;
+                    bestR2 = r2;
+                    bestC2 = x - 1;
+                }
+            }
+            st.push_back(x);
+        }
+    }
+    if (bestR2 < 0)
+        return {};
+    return cv::Rect(bestC1 + bb.col1, bestR1 + bb.row1,
+                    bestC2 - bestC1 + 1, bestR2 - bestR1 + 1);
+}
+
+Moments2 centralMoments2(const Region& region)
+{
+    const AreaInfo ac = areaCenter(region);
+    Moments2 m;
+    if (ac.area <= 0)
+        return m;
+    double m20 = 0.0, m02 = 0.0, m11 = 0.0;
+    for (const Run& r : region.runs())
+    {
+        const int64_t n = r.length();
+        const double dr = double(r.row) - ac.row;
+        const double cb = double(r.cb) - ac.col;
+        const double ce = double(r.ce) - ac.col;
+        // sum_{k=0}^{n-1} (cb + k) 与平方和
+        const double sum = double(n) * cb + 0.5 * double(n) * double(n - 1);
+        const double sum2 =
+            double(n) * cb * cb +
+            2.0 * cb * (0.5 * double(n) * double(n - 1)) +
+            (double(n - 1) * double(n) * double(2 * n - 1)) / 6.0;
+        m20 += dr * dr * double(n);
+        m02 += sum2;
+        m11 += dr * sum;
+    }
+    m.m20 = m20;
+    m.m02 = m02;
+    m.m11 = m11;
+    // HALCON moments_region_2nd 的 ia/ib 是二阶矩矩阵（未除以面积）
+    // 的特征值；elliptic_axis 才把矩除以面积。
+    const double half = 0.5 * (m20 + m02);
+    const double root = std::sqrt(0.25 * (m20 - m02) * (m20 - m02) +
+                                  m11 * m11);
+    m.ia = half + root;
+    m.ib = half - root;
+    return m;
+}
+
+EllipseParams ellipseAxis(const Region& region)
+{
+    EllipseParams e;
+    const AreaInfo ac = areaCenter(region);
+    if (ac.area <= 0)
+        return e;
+    const Moments2 m = centralMoments2(region);
+    const double mu20 = m.m20 / double(ac.area);
+    const double mu02 = m.m02 / double(ac.area);
+    const double mu11 = m.m11 / double(ac.area);
+    const double half = 0.5 * (mu20 + mu02);
+    const double root =
+        std::sqrt(0.25 * (mu20 - mu02) * (mu20 - mu02) + mu11 * mu11);
+    const double l1 = half + root;
+    const double l2 = half - root;
+    e.ra = 2.0 * std::sqrt(std::max(0.0, l1));
+    e.rb = 2.0 * std::sqrt(std::max(0.0, l2));
+    // HALCON 的 phi：主轴的“屏幕角”取反，且 pi/2 归一化到 -pi/2。
+    double phi = 0.5 * std::atan2(-2.0 * mu11, mu02 - mu20);
+    phi = wrapPiHalfClosed(phi);
+    if (phi == 0.5 * kPi)
+        phi = -0.5 * kPi;
+    e.phi = phi;
+    return e;
+}
+
+double orientationAngle(const Region& region)
+{
+    return ellipseAxis(region).phi;
+}
+
+double orientationRegion(const Region& region)
+{
+    if (region.empty())
+        return 0.0;
+    const AreaInfo ac = areaCenter(region);
+    if (ac.area <= 0)
+        return 0.0;
+    const EllipseParams e = ellipseAxis(region);
+    // 点、以及水平/垂直直线没有可用的方向翻转；斜线仍按轮廓点判定。
+    if (e.ra <= 0.0)
+        return e.phi;
+    if (e.rb <= 0.0)
+    {
+        const double ax = std::fabs(std::fmod(std::fabs(e.phi), kPi));
+        const double d0 = std::min(ax, kPi - ax);
+        const double d90 = std::fabs(d0 - 0.5 * kPi);
+        if (d0 < 1e-9 || d90 < 1e-9)
+            return e.phi;
+    }
+
+    // 离质心最远的像素；行优先、严格更大，取第一个。
+    // 行内距离平方是凸二次函数，最大值只可能在 run 端点取得，
+    // 因此只需检查每行每个 run 的 cb/ce（顺序仍是行优先、列升序）。
+    bool found = false;
+    double best = -1.0;
+    int32_t br = 0, bc = 0;
+    for (const Run& r : region.runs())
+    {
+        const double dy = double(r.row) - ac.row;
+        for (int32_t c : {r.cb, r.ce})
+        {
+            const double dx = double(c) - ac.col;
+            const double d2 = dx * dx + dy * dy;
+            if (!found || d2 > best)
+            {
+                found = true;
+                best = d2;
+                br = r.row;
+                bc = c;
+            }
+        }
+    }
+    if (!found)
+        return e.phi;
+    const double dx = double(bc) - ac.col;
+    const double dy = double(br) - ac.row;
+    // 旋转坐标系的列坐标：x' = dx*cos(phi) - dy*sin(phi)
+    const double xr = dx * std::cos(e.phi) - dy * std::sin(e.phi);
+    double phi = e.phi;
+    if (xr < 0.0)
+        phi += kPi;
+    while (phi >= kPi)
+        phi -= 2.0 * kPi;
+    while (phi < -kPi)
+        phi += 2.0 * kPi;
+    return phi;
+}
+
+// ------------------------------------------------- region_features 原语
+
+namespace {
+
+int64_t intersectionAreaImpl(const Region& a, const Region& b)
+{
+    const auto& ra = a.runs();
+    const auto& rb = b.runs();
+    size_t i = 0, j = 0;
+    int64_t total = 0;
+    while (i < ra.size() && j < rb.size())
+    {
+        if (ra[i].row < rb[j].row)
+        {
+            ++i;
+            continue;
+        }
+        if (ra[i].row > rb[j].row)
+        {
+            ++j;
+            continue;
+        }
+        // 同一行：两两求区间交
+        const int32_t row = ra[i].row;
+        size_t iEnd = i, jEnd = j;
+        while (iEnd < ra.size() && ra[iEnd].row == row)
+            ++iEnd;
+        while (jEnd < rb.size() && rb[jEnd].row == row)
+            ++jEnd;
+        for (size_t x = i; x < iEnd; ++x)
+            for (size_t y = j; y < jEnd; ++y)
+            {
+                const int32_t lo = std::max(ra[x].cb, rb[y].cb);
+                const int32_t hi = std::min(ra[x].ce, rb[y].ce);
+                if (lo <= hi)
+                    total += int64_t(hi) - lo + 1;
+            }
+        i = iEnd;
+        j = jEnd;
+    }
+    return total;
+}
+
+} // namespace
+
+namespace {
+
+// 简易并查集（run 数最多几万，路径压缩即可）。
+class UnionFind
+{
+public:
+    explicit UnionFind(size_t n) : parent_(n)
+    {
+        for (size_t i = 0; i < n; ++i)
+            parent_[i] = int32_t(i);
+    }
+    int32_t find(int32_t x)
+    {
+        int32_t r = x;
+        while (parent_[size_t(r)] != r)
+            r = parent_[size_t(r)];
+        while (parent_[size_t(x)] != r)
+        {
+            const int32_t next = parent_[size_t(x)];
+            parent_[size_t(x)] = r;
+            x = next;
+        }
+        return r;
+    }
+    void unite(int32_t a, int32_t b)
+    {
+        const int32_t ra = find(a), rb = find(b);
+        if (ra != rb)
+            parent_[size_t(ra)] = rb;
+    }
+
+private:
+    std::vector<int32_t> parent_;
+};
+
+// 行号 -> run 下标区间（runs 已按 (row,cb) 排序）。
+struct RowIndex
+{
+    const std::vector<Run>& runs;
+    int32_t row1;
+    int32_t height;
+    std::vector<int32_t> start;
+
+    explicit RowIndex(const Region& region)
+        : runs(region.runs()), row1(region.bbox().row1),
+          height(int32_t(region.bbox().height())),
+          start(size_t(height) + 1, 0)
+    {
+        for (const Run& r : runs)
+            ++start[size_t(r.row - row1) + 1];
+        for (int32_t y = 0; y < height; ++y)
+            start[size_t(y) + 1] += start[size_t(y)];
+    }
+    bool row(int64_t y, size_t& b, size_t& e) const
+    {
+        if (y < row1 || y >= int64_t(row1) + height)
+        {
+            b = e = 0;
+            return false;
+        }
+        b = size_t(start[size_t(y - row1)]);
+        e = size_t(start[size_t(y - row1) + 1]);
+        return b < e;
+    }
+};
+
+// 快速判定“每行一个游程且相邻行重叠”的 region 必然单连通（环形等多
+// 游程行返回 false，由调用方回退到并查集）。避免为常见的大块区域付出
+// 一次并查集分配。
+bool sureSingleComponent(const Region& region)
+{
+    const std::vector<Run>& runs = region.runs();
+    if (runs.empty())
+        return true;
+    size_t i = 0;
+    bool have = false;
+    int32_t prevRow = 0, prevCb = 0, prevCe = 0;
+    while (i < runs.size())
+    {
+        const int32_t row = runs[i].row;
+        size_t j = i + 1;
+        while (j < runs.size() && runs[j].row == row)
+            ++j;
+        if (j - i != 1)
+            return false;
+        if (have)
+        {
+            if (row != prevRow + 1)
+                return false;
+            if (runs[i].cb > prevCe + 1 || runs[i].ce + 1 < prevCb)
+                return false;
+        }
+        prevRow = row;
+        prevCb = runs[i].cb;
+        prevCe = runs[i].ce;
+        have = true;
+        i = j;
+    }
+    return true;
+}
+
+// 填孔后的 region（HALCON contlength 只算外轮廓；孔洞的内部边界不计）。
+// 背景按 4 连通分解，不接触 bbox 外一圈的背景分量视为孔。
+Region filledRegion(const Region& region)
+{
+    const std::vector<Run>& runs = region.runs();
+    if (runs.empty())
+        return region;
+    const BBox bb = region.bbox();
+    const int32_t r0 = bb.row1 - 1, r1 = bb.row2 + 1;
+    const int32_t c0 = bb.col1 - 1, c1 = bb.col2 + 1;
+
+    std::vector<Run> bg;
+    {
+        const RowIndex idx(region);
+        bg.reserve(runs.size() + size_t(r1 - r0 + 1));
+        for (int32_t y = r0; y <= r1; ++y)
+        {
+            size_t b, e;
+            const bool has = idx.row(y, b, e);
+            int32_t cur = c0;
+            if (has)
+            {
+                for (size_t k = b; k < e; ++k)
+                {
+                    const int32_t lo = std::max(runs[k].cb, c0);
+                    const int32_t hi = std::min(runs[k].ce, c1);
+                    if (lo > cur)
+                        bg.push_back(Run{y, cur, lo - 1});
+                    cur = std::max(cur, hi + 1);
+                    if (cur > c1)
+                        break;
+                }
+            }
+            if (cur <= c1)
+                bg.push_back(Run{y, cur, c1});
+        }
+    }
+
+    std::vector<int32_t> bgStart(size_t(r1 - r0) + 2, 0);
+    for (const Run& r : bg)
+        ++bgStart[size_t(r.row - r0) + 1];
+    for (size_t y = 0; y < size_t(r1 - r0) + 1; ++y)
+        bgStart[y + 1] += bgStart[y];
+    auto bgRow = [&](int32_t y, size_t& b, size_t& e) {
+        b = size_t(bgStart[size_t(y - r0)]);
+        e = size_t(bgStart[size_t(y - r0) + 1]);
+    };
+
+    UnionFind uf(bg.size());
+    for (int32_t y = r0; y < r1; ++y)
+    {
+        size_t a0, a1, b0, b1;
+        bgRow(y, a0, a1);
+        bgRow(y + 1, b0, b1);
+        size_t p = a0, q = b0;
+        while (p < a1 && q < b1)
+        {
+            if (bg[p].ce < bg[q].cb)
+            {
+                ++p;
+                continue;
+            }
+            if (bg[q].ce < bg[p].cb)
+            {
+                ++q;
+                continue;
+            }
+            uf.unite(int32_t(p), int32_t(q));
+            if (bg[p].ce < bg[q].ce)
+                ++p;
+            else if (bg[q].ce < bg[p].ce)
+                ++q;
+            else
+            {
+                ++p;
+                ++q;
+            }
+        }
+    }
+    std::vector<char> border(bg.size(), 0);
+    for (size_t i = 0; i < bg.size(); ++i)
+    {
+        const Run& r = bg[i];
+        if (r.row == r0 || r.row == r1 || r.cb == c0 || r.ce == c1)
+            border[size_t(uf.find(int32_t(i)))] = 1;
+    }
+
+    std::vector<Run> holeRuns;
+    holeRuns.reserve(bg.size());
+    for (size_t i = 0; i < bg.size(); ++i)
+        if (!border[size_t(uf.find(int32_t(i)))])
+            holeRuns.push_back(bg[i]);
+    return unionRegion(region, Region(std::move(holeRuns), true));
+}
+
+} // namespace
+
+TopologyInfo topology(const Region& region)
+{
+    TopologyInfo info;
+    const std::vector<Run>& runs = region.runs();
+    if (runs.empty())
+        return info;
+
+    // ---- 前景：8 连通（相邻行 run 区间在 ±1 内相接）
+    UnionFind fg(runs.size());
+    {
+        const RowIndex idx(region);
+        for (int64_t y = region.bbox().row1; y < region.bbox().row2; ++y)
+        {
+            size_t a0, a1, b0, b1;
+            if (!idx.row(y, a0, a1) || !idx.row(y + 1, b0, b1))
+                continue;
+            size_t i = a0, j = b0;
+            while (i < a1 && j < b1)
+            {
+                const Run& A = runs[i];
+                const Run& B = runs[j];
+                if (A.ce + 1 < B.cb)
+                {
+                    ++i;
+                    continue;
+                }
+                if (B.ce + 1 < A.cb)
+                {
+                    ++j;
+                    continue;
+                }
+                fg.unite(int32_t(i), int32_t(j));
+                if (A.ce < B.ce)
+                    ++i;
+                else if (B.ce < A.ce)
+                    ++j;
+                else
+                {
+                    ++i;
+                    ++j;
+                }
+            }
+        }
+    }
+    std::vector<bool> seen(runs.size(), false);
+    for (size_t i = 0; i < runs.size(); ++i)
+    {
+        const int32_t root = fg.find(int32_t(i));
+        if (!seen[size_t(root)])
+        {
+            seen[size_t(root)] = true;
+            ++info.components;
+        }
+    }
+
+    // ---- 背景：4 连通（补齐 bbox 外一圈，洞=不接触外框的背景分量）
+    const BBox bb = region.bbox();
+    const int32_t r0 = bb.row1 - 1, r1 = bb.row2 + 1;
+    const int32_t c0 = bb.col1 - 1, c1 = bb.col2 + 1;
+    std::vector<Run> bg;
+    {
+        const RowIndex idx(region);
+        bg.reserve(runs.size() + size_t(r1 - r0 + 1));
+        for (int32_t y = r0; y <= r1; ++y)
+        {
+            size_t b, e;
+            const bool has = idx.row(y, b, e);
+            int32_t cur = c0;
+            if (has)
+            {
+                for (size_t k = b; k < e; ++k)
+                {
+                    const int32_t lo = std::max(runs[k].cb, c0);
+                    const int32_t hi = std::min(runs[k].ce, c1);
+                    if (lo > cur)
+                        bg.push_back(Run{y, cur, lo - 1});
+                    cur = std::max(cur, hi + 1);
+                    if (cur > c1)
+                        break;
+                }
+            }
+            if (cur <= c1)
+                bg.push_back(Run{y, cur, c1});
+        }
+    }
+
+    // 背景 run 的行索引
+    std::vector<int32_t> bgStart(size_t(r1 - r0) + 2, 0);
+    for (const Run& r : bg)
+        ++bgStart[size_t(r.row - r0) + 1];
+    for (size_t y = 0; y < size_t(r1 - r0) + 1; ++y)
+        bgStart[y + 1] += bgStart[y];
+    auto bgRow = [&](int32_t y, size_t& b, size_t& e) {
+        b = size_t(bgStart[size_t(y - r0)]);
+        e = size_t(bgStart[size_t(y - r0) + 1]);
+    };
+
+    UnionFind bgUf(bg.size());
+    for (int32_t y = r0; y < r1; ++y)
+    {
+        size_t a0, a1, b0, b1;
+        bgRow(y, a0, a1);
+        bgRow(y + 1, b0, b1);
+        size_t i = a0, j = b0;
+        while (i < a1 && j < b1)
+        {
+            const Run& A = bg[i];
+            const Run& B = bg[j];
+            if (A.ce < B.cb)
+            {
+                ++i;
+                continue;
+            }
+            if (B.ce < A.cb)
+            {
+                ++j;
+                continue;
+            }
+            bgUf.unite(int32_t(i), int32_t(j));
+            if (A.ce < B.ce)
+                ++i;
+            else if (B.ce < A.ce)
+                ++j;
+            else
+            {
+                ++i;
+                ++j;
+            }
+        }
+    }
+
+    std::vector<char> border(bg.size(), 0);
+    std::vector<int64_t> area(bg.size(), 0);
+    for (size_t i = 0; i < bg.size(); ++i)
+    {
+        const Run& r = bg[i];
+        area[size_t(bgUf.find(int32_t(i)))] += r.length();
+        if (r.row == r0 || r.row == r1 || r.cb == c0 || r.ce == c1)
+            border[size_t(bgUf.find(int32_t(i)))] = 1;
+    }
+    std::vector<bool> counted(bg.size(), false);
+    for (size_t i = 0; i < bg.size(); ++i)
+    {
+        const int32_t root = bgUf.find(int32_t(i));
+        if (counted[size_t(root)])
+            continue;
+        counted[size_t(root)] = true;
+        if (!border[size_t(root)])
+        {
+            ++info.holes;
+            info.areaHoles += area[size_t(root)];
+        }
+    }
+
+    info.euler = info.components - info.holes;
+    return info;
+}
+
+// contlength：HRLToCont 的轮廓是「外边界 crack 环 → 每条边界边取相邻前景像素、
+// 连续重复去重」得到的像素链。链上相邻点只会差 1 或对角，因此长度只取决于
+// 两类网格顶点：
+//   · 2 个边相邻前景像素：轮廓直穿，贡献 1 个轴向步；
+//   · 3 个前景像素（凹角）：贡献 1 个对角步；
+//   · 2 个对角前景像素：轮廓两次经过该顶点，贡献 2 个对角步；
+//   · 1 个前景像素（凸角）：前后是同一像素，不产生步。
+// 孔洞不计 → 先填孔；孤立单像素的退化轮廓 HALCON 记长度 1。
+// 注意：HALCON 按 8 连通分量分别求外轮廓再求和，所以嵌套在别的分量
+// 孔洞里的孤岛也要单独计算（见公开的 contLength 包装）。
+namespace {
+
+double contLengthComponent(const Region& region)
+{
+    if (region.empty())
+        return 0.0;
+
+    int64_t axis = 0, diag = 0;
+    const Region filled = filledRegion(region);
+    const std::vector<Run>& runs = filled.runs();
+    const BBox bb = filled.bbox();
+    const RowIndex idx(filled);
+
+    auto contains = [&](size_t b, size_t e, int64_t c) {
+        size_t lo = b, hi = e;
+        while (lo < hi)
+        {
+            const size_t mid = (lo + hi) / 2;
+            if (int64_t(runs[mid].cb) <= c)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        if (lo == b)
+            return false;
+        return int64_t(runs[lo - 1].ce) >= c;
+    };
+
+    std::vector<int64_t> ev;
+    for (int64_t y = bb.row1 - 1; y <= bb.row2; ++y)
+    {
+        size_t x0, x1, y0, y1;
+        const bool hx = idx.row(y, x0, x1);
+        const bool hy = idx.row(y + 1, y0, y1);
+        if (!hx && !hy)
+            continue;
+        ev.clear();
+        auto addEvents = [&](size_t b, size_t e) {
+            for (size_t k = b; k < e; ++k)
+            {
+                ev.push_back(int64_t(runs[k].cb) - 1);
+                ev.push_back(int64_t(runs[k].cb));
+                ev.push_back(int64_t(runs[k].ce));
+                ev.push_back(int64_t(runs[k].ce) + 1);
+            }
+        };
+        addEvents(x0, x1);
+        addEvents(y0, y1);
+        std::sort(ev.begin(), ev.end());
+        ev.erase(std::unique(ev.begin(), ev.end()), ev.end());
+        for (size_t i = 0; i < ev.size(); ++i)
+        {
+            const int64_t s = ev[i];
+            const int64_t e =
+                (i + 1 < ev.size()) ? ev[i + 1] - 1 : s;
+            if (e < s)
+                continue;
+            const bool tl = hx && contains(x0, x1, s);
+            const bool tr = hx && contains(x0, x1, s + 1);
+            const bool bl = hy && contains(y0, y1, s);
+            const bool br = hy && contains(y0, y1, s + 1);
+            const int n = int(tl) + int(tr) + int(bl) + int(br);
+            const int64_t len = e - s + 1;
+            if (n == 3)
+                diag += len;
+            else if (n == 2)
+            {
+                if ((tl && tr) || (bl && br) || (tl && bl) || (tr && br))
+                    axis += len;
+                else
+                    diag += 2 * len;
+            }
+        }
+    }
+
+    // 孤立单像素分量：HContLength 对「两点重合」的退化轮廓返回 1。
+    int64_t isolated = 0;
+    for (size_t i = 0; i < runs.size(); ++i)
+    {
+        if (runs[i].length() != 1)
+            continue;
+        bool conn = false;
+        for (int dr = -1; dr <= 1 && !conn; dr += 2)
+        {
+            size_t b, e;
+            if (!idx.row(int64_t(runs[i].row) + dr, b, e))
+                continue;
+            for (size_t k = b; k < e; ++k)
+            {
+                if (int64_t(runs[k].cb) > int64_t(runs[i].ce) + 1)
+                    break;
+                if (int64_t(runs[k].ce) >= int64_t(runs[i].cb) - 1)
+                {
+                    conn = true;
+                    break;
+                }
+            }
+        }
+        if (!conn)
+            ++isolated;
+    }
+
+    return double(axis + isolated) + double(diag) * std::sqrt(2.0);
+}
+
+} // namespace
+
+// ------------------------------------------------- region 集合运算 / 距离
+
+int64_t intersectionArea(const Region& a, const Region& b)
+{
+    return intersectionAreaImpl(a, b);
+}
+
+Region intersectRegion(const Region& a, const Region& b)
+{
+    const auto& ra = a.runs();
+    const auto& rb = b.runs();
+    Region out;
+    out.reserve(std::min(ra.size(), rb.size()));
+    size_t i = 0, j = 0;
+    while (i < ra.size() && j < rb.size())
+    {
+        if (ra[i].row < rb[j].row)
+        {
+            ++i;
+            continue;
+        }
+        if (ra[i].row > rb[j].row)
+        {
+            ++j;
+            continue;
+        }
+        const int32_t row = ra[i].row;
+        size_t iEnd = i, jEnd = j;
+        while (iEnd < ra.size() && ra[iEnd].row == row)
+            ++iEnd;
+        while (jEnd < rb.size() && rb[jEnd].row == row)
+            ++jEnd;
+        for (size_t x = i; x < iEnd; ++x)
+            for (size_t y = j; y < jEnd; ++y)
+            {
+                const int32_t lo = std::max(ra[x].cb, rb[y].cb);
+                const int32_t hi = std::min(ra[x].ce, rb[y].ce);
+                if (lo <= hi)
+                    out.addRun(row, lo, hi);
+            }
+        i = iEnd;
+        j = jEnd;
+    }
+    out.normalize();
+    return out;
+}
+
+Region unionRegion(const Region& a, const Region& b)
+{
+    if (a.empty())
+        return b;
+    if (b.empty())
+        return a;
+    const auto& ra = a.runs();
+    const auto& rb = b.runs();
+    std::vector<Run> out;
+    out.reserve(ra.size() + rb.size());
+
+    // 单指针归并：按 (row,cb) 取下一个游程，能并进当前输出游程就并，
+    // 否则落盘并开启新游程。比逐行分组更少分支（对应 HRLMergePacked）。
+    size_t i = 0, j = 0;
+    int32_t curRow = 0, curCb = 0, curCe = 0;
+    bool have = false;
+    while (i < ra.size() || j < rb.size())
+    {
+        const Run* r;
+        if (j >= rb.size() ||
+            (i < ra.size() && (ra[i].row < rb[j].row ||
+                               (ra[i].row == rb[j].row && ra[i].cb <= rb[j].cb))))
+            r = &ra[i++];
+        else
+            r = &rb[j++];
+
+        if (have && r->row == curRow && r->cb <= curCe + 1)
+        {
+            if (r->ce > curCe)
+                curCe = r->ce;
+            continue;
+        }
+        if (have)
+        {
+            out.emplace_back();
+            out.back().row = curRow;
+            out.back().cb = curCb;
+            out.back().ce = curCe;
+        }
+        curRow = r->row;
+        curCb = r->cb;
+        curCe = r->ce;
+        have = true;
+    }
+    if (have)
+    {
+        out.emplace_back();
+        out.back().row = curRow;
+        out.back().cb = curCb;
+        out.back().ce = curCe;
+    }
+    return Region(std::move(out), true);
+}
+
+namespace {
+
+// union1 的临时游程：POD 且无默认成员初始化，`new PackedRun[n]` 不会
+// 像 std::vector<Run>(n) 那样把整块缓冲区初始化一遍。
+struct PackedRun
+{
+    int32_t row, cb, ce;
+};
+
+/// 归并两个有序游程数组到 out（容量至少 na+nb），返回输出游程数。
+/// 与 HRLMergePacked 相同的单遍合并：能并进当前游程就并，否则落盘。
+size_t mergeRunArrays(const PackedRun* a, size_t na, const PackedRun* b,
+                      size_t nb, PackedRun* out)
+{
+    size_t i = 0, j = 0, o = 0;
+    int32_t curRow = 0, curCb = 0, curCe = 0;
+    bool have = false;
+    while (i < na || j < nb)
+    {
+        const PackedRun* r;
+        if (j >= nb || (i < na && (a[i].row < b[j].row ||
+                                   (a[i].row == b[j].row && a[i].cb <= b[j].cb))))
+            r = &a[i++];
+        else
+            r = &b[j++];
+        if (have && r->row == curRow && r->cb <= curCe + 1)
+        {
+            if (r->ce > curCe)
+                curCe = r->ce;
+            continue;
+        }
+        if (have)
+        {
+            out[o].row = curRow;
+            out[o].cb = curCb;
+            out[o].ce = curCe;
+            ++o;
+        }
+        curRow = r->row;
+        curCb = r->cb;
+        curCe = r->ce;
+        have = true;
+    }
+    if (have)
+    {
+        out[o].row = curRow;
+        out[o].cb = curCb;
+        out[o].ce = curCe;
+        ++o;
+    }
+    return o;
+}
+
+} // namespace
+
+Region unionRegions(const std::vector<Region>& regions)
+{
+    // HALCON union1：两两配对的锦标赛归并（HRLUnion 线性 merge），每轮
+    // region 数减半。这里用两块扁平缓冲区乒乓，避免每次 merge 都分配
+    // vector/Region，也跳过逐轮 Region 构造校验。
+    struct Span
+    {
+        size_t off, n;
+        int32_t firstRow, lastRow;
+    };
+    size_t total = 0;
+    size_t live = 0;
+    for (const Region& r : regions)
+        if (!r.empty())
+        {
+            total += r.runCount();
+            ++live;
+        }
+    if (total == 0)
+        return Region();
+    if (live == 1)
+        for (const Region& r : regions)
+            if (!r.empty())
+                return r;
+
+    std::unique_ptr<PackedRun[]> bufA(new PackedRun[total]);
+    std::unique_ptr<PackedRun[]> bufB(new PackedRun[total]);
+    std::vector<Span> cur;
+    cur.reserve(live);
+    size_t pos = 0;
+    for (const Region& r : regions)
+    {
+        if (r.empty())
+            continue;
+        const auto& runs = r.runs();
+        for (size_t k = 0; k < runs.size(); ++k)
+            bufA[pos + k] =
+                PackedRun{runs[k].row, runs[k].cb, runs[k].ce};
+        cur.push_back(
+            Span{pos, runs.size(), runs.front().row, runs.back().row});
+        pos += runs.size();
+    }
+
+    bool inA = true;
+    while (cur.size() > 1)
+    {
+        const PackedRun* src = inA ? bufA.get() : bufB.get();
+        PackedRun* dst = inA ? bufB.get() : bufA.get();
+        std::vector<Span> next;
+        next.reserve((cur.size() + 1) / 2);
+        size_t outPos = 0;
+        size_t i = 0;
+        for (; i + 1 < cur.size(); i += 2)
+        {
+            const Span& A = cur[i];
+            const Span& B = cur[i + 1];
+            size_t n;
+            int32_t firstRow, lastRow;
+            if (A.lastRow < B.firstRow || B.lastRow < A.firstRow)
+            {
+                // 行范围不相交：直接拼接，无需逐游程比较。
+                const Span& f = (A.lastRow < B.firstRow) ? A : B;
+                const Span& s = (A.lastRow < B.firstRow) ? B : A;
+                std::copy(src + f.off, src + f.off + f.n, dst + outPos);
+                std::copy(src + s.off, src + s.off + s.n, dst + outPos + f.n);
+                n = f.n + s.n;
+                firstRow = f.firstRow;
+                lastRow = s.lastRow;
+            }
+            else
+            {
+                n = mergeRunArrays(src + A.off, A.n, src + B.off, B.n,
+                                   dst + outPos);
+                firstRow = A.firstRow < B.firstRow ? A.firstRow : B.firstRow;
+                lastRow = A.lastRow > B.lastRow ? A.lastRow : B.lastRow;
+            }
+            next.push_back(Span{outPos, n, firstRow, lastRow});
+            outPos += n;
+        }
+        if (i < cur.size())
+        {
+            const Span& A = cur[i];
+            std::copy(src + A.off, src + A.off + A.n, dst + outPos);
+            next.push_back(Span{outPos, A.n, A.firstRow, A.lastRow});
+            outPos += A.n;
+        }
+        cur.swap(next);
+        inA = !inA;
+    }
+    const PackedRun* src = inA ? bufA.get() : bufB.get();
+    std::vector<Run> out(cur[0].n);
+    for (size_t k = 0; k < cur[0].n; ++k)
+    {
+        out[k].row = src[cur[0].off + k].row;
+        out[k].cb = src[cur[0].off + k].cb;
+        out[k].ce = src[cur[0].off + k].ce;
+    }
+    return Region(std::move(out), true);
+}
+
+std::vector<Region> connectedComponents(const Region& region, int connectivity)
+{
+    if (connectivity != 4 && connectivity != 8)
+        throw std::invalid_argument(
+            "connectedComponents: connectivity must be 4 or 8");
+    const std::vector<Run>& runs = region.runs();
+    std::vector<Region> comps;
+    if (runs.empty())
+        return comps;
+
+    // 与 HALCON sub_1827F8E80 相同的段级并查集：只合并相邻行，
+    // 8 连通时列区间允许 1 像素对角容差。根取最小游程下标，
+    // 输出顺序因此等于“各分量首个游程”的行优先顺序。
+    std::vector<int32_t> parent(runs.size());
+    for (size_t i = 0; i < parent.size(); ++i)
+        parent[i] = int32_t(i);
+    auto find = [&](int32_t x) {
+        int32_t r = x;
+        while (parent[size_t(r)] != r)
+            r = parent[size_t(r)];
+        while (parent[size_t(x)] != r)
+        {
+            const int32_t next = parent[size_t(x)];
+            parent[size_t(x)] = r;
+            x = next;
+        }
+        return r;
+    };
+    auto unite = [&](int32_t a, int32_t b) {
+        const int32_t ra = find(a), rb = find(b);
+        if (ra == rb)
+            return;
+        if (ra < rb)
+            parent[size_t(rb)] = ra;
+        else
+            parent[size_t(ra)] = rb;
+    };
+
+    const int32_t tol = (connectivity == 8) ? 1 : 0;
+    // 与 HALCON sub_1827F8E80 相同的行组扫描（不构造 RowIndex）。
+    size_t i = 0, prevStart = 0, prevEnd = 0;
+    int32_t prevRow = 0;
+    bool havePrev = false;
+    while (i < runs.size())
+    {
+        const int32_t row = runs[i].row;
+        const size_t start = i;
+        while (i < runs.size() && runs[i].row == row)
+            ++i;
+        const size_t end = i;
+        if (havePrev && prevRow + 1 == row)
+        {
+            size_t p = prevStart, q = start;
+            while (p < prevEnd && q < end)
+            {
+                if (runs[p].ce + tol < runs[q].cb)
+                {
+                    ++p;
+                    continue;
+                }
+                if (runs[q].ce + tol < runs[p].cb)
+                {
+                    ++q;
+                    continue;
+                }
+                unite(int32_t(p), int32_t(q));
+                if (runs[p].ce < runs[q].ce)
+                    ++p;
+                else if (runs[q].ce < runs[p].ce)
+                    ++q;
+                else
+                {
+                    ++p;
+                    ++q;
+                }
+            }
+        }
+        prevStart = start;
+        prevEnd = end;
+        prevRow = row;
+        havePrev = true;
+    }
+
+    // 两遍重建：先按根统计游程数（容量精确），再填充。对应 HALCON
+    // HRLConnectedComponents 的 count+1 / HXAllocRLNum / 逐段复制。
+    std::vector<int32_t> rootToComp(runs.size(), -1);
+    std::vector<size_t> counts;
+    for (size_t k = 0; k < runs.size(); ++k)
+    {
+        const int32_t root = find(int32_t(k));
+        int32_t& c = rootToComp[size_t(root)];
+        if (c < 0)
+        {
+            c = int32_t(counts.size());
+            counts.push_back(0);
+        }
+        ++counts[size_t(c)];
+    }
+    std::vector<std::vector<Run>> compRuns(counts.size());
+    for (size_t c = 0; c < counts.size(); ++c)
+        compRuns[c].reserve(counts[c]);
+    for (size_t k = 0; k < runs.size(); ++k)
+    {
+        const int32_t root = find(int32_t(k));
+        compRuns[size_t(rootToComp[size_t(root)])].push_back(runs[k]);
+    }
+    comps.reserve(compRuns.size());
+    for (std::vector<Run>& cr : compRuns)
+        comps.emplace_back(Region(std::move(cr), true)); // 子序列仍有序
+    return comps;
+}
+
+int componentCount(const Region& region, int connectivity)
+{
+    if (connectivity != 4 && connectivity != 8)
+        throw std::invalid_argument(
+            "componentCount: connectivity must be 4 or 8");
+    const std::vector<Run>& runs = region.runs();
+    if (runs.empty())
+        return 0;
+    std::vector<int32_t> parent(runs.size());
+    for (size_t i = 0; i < parent.size(); ++i)
+        parent[i] = int32_t(i);
+    auto find = [&](int32_t x) {
+        int32_t r = x;
+        while (parent[size_t(r)] != r)
+            r = parent[size_t(r)];
+        while (parent[size_t(x)] != r)
+        {
+            const int32_t next = parent[size_t(x)];
+            parent[size_t(x)] = r;
+            x = next;
+        }
+        return r;
+    };
+    const int32_t tol = (connectivity == 8) ? 1 : 0;
+    // 按行组扫描，不构造 RowIndex；只合并相邻行。
+    size_t i = 0, prevStart = 0, prevEnd = 0;
+    int32_t prevRow = 0;
+    bool havePrev = false;
+    while (i < runs.size())
+    {
+        const int32_t row = runs[i].row;
+        const size_t start = i;
+        while (i < runs.size() && runs[i].row == row)
+            ++i;
+        const size_t end = i;
+        if (havePrev && prevRow + 1 == row)
+        {
+            size_t p = prevStart, q = start;
+            while (p < prevEnd && q < end)
+            {
+                if (runs[p].ce + tol < runs[q].cb)
+                {
+                    ++p;
+                    continue;
+                }
+                if (runs[q].ce + tol < runs[p].cb)
+                {
+                    ++q;
+                    continue;
+                }
+                const int32_t ra = find(int32_t(p)), rb = find(int32_t(q));
+                if (ra != rb)
+                {
+                    if (ra < rb)
+                        parent[size_t(rb)] = ra;
+                    else
+                        parent[size_t(ra)] = rb;
+                }
+                if (runs[p].ce < runs[q].ce)
+                    ++p;
+                else if (runs[q].ce < runs[p].ce)
+                    ++q;
+                else
+                {
+                    ++p;
+                    ++q;
+                }
+            }
+        }
+        prevStart = start;
+        prevEnd = end;
+        prevRow = row;
+        havePrev = true;
+    }
+    int count = 0;
+    for (size_t i = 0; i < runs.size(); ++i)
+        if (find(int32_t(i)) == int32_t(i))
+            ++count;
+    return count;
+}
+
+double contLength(const Region& region)
+{
+    if (region.empty())
+        return 0.0;
+    // 8 连通分量分别计算外轮廓长度后求和（HRLContLength 的 HRLSeg 循环）。
+    if (sureSingleComponent(region) || componentCount(region, 8) <= 1)
+        return contLengthComponent(region);
+    double total = 0.0;
+    for (const Region& c : connectedComponents(region, 8))
+        total += contLengthComponent(c);
+    return total;
+}
+
+namespace {
+
+std::vector<cv::Point2i> outerContourPixelsComponent(const Region& region)
+{
+    std::vector<cv::Point2i> pts;
+    const std::vector<Run>& runs = region.runs();
+    if (runs.empty())
+        return pts;
+    const BBox bb = region.bbox();
+    const int32_t r0 = bb.row1 - 1, r1 = bb.row2 + 1;
+    const int32_t c0 = bb.col1 - 1, c1 = bb.col2 + 1;
+
+    // 背景（region 的补集，裁到 bbox 外一圈）；与 topology 一致用 4 连通。
+    std::vector<Run> bg;
+    {
+        const RowIndex idx(region);
+        bg.reserve(runs.size() + size_t(r1 - r0 + 1));
+        for (int32_t y = r0; y <= r1; ++y)
+        {
+            size_t b, e;
+            const bool has = idx.row(y, b, e);
+            int32_t cur = c0;
+            if (has)
+            {
+                for (size_t k = b; k < e; ++k)
+                {
+                    const int32_t lo = std::max(runs[k].cb, c0);
+                    const int32_t hi = std::min(runs[k].ce, c1);
+                    if (lo > cur)
+                        bg.push_back(Run{y, cur, lo - 1});
+                    cur = std::max(cur, hi + 1);
+                    if (cur > c1)
+                        break;
+                }
+            }
+            if (cur <= c1)
+                bg.push_back(Run{y, cur, c1});
+        }
+    }
+
+    std::vector<int32_t> bgStart(size_t(r1 - r0) + 2, 0);
+    for (const Run& r : bg)
+        ++bgStart[size_t(r.row - r0) + 1];
+    for (size_t y = 0; y < size_t(r1 - r0) + 1; ++y)
+        bgStart[y + 1] += bgStart[y];
+    auto bgRow = [&](int32_t y, size_t& b, size_t& e) {
+        b = size_t(bgStart[size_t(y - r0)]);
+        e = size_t(bgStart[size_t(y - r0) + 1]);
+    };
+
+    UnionFind uf(bg.size());
+    for (int32_t y = r0; y < r1; ++y)
+    {
+        size_t a0, a1, b0, b1;
+        bgRow(y, a0, a1);
+        bgRow(y + 1, b0, b1);
+        size_t p = a0, q = b0;
+        while (p < a1 && q < b1)
+        {
+            if (bg[p].ce < bg[q].cb)
+            {
+                ++p;
+                continue;
+            }
+            if (bg[q].ce < bg[p].cb)
+            {
+                ++q;
+                continue;
+            }
+            uf.unite(int32_t(p), int32_t(q));
+            if (bg[p].ce < bg[q].ce)
+                ++p;
+            else if (bg[q].ce < bg[p].ce)
+                ++q;
+            else
+            {
+                ++p;
+                ++q;
+            }
+        }
+    }
+    int32_t ext = -1;
+    for (size_t i = 0; i < bg.size() && ext < 0; ++i)
+        if (bg[i].row == r0 || bg[i].row == r1 || bg[i].cb == c0 ||
+            bg[i].ce == c1)
+            ext = uf.find(int32_t(i));
+    if (ext < 0)
+        return pts;
+
+    // 判断某列在给定行是否是外部背景像素。
+    auto exteriorAt = [&](int32_t y, int32_t c) {
+        if (y < r0 || y > r1 || c < c0 || c > c1)
+            return false;
+        size_t b, e;
+        bgRow(y, b, e);
+        for (size_t k = b; k < e; ++k)
+        {
+            if (bg[k].cb > c)
+                break;
+            if (bg[k].ce >= c)
+                return uf.find(int32_t(k)) == ext;
+        }
+        return false;
+    };
+
+    for (const Run& r : runs)
+    {
+        std::vector<std::pair<int32_t, int32_t>> iv;
+        for (int32_t dy = -1; dy <= 1; ++dy)
+        {
+            const int32_t y = r.row + dy;
+            if (y < r0 || y > r1)
+                continue;
+            size_t b, e;
+            bgRow(y, b, e);
+            for (size_t k = b; k < e; ++k)
+            {
+                if (uf.find(int32_t(k)) != ext)
+                    continue;
+                const int32_t lo = std::max(bg[k].cb, r.cb);
+                const int32_t hi = std::min(bg[k].ce, r.ce);
+                if (lo <= hi)
+                    iv.emplace_back(lo, hi);
+            }
+        }
+        // 同一行左右两侧的背景像素只影响 run 端点本身。
+        if (exteriorAt(r.row, r.cb - 1))
+            iv.emplace_back(r.cb, r.cb);
+        if (exteriorAt(r.row, r.ce + 1))
+            iv.emplace_back(r.ce, r.ce);
+        if (iv.empty())
+            continue;
+        std::sort(iv.begin(), iv.end());
+        int32_t lo = iv[0].first, hi = iv[0].second;
+        for (size_t k = 1; k <= iv.size(); ++k)
+        {
+            const bool last = (k == iv.size());
+            if (!last && iv[k].first <= hi + 1)
+            {
+                hi = std::max(hi, iv[k].second);
+                continue;
+            }
+            for (int32_t c = lo; c <= hi; ++c)
+                pts.emplace_back(c, r.row); // cv::Point2i(x=col, y=row)
+            if (!last)
+            {
+                lo = iv[k].first;
+                hi = iv[k].second;
+            }
+        }
+    }
+    return pts;
+}
+
+} // namespace
+
+std::vector<cv::Point2i> outerContourPixels(const Region& region)
+{
+    if (region.empty())
+        return {};
+    // 与 HRLToCont 一致：每个 8 连通分量取自己的外轮廓（孔洞不计），
+    // 再拼成一个点集；嵌套在孔里的孤岛也单独出现。
+    if (sureSingleComponent(region) || componentCount(region, 8) <= 1)
+        return outerContourPixelsComponent(region);
+    std::vector<cv::Point2i> pts;
+    for (const Region& c : connectedComponents(region, 8))
+    {
+        const std::vector<cv::Point2i> part = outerContourPixelsComponent(c);
+        pts.insert(pts.end(), part.begin(), part.end());
+    }
+    return pts;
+}
+
+double contourDistance(const std::vector<cv::Point2i>& pa,
+                       const std::vector<cv::Point2i>& pb)
+{
+    if (pa.empty() || pb.empty())
+        return -1.0;
+
+    // 把较小集合按行建桶，对每个点只检查 |dy|<=sqrt(best) 的行，
+    // 每行取最近的两个列（列已排序）。
+    const std::vector<cv::Point2i>& small =
+        (pa.size() <= pb.size()) ? pa : pb;
+    const std::vector<cv::Point2i>& large =
+        (pa.size() <= pb.size()) ? pb : pa;
+    std::map<int32_t, std::vector<int32_t>> rows;
+    for (const cv::Point2i& p : small)
+        rows[p.y].push_back(p.x);
+    for (auto& kv : rows)
+        std::sort(kv.second.begin(), kv.second.end());
+
+    int64_t best = std::numeric_limits<int64_t>::max();
+    {
+        const cv::Point2i& a0 = small[0];
+        const cv::Point2i& b0 = large[0];
+        const int64_t dx = int64_t(a0.x) - b0.x;
+        const int64_t dy = int64_t(a0.y) - b0.y;
+        best = dx * dx + dy * dy;
+    }
+    for (const cv::Point2i& p : large)
+    {
+        if (best == 0)
+            break;
+        const int64_t reach = int64_t(std::sqrt(double(best)));
+        auto it = rows.lower_bound(int32_t(p.y - reach));
+        for (; it != rows.end() && int64_t(it->first) <= int64_t(p.y) + reach;
+             ++it)
+        {
+            const int64_t dy = int64_t(it->first) - p.y;
+            if (dy * dy >= best)
+                continue;
+            const std::vector<int32_t>& cols = it->second;
+            auto c = std::lower_bound(cols.begin(), cols.end(), p.x);
+            if (c != cols.end())
+            {
+                const int64_t dx = int64_t(*c) - p.x;
+                const int64_t d = dx * dx + dy * dy;
+                if (d < best)
+                    best = d;
+            }
+            if (c != cols.begin())
+            {
+                --c;
+                const int64_t dx = int64_t(*c) - p.x;
+                const int64_t d = dx * dx + dy * dy;
+                if (d < best)
+                    best = d;
+            }
+        }
+    }
+    return std::sqrt(double(best));
+}
+
+double distanceContour(const Region& a, const Region& b)
+{
+    return contourDistance(outerContourPixels(a), outerContourPixels(b));
+}
+
+int64_t distanceDilate(const Region& a, const Region& b)
+{
+    if (a.empty() || b.empty())
+        throw std::invalid_argument(
+            "distanceDilate: regions must not be empty");
+    // HRLDistance1 = 两边同时做 3×3 膨胀直到相交，值 2*iterations-1。
+    // 等价于：d = min over 像素对 max(|dr|,|dc|)，d=0 → -1，否则
+    // d 为奇数取 d、偶数取 d-1。下面直接在 run 上求 Chebyshev 距离。
+    const bool aSmall = a.runCount() <= b.runCount();
+    const Region& x = aSmall ? a : b;
+    const Region& y = aSmall ? b : a;
+    const std::vector<Run>& ra = x.runs();
+    const std::vector<Run>& rb = y.runs();
+
+    std::map<int32_t, std::vector<std::pair<int32_t, int32_t>>> rowsB;
+    for (const Run& r : rb)
+        rowsB[r.row].push_back({r.cb, r.ce});
+
+    // 两段像素中心的列距：最近像素列之差（不是中间背景像素个数）。
+    auto gapTo = [&](const Run& run, int32_t cb, int32_t ce) -> int64_t {
+        return std::max<int64_t>(
+            0, std::max<int64_t>(int64_t(run.cb) - ce, int64_t(cb) - run.ce));
+    };
+    auto pairVal = [&](const Run& run, int32_t row, int32_t cb,
+                       int32_t ce) -> int64_t {
+        const int64_t dr = std::llabs(int64_t(run.row) - row);
+        return std::max(dr, gapTo(run, cb, ce));
+    };
+
+    int64_t best = pairVal(ra[0], rb[0].row, rb[0].cb, rb[0].ce);
+    for (const Run& run : ra)
+    {
+        if (best == 0)
+            break;
+        const int64_t reach = best - 1; // dy == best 不可能改进
+        auto it = rowsB.lower_bound(int32_t(int64_t(run.row) - reach));
+        for (; it != rowsB.end() && int64_t(it->first) <= int64_t(run.row) + reach;
+             ++it)
+        {
+            const int64_t dr = std::llabs(int64_t(run.row) - it->first);
+            if (dr >= best)
+                continue;
+            const auto& intervals = it->second;
+            auto c = std::lower_bound(
+                intervals.begin(), intervals.end(), run.cb,
+                [](const std::pair<int32_t, int32_t>& p, int32_t v) {
+                    return p.first < v;
+                });
+            if (c != intervals.end())
+                best = std::min(best,
+                                std::max(dr, gapTo(run, c->first, c->second)));
+            if (best != 0 && c != intervals.begin())
+            {
+                --c;
+                best = std::min(best,
+                                std::max(dr, gapTo(run, c->first, c->second)));
+            }
+            if (best == 0)
+                break;
+        }
+    }
+    if (best == 0)
+        return -1;
+    return (best % 2) ? best : best - 1;
+}
+
+Moments3 centralMoments3(const Region& region)
+{
+    const AreaInfo ac = areaCenter(region);
+    Moments3 m;
+    if (ac.area <= 0)
+        return m;
+    for (const Run& r : region.runs())
+    {
+        const double n = double(r.length());
+        const double dr = double(r.row) - ac.row;
+        const double cb = double(r.cb) - ac.col;
+        const double s1 = 0.5 * n * (n - 1.0);
+        const double s2 = (n - 1.0) * n * (2.0 * n - 1.0) / 6.0;
+        const double s3 = s1 * s1;
+        const double sum1 = n * cb + s1;
+        const double sum2 = n * cb * cb + 2.0 * cb * s1 + s2;
+        const double sum3 =
+            n * cb * cb * cb + 3.0 * cb * cb * s1 + 3.0 * cb * s2 + s3;
+        m.m30 += dr * dr * dr * n;
+        m.m21 += dr * dr * sum1;
+        m.m12 += dr * sum2;
+        m.m03 += sum3;
+    }
+    return m;
+}
+
+double maxDiameter(const Region& region)
+{
+    std::vector<cv::Point2d> h = convexHullPoints(region);
+    const size_t n = h.size();
+    if (n < 2)
+        return 0.0;
+    if (n == 2)
+        return std::hypot(h[0].x - h[1].x, h[0].y - h[1].y);
+
+    // 旋转卡壳 O(h)：凸包直径必在一对对踵点上取得（与 O(h²) 结果相同）。
+    double area2 = 0.0;
+    for (size_t i = 0; i < n; ++i)
+    {
+        const cv::Point2d& a = h[i];
+        const cv::Point2d& b = h[(i + 1) % n];
+        area2 += a.x * b.y - b.x * a.y;
+    }
+    if (area2 < 0.0)
+        std::reverse(h.begin(), h.end());
+
+    auto cross2 = [](const cv::Point2d& a, const cv::Point2d& b,
+                     const cv::Point2d& p) {
+        return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+    };
+    double best = 0.0;
+    size_t j = 1;
+    for (size_t i = 0; i < n; ++i)
+    {
+        const size_t ni = (i + 1) % n;
+        while (true)
+        {
+            const size_t nj = (j + 1) % n;
+            if (cross2(h[i], h[ni], h[nj]) > cross2(h[i], h[ni], h[j]))
+                j = nj;
+            else
+                break;
+        }
+        best = std::max(best, std::hypot(h[i].x - h[j].x, h[i].y - h[j].y));
+        best = std::max(best,
+                        std::hypot(h[ni].x - h[j].x, h[ni].y - h[j].y));
+    }
+    return best;
+}
+
+double circularityOf(const Region& region)
+{
+    const AreaInfo ac = areaCenter(region);
+    if (ac.area <= 0)
+        return 0.0;
+    // 离质心最远点必在凸包顶点上，而凸包顶点只可能是行极值像素；
+    // 行内距离平方是凸二次函数，最大值在 run 端点取得。
+    double rmax2 = 0.0;
+    for (const Run& r : region.runs())
+    {
+        const double dy = double(r.row) - ac.row;
+        for (int32_t c : {r.cb, r.ce})
+        {
+            const double dx = double(c) - ac.col;
+            rmax2 = std::max(rmax2, dx * dx + dy * dy);
+        }
+    }
+    const double rmax = std::sqrt(rmax2);
+    if (rmax < 0.1)
+        return 0.0;
+    return std::min(1.0, double(ac.area) / (kPi * rmax * rmax));
+}
+
+double rectangularityOf(const Region& region)
+{
+    if (region.empty())
+        return 0.0;
+    const AreaInfo ac = areaCenter(region);
+    if (ac.area <= 0)
+        return 0.0;
+    const EllipseParams e = ellipseAxis(region);
+    double a = e.ra * 0.866 - 0.5;
+    double b = e.rb * 0.866 - 0.5;
+    a = std::max(0.0, a);
+    b = std::max(0.0, b);
+
+    // HRLRectangularity（RVA 0x2861C80）有两条分支：
+    //   · ra/rb 的短长比 < 0.95：只评估 angle=phi 的一个矩形；
+    //   · 短长比 >= 0.95（近圆）：以 phi+π/8 为起点、π/4 起步做 3 轮
+    //     ±step 爬山（每轮 step 减半），取对称差最小的矩形。
+    const double areaF = double(ac.area);
+    auto symDiff = [&](const Region& rect) {
+        const double inter = double(intersectionAreaImpl(region, rect));
+        return areaF + double(rect.area()) - 2.0 * inter;
+    };
+
+    const double rmax = std::max(e.ra, e.rb);
+    const double rmin = std::min(e.ra, e.rb);
+    const double ratio = rmax > 0.0 ? rmin / rmax : 0.0;
+    double bestDiff = std::numeric_limits<double>::infinity();
+    if (ratio >= 0.95)
+    {
+        double base = e.phi + 0.125 * kPi;
+        double off = 0.25 * kPi;
+        for (int it = 0; it < 3; ++it)
+        {
+            off *= 0.5;
+            const double d1 =
+                symDiff(genRectangle2(ac.row, ac.col, base + off, a, b));
+            const double d2 =
+                symDiff(genRectangle2(ac.row, ac.col, base - off, a, b));
+            bestDiff = std::min(bestDiff, std::min(d1, d2));
+            // 反编译：if (diffPlus >= diffMinus) base -= step; else base += step;
+            base = (d1 >= d2) ? base - off : base + off;
+        }
+    }
+    else
+    {
+        bestDiff = symDiff(genRectangle2(ac.row, ac.col, e.phi, a, b));
+    }
+    const double rectArea = std::trunc((2.0 * a + 1.0) * (2.0 * b + 1.0));
+    if (!(rectArea > 0.0))
+        return 1.0;
+    return std::min(1.0, std::max(0.0, 1.0 - bestDiff / rectArea));
+}
+
+ShapeFactors shapeFactors(const Region& region)
+{
+    ShapeFactors f;
+    if (region.empty())
+        return f;
+    const AreaInfo ac = areaCenter(region);
+    if (ac.area <= 0)
+        return f;
+    f.circularity = circularityOf(region);
+    const double L = contLength(region);
+    f.compactness =
+        (ac.area > 0) ? std::max(1.0, L * L / (4.0 * kPi * double(ac.area)))
+                      : 0.0;
+    const double hullArea = double(convexHullRegion(region).area());
+    f.convexity =
+        hullArea > 0.0 ? std::min(1.0, double(ac.area) / hullArea) : 0.0;
+    f.rectangularity = rectangularityOf(region);
+    f.maxDiameter = maxDiameter(region);
+    const EllipseParams e = ellipseAxis(region);
+    f.anisometry = e.rb > 0.0 ? e.ra / e.rb : 0.0;
+    f.bulkiness = kPi * e.ra * e.rb / double(ac.area);
+    f.structFactor = f.anisometry * f.bulkiness - 1.0;
+    return f;
+}
+
+RoundnessInfo roundnessInfo(const Region& region)
+{
+    RoundnessInfo info;
+    const std::vector<Run>& runs = region.runs();
+    if (runs.empty())
+        return info;
+    const AreaInfo ac = areaCenter(region);
+    if (ac.area <= 0)
+        return info;
+
+    // 4 邻域边界像素（HALCON HRLContour2/HRLContour3 的语义）。
+    // 逐像素 contains 是 O(面积·log runs)；这里按 run 计算：
+    //   · run 的 cb/ce 一定是边界（run 极大，左右邻列是背景）；
+    //   · 中间列只有在“上下邻行同时覆盖”时才不是边界，
+    //     即待补充区间 = [cb,ce] \ (covAbove ∩ covBelow)。
+    const BBox bb = region.bbox();
+    const int32_t height = int32_t(bb.height());
+    std::vector<int32_t> rowStart(size_t(height) + 1, 0);
+    for (const Run& r : runs)
+        ++rowStart[size_t(r.row - bb.row1) + 1];
+    for (int32_t y = 0; y < height; ++y)
+        rowStart[size_t(y) + 1] += rowStart[size_t(y)];
+    auto rowRuns = [&](int64_t row, size_t& b, size_t& e) {
+        if (row < bb.row1 || row > bb.row2)
+        {
+            b = e = 0;
+            return false;
+        }
+        b = size_t(rowStart[size_t(row - bb.row1)]);
+        e = size_t(rowStart[size_t(row - bb.row1) + 1]);
+        return b < e;
+    };
+
+    double sum = 0.0, sum2 = 0.0;
+    int64_t count = 0;
+    auto addPixel = [&](int32_t row, int32_t c) {
+        const double dx = std::trunc(ac.col - double(c));
+        const double dy = std::trunc(ac.row - double(row));
+        const double d = std::hypot(dx, dy);
+        sum += d;
+        sum2 += d * d;
+        ++count;
+    };
+
+    std::vector<std::pair<int32_t, int32_t>> both; // 上下同时覆盖的列区间
+    both.reserve(8);
+    for (const Run& r : runs)
+    {
+        size_t a0, a1, b0, b1;
+        const bool hasA = rowRuns(int64_t(r.row) - 1, a0, a1);
+        const bool hasB = rowRuns(int64_t(r.row) + 1, b0, b1);
+        both.clear();
+        if (hasA && hasB)
+        {
+            size_t i = a0, j = b0;
+            while (i < a1 && j < b1)
+            {
+                const Run& A = runs[i];
+                const Run& B = runs[j];
+                if (A.ce < B.cb)
+                {
+                    ++i;
+                    continue;
+                }
+                if (B.ce < A.cb)
+                {
+                    ++j;
+                    continue;
+                }
+                const int32_t lo = std::max(std::max(A.cb, B.cb), r.cb);
+                const int32_t hi = std::min(std::min(A.ce, B.ce), r.ce);
+                if (lo <= hi)
+                {
+                    if (!both.empty() && lo <= both.back().second + 1)
+                        both.back().second =
+                            std::max(both.back().second, hi);
+                    else
+                        both.emplace_back(lo, hi);
+                }
+                if (A.ce < B.ce)
+                    ++i;
+                else if (B.ce < A.ce)
+                    ++j;
+                else
+                {
+                    ++i;
+                    ++j;
+                }
+            }
+        }
+
+        addPixel(r.row, r.cb);
+        int32_t cur = r.cb + 1;
+        int32_t last = r.cb;
+        for (const auto& iv : both)
+        {
+            if (iv.second < cur)
+                continue;
+            if (iv.first > cur)
+            {
+                for (int32_t c = cur; c < iv.first; ++c)
+                    addPixel(r.row, c);
+                last = iv.first - 1;
+            }
+            cur = std::max(cur, iv.second + 1);
+            if (cur > r.ce)
+                break;
+        }
+        if (cur <= r.ce)
+        {
+            for (int32_t c = cur; c <= r.ce; ++c)
+                addPixel(r.row, c);
+            last = r.ce;
+        }
+        if (last != r.ce)
+            addPixel(r.row, r.ce);
+    }
+
+    const double F = double(count);
+    if (F <= 0.0)
+        return info;
+    info.distMean = sum / F;
+    const double var = std::max(0.0, sum2 / F -
+                                         info.distMean * info.distMean);
+    info.distDeviation = std::sqrt(var);
+    if (info.distMean > 0.0)
+        info.roundness =
+            std::min(1.0, std::max(0.0,
+                                   1.0 - info.distDeviation / info.distMean));
+    else
+        info.roundness = 1.0;
+    if (info.distDeviation > 0.0)
+        info.numSides = 1.4111 * std::pow(info.distMean /
+                                              info.distDeviation,
+                                          0.4724);
+    return info;
+}
+
+MomentInvariants momentInvariants(const Region& region)
+{
+    MomentInvariants out;
+    const AreaInfo ac = areaCenter(region);
+    if (ac.area <= 0)
+        return out;
+    const Moments2 m2 = centralMoments2(region);
+    const Moments3 m3 = centralMoments3(region);
+    const double A = double(ac.area);
+    out.m11 = m2.m11;
+    out.m20 = m2.m20;
+    out.m02 = m2.m02;
+    out.m11Invar = m2.m11 / (A * A);
+    out.m20Invar = m2.m20 / (A * A);
+    out.m02Invar = m2.m02 / (A * A);
+    out.phi1 = (m2.m20 + m2.m02) / (A * A);
+    out.phi2 = ((m2.m20 - m2.m02) * (m2.m20 - m2.m02) +
+                4.0 * m2.m11 * m2.m11) /
+               (A * A * A * A);
+    out.m21 = m3.m21;
+    out.m12 = m3.m12;
+    out.m03 = m3.m03;
+    out.m30 = m3.m30;
+    const double A3 = A * A * A;
+    out.m21Invar = m3.m21 / A3;
+    out.m12Invar = m3.m12 / A3;
+    out.m03Invar = m3.m03 / A3;
+    out.m30Invar = m3.m30 / A3;
+
+    const double m11 = m2.m11, m20 = m2.m20, m02 = m2.m02;
+    const double m30 = m3.m30, m21 = m3.m21, m12 = m3.m12, m03 = m3.m03;
+    const double X = m30 * m12 - m21 * m21;
+    const double Y = m21 * m03 - m12 * m12;
+    const double Z = m30 * m03 - m21 * m12;
+    out.i1 = m20 * m02 - m11 * m11;
+    out.i2 = Z * Z - 4.0 * X * Y;
+    out.i3 = m20 * Y - m11 * Z + m02 * X;
+    out.i4 =
+        m30 * m30 * m02 * m02 * m02 -
+        6.0 * m30 * m21 * m11 * m02 * m02 +
+        6.0 * m30 * m12 * m02 * (2.0 * m11 * m11 - m20 * m02) +
+        m30 * m03 * (6.0 * m20 * m11 * m02 - 8.0 * m11 * m11 * m11) +
+        9.0 * m21 * m21 * m20 * m02 * m02 -
+        18.0 * m21 * m12 * m20 * m11 * m02 +
+        6.0 * m21 * m03 * m20 * (2.0 * m11 * m11 - m20 * m02) +
+        9.0 * m12 * m12 * m20 * m20 * m02 -
+        6.0 * m12 * m03 * m11 * m20 * m20 +
+        m03 * m03 * m20 * m20 * m20;
+    out.psi1 = out.i1 / (A * A * A * A);
+    out.psi2 = out.i2 / (A * A * A * A * A * A * A * A * A * A);
+    out.psi3 = out.i3 / (A * A * A * A * A * A * A);
+    out.psi4 = out.i4 /
+               (A * A * A * A * A * A * A * A * A * A * A);
+    return out;
+}
+
+Region thinRegion(const Region& region)
+{
+    return fromRegionMorph(match::regionMorph::Thinning(toRegionMorph(region)));
+}
+
+// ---------------------------------------------------------------- 绘制
+
+Region genCircle(double row, double col, double radius)
+{
+    Region out;
+    if (!(radius > 0.0))
+        return out;
+    const int32_t r1 = int32_t(std::ceil(row - radius));
+    const int32_t r2 = int32_t(std::floor(row + radius));
+    for (int32_t y = r1; y <= r2; ++y)
+    {
+        const double dy = double(y) - row;
+        const double hw2 = radius * radius - dy * dy;
+        if (hw2 < 0.0)
+            continue;
+        const double hw = std::sqrt(hw2);
+        int32_t cb = int32_t(std::ceil(col - hw - kEps));
+        int32_t ce = int32_t(std::floor(col + hw + kEps));
+        if (cb <= ce)
+            out.addRun(y, cb, ce);
+    }
+    out.setConvexPrimitive(true); // HRLSCircle 设置的凸标志
+    return out;
+}
+
+Region genRectangle1(int row1, int col1, int row2, int col2)
+{
+    if (row1 > row2)
+        std::swap(row1, row2);
+    if (col1 > col2)
+        std::swap(col1, col2);
+    Region out;
+    for (int r = row1; r <= row2; ++r)
+        out.addRun(r, col1, col2);
+    out.setConvexPrimitive(true);
+    return out;
+}
+
+Region genRectangle2(double row, double col, double phi, double len1,
+                     double len2)
+{
+    // HRLRectangle2（RVA 0x2860540 / worker 0x2860540，size 0x880）的复刻。
+    // 角度先归一到 [0,π)；phi>=π/2 时减 π/2 并交换两条半边长。四角用
+    // round-half-away 取整后，用 HRLInterpol（a8=0/1）对两条折线做
+    // 逐行槽填充，相邻边共享顶点槽（后边首槽覆盖前边末槽）。
+    Region out;
+    double l1 = std::fabs(len1);
+    double l2 = std::fabs(len2);
+    while (phi < 0.0)
+        phi += kPi;
+    while (phi > kPi)
+        phi -= kPi;
+    if (phi >= 0.5 * kPi)
+    {
+        phi -= 0.5 * kPi;
+        std::swap(l1, l2);
+    }
+
+    const double s = std::sin(phi), c = std::cos(phi);
+    const double ur = -s, uc = c; // len1 轴 (row,col)
+    const double vr = c, vc = s;  // len2 轴 (row,col)
+    auto corner = [&](double a, double b) {
+        return std::make_pair(
+            int32_t(std::round(row + a * l1 * ur + b * l2 * vr)),
+            int32_t(std::round(col + a * l1 * uc + b * l2 * vc)));
+    };
+    const auto c1 = corner(1, -1);
+    const auto c2 = corner(-1, -1);
+    const auto c3 = corner(-1, 1);
+    const auto c4 = corner(1, 1);
+
+    std::vector<std::pair<int32_t, int32_t>> left, right, slots;
+    auto addSlots = [](std::vector<std::pair<int32_t, int32_t>>& dst,
+                       std::vector<std::pair<int32_t, int32_t>>& s) {
+        if (s.empty())
+            return;
+        if (dst.empty())
+        {
+            dst.swap(s);
+            return;
+        }
+        dst.back() = s.front(); // 共享顶点：覆盖
+        dst.insert(dst.end(), s.begin() + 1, s.end());
+    };
+    slots.clear();
+    interpolSlots(c1.first, c1.second, c2.first, c2.second, false, slots);
+    addSlots(left, slots);
+    slots.clear();
+    interpolSlots(c2.first, c2.second, c3.first, c3.second, false, slots);
+    addSlots(left, slots);
+    slots.clear();
+    interpolSlots(c1.first, c1.second, c4.first, c4.second, true, slots);
+    addSlots(right, slots);
+    slots.clear();
+    interpolSlots(c4.first, c4.second, c3.first, c3.second, true, slots);
+    addSlots(right, slots);
+
+    const size_t n = std::min(left.size(), right.size());
+    for (size_t k = 0; k < n; ++k)
+    {
+        const int32_t r = right[k].first;
+        const int32_t cb = left[k].second;
+        const int32_t ce = right[k].second;
+        if (cb <= ce)
+            out.addRun(r, cb, ce);
+    }
+    out.setConvexPrimitive(true);
+    return out;
+}
+
+Region genEllipse(double row, double col, double phi, double ra, double rb)
+{
+    Region out;
+    if (!(ra > 0.0) || !(rb > 0.0))
+        return out;
+    // HALCON 的 phi=+a 对应屏幕上的 -a；半轴按像素方块外扩 0.5。
+    const double c = std::cos(phi), s = -std::sin(phi);
+    const double ha = ra + 0.5;
+    const double hb = rb + 0.5;
+    const double ext = std::max(ha, hb);
+    const int32_t r1 = int32_t(std::ceil(row - ext));
+    const int32_t r2 = int32_t(std::floor(row + ext));
+    for (int32_t y = r1; y <= r2; ++y)
+    {
+        const double dy = double(y) - row;
+        // u = c*dx - s*dy, v = s*dx + c*dy
+        // (u/ha)^2 + (v/hb)^2 <= 1
+        const double A = (c * c) / (ha * ha) + (s * s) / (hb * hb);
+        const double B = 2.0 * c * s * dy *
+                         (1.0 / (ha * ha) - 1.0 / (hb * hb));
+        const double C = (s * s) * dy * dy / (ha * ha) +
+                         (c * c) * dy * dy / (hb * hb) - 1.0;
+        if (A <= 0.0)
+            continue;
+        const double disc = B * B - 4.0 * A * C;
+        if (disc < 0.0)
+            continue;
+        const double sq = std::sqrt(disc);
+        const double x1 = (-B - sq) / (2.0 * A);
+        const double x2 = (-B + sq) / (2.0 * A);
+        const int32_t cb = int32_t(std::ceil(col + x1 - kEps));
+        const int32_t ce = int32_t(std::floor(col + x2 + kEps));
+        if (cb <= ce)
+            out.addRun(y, cb, ce);
+    }
+    out.setConvexPrimitive(true);
+    return out;
+}
+
+} // namespace hv

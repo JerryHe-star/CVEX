@@ -609,10 +609,33 @@ sigma 越大，Dst5/Src5 分数越接近 HALCON，但瓶盖纹理模板会先丢
   `estimate_noise('foerstner'/'immerkaer')` 逐值误差 <1e-4（alpha 图按
   create 的 bbox 语义）。**参数语义**：`minContrast < 0` 才是 auto，
   `>= 0` 是字面值（0 就是 0），与 HALCON 的数值参数一致。
-- **auto AngleStep / ScaleStep / AnisoStep**：`angle=acos(1-2/R²)`、
-  `scale=2/R`、`aniso=√2/Rrow/√2/Rcol`，angle 上限 π/16；只消费第 0 层，
-  粗层 2× 递推。模型头与 HALCON 的 `angle_start/extent/step` 已对齐
-  （cap 0.007257 vs HALCON 0.007255；case2 0.026687 vs 0.026566）。
+- **auto AngleStep / ScaleStep / AnisoStep**：**逐层独立**计算
+  `angle_l=acos(1-2/R_l²)`（数组无 π/16 上限）、`scale_l=2/R_l`、
+  `aniso_l=√2/Rrow_l/√2/Rcol_l`；R_l 取**该层区域像素**到取整层中心的
+  最大距离（行/列方向各自取最大偏移），与 HALCON 的 `radiusPerLevel`
+  逐位一致。角度上层模型网格暂按 2× 递推（find 侧粗层限制，见 GAP
+  第四十八轮）；scale/aniso 离散直接用逐层值。
+- **auto 步长 0.85 自检（角度轴，2026-11-13）**：`sub_1823E7D60` 在每层
+  ±半步位姿把模板层图做仿射变换（R(δ) 绕取整原点、双线性）。HALCON 的
+  视图记录域是 `erode(V,3×3)∩R_t`（V=变换写出区域，R_t=该层 pyramid
+  region 的变换），分数=记录单位梯度与中心平面（仅在 `erode(V,3)∩R_t`
+  内有效）的带符号 cos 均值、分母=全部记录数。本实现的**角度轴**用细化
+  区域位图近似（0/255 → 仿射 → 阈值 128），任一层任一方向 <0.85 就把
+  auto 角度步长数组**所有层** ×0.5。27 个普通模型（25 模板 + U.png +
+  1113“7”）的减半决策 **27/27 与 HALCON 一致**，减半后的 step0 与
+  `angleStepOut[0]` 逐位相同（U 0.036353625、1113 0.033870749）。
+  scale/aniso 轴（已默认启用）：第五十轮闭环仿射插值核（n=1 双线性、
+  n>1 为 n×n 子样本抗混叠，每子样本取整后 `(Σ+N/2)/N`）。第五十一/
+  五十二轮闭环区域语义：V=变换后的图像矩形，R_t=变换后的 pyramid
+  region（图像域，PNG alpha 即 domain），阈值域=`erode(V,3)∩R_t`，
+  Sobel 域=`erode(V,3)∩dilate(R_t,2r+1)`；norm 只在 Sobel 域内计算
+  （域外为 0）。评分平面有效域=`erode(V_center,3)`（图像内缩 1）。
+  第五十三轮逐行复刻 auto min_size（`sub_1823F3A25` 的 3% 面积分位 +
+  去重回退；cap 7→4、pcb 18、model2 4、wafer_mirror 130 全对）。
+  逐视图分数：test_scaled/model1 L3 **0.4938/0.6770** vs
+  0.493704/0.676945，cap L4 四值与 HALCON 数组逐位相同；25 模板决策
+  审计 **scaled 25/25、aniso 25/25**（角度 27/27），221 套件启用前后
+  逐案 0 变化（见 GAP 第五十三轮）。
 - **auto NumLevels**：逐行复刻 `IPEstimateShapeModelLevels`（0x23F3C80）：
   1. `s = min(scaleMin, anisoMin)`；图像按原始 sRow/sCol 缩放
      （`IPImageTransform`），对比度/min_size 用等效尺度调整：
@@ -634,26 +657,46 @@ sigma 越大，Dst5/Src5 分数越接近 HALCON，但瓶盖纹理模板会先丢
   **609/304/151/75/36/16**，与 HALCON **逐层完全相同**。
 - **模型点提取**：原始图梯度（无预平滑）→ low 阈值 NMS → `IPThinning`
   （regionMorphology 复刻）→ high→low 滞后 → min_size 段过滤 →
+  注意阈值先按 `sub_1823D7100` 入口钳位（低阈值 0 按 1、high≥low；
+  反编译 IPMatchShape.c:31547，探针 wire 实测 NMS 675px→细化 654px），
+  auto 参数估计链（F 曲线/自检视图）仍按未钳位的 0 语义；
   **`gen_contours_skeleton_xld` 链生成 + 每链采样** → `IPGradientSubpixel`
-  亚像素（原始 Sobel 法向）。链生成按公开算子语义复刻：8 邻域骨架上按
-  文档的 6 个 junction 3×3 模板（×4 旋转）标 junction；只在端点（邻域数
-  ≤1）或 junction 处起轮廓（纯闭环回退到剩余首个像素）；走法按方向评分
-  （未访问区域 3 分、junction/已访问 2 分、junction 邻域抑制环上相邻方向、
-  前一像素方向清零、并列取方向索引大者），走到 junction 结束；junction
-  的最终出现次数等于 8 邻域度数（合并分支用单点补），闭环在末尾重复起点。
+  亚像素（原始 Sobel 法向）。链生成按公开算子语义复刻：先做两步预处理
+  （`sub_182CE93E0`/`sub_182CE8EC0`）——填补“上下左右四邻域全为前景”的
+  孔洞、按行优先顺序删除 8 连通冗余像素（直角拐点/环角/2×2 块对角，判定
+  逐条对照 `sub_182CE9420` 的守卫与保留条件）；再按文档的 6 个 junction
+  3×3 模板（×4 旋转）标 junction。外层用线性游标扫描，找到任一未访问像素
+  后先按固定优先级 N,E,S,W,NW,NE,SE,SW 预走到端点（邻域数 ≤1）或 junction
+  再起轮廓（预走回到游标像素即纯闭环，末尾重复起点）；普通走法按方向评分
+  （未访问 3 分、junction 2 分、环上相邻抑制、前一像素清零、并列取大索引），
+  junction 起点的首步用 `sub_182CE8A30`（正交邻居 3 分/对角 2 分/值 3 得
+  1 分）；走到 junction 结束；junction 的最终出现次数等于 8 邻域度数
+  （合并分支用单点补）。
   每条链取下标 0,s,2s,…，`L % s ≠ 0` 时补最后一个点，梯度为 0 的点不输出；
   s 由 `Optimization` 决定（none=1；auto 按细化面积选 1/2/3/4，阈值
   1400/2100/2800；low/medium/high=2/3/4）。点表写完后按 `sub_1823ED540`
-  的 LCG（seed 0、5n 次交换）随机置换，使评分早停与点的空间顺序无关。
+  的 LCG（seed 0、5n 次交换）随机置换：**先用 0..n-1 建下标数组并做 5n 次
+  交换，再按 `out[perm[k]] = emitted[k]` 写槽位**（`sub_1823D7100` 的写表
+  循环）。直接交换点数组得到的是逆置换（`out[j]=emitted[perm[j]]`），
+  顺序与 HALCON 不同；修正后 U.png 的 L2/L1 与 HALCON dump 同槽 34/40、
+  80/90（L0 因链序相反仍 0/192，见 GAP 第四十五轮）。
   逐点验证（oracle = `gen_contours_skeleton_xld(mask,1,'filter')`）：
-  wire 98 链/777 点、pcb_focus 114 链/3256 点与 HALCON **逐像素多重数
-  完全一致**，red=2/red=4 缩减点数 1694/934（wire 315）也完全一致；
-  合成圆 832/211 点与置换后顺序一致。原点 (w−1)/2；模型点为像素中心
-  +0.5 坐标。
+  预处理后的前景点集在 16 个合成骨架上**逐像素一致**；pcb_focus L0
+  114 链/3256 点、L1 103 链/1515 点与 HALCON 总点数一致，L0 的 114 条链
+  **逐点顺序也完全一致**（此前 12 条方向相反）；red=2/red=4 缩减点数
+  1694/934（wire 315）也完全一致；合成圆 832/211 点与置换后顺序一致。
+  模型点为像素中心 +0.5 坐标；第 l 层相对该层原点
+  `(centerRow+0.5)/2^l − 0.5`（`IPShapeModelExtractLevelPoints` 的
+  cx/cy），修正后 U.png 的 L1/L2 点与 HALCON dump 逐点对齐
+  （均值差 0.003px；曾整体偏 0.25/0.375px，导致高 MinScore 粗层漏检）。
 - **搜索/位姿**：每层用 HALCON 的**模型网格**（`IPComputeLevelRanges`）：
   查询范围只映射到 `model.Min + idx*level.step` 的索引区间，不再按请求
   区间重新离散化；全圆 `n=round(2π/step)`，细化角度 ±1 仅在整圈模型时
-  环形回绕；LSQ 的 angle/scale/aniso delta 用模型该层 step。视图偏移为
+  环形回绕；LSQ 的 angle/scale/aniso delta 用模型该层 step。
+  单视图/零步长层（最粗层退化或零 extent）按 `IPComputeLevelRanges` 的
+  clamp 语义：请求角度区间与模型角度范围（按 2π 平移）有交集就包含
+  索引 0（2026-11-13 修复；此前窄角请求会得到空列表，如 1113 的“7”
+  模板 + NumLevels=3 在 0..5° 下 0 命中）。视图偏移为
   整数（**两轴 floor**，2026-11-09 起配套模型点 +0.5；对应
   `cvtps(x-0.5)`）+ 方向（HALCON 的 16B 视图记录）；每层逐行全扫；HALCON 的 greedy
   早停公式；2 元 LSQ（无角度搜索时也做）+ 1px 采样。
@@ -893,9 +936,15 @@ pcb_rotation 10 张、pcb_focus 121 张、brake_disk 20 张、wafer 5 组、
 对比按位姿做一对一贪心匹配（5px/5°/0.05 算找到，1px/1°/0.02 算精确），
 并输出 missing/extra、位置/角度/分数差和耗时。`pcb_focus`、`wire` 等
 重复纹理用 `match_mode=position/count` 避免“等价角度/不同实例”被误判。
-当前默认参数的基线：221 个案例、HALCON 544 个结果、匹配上 378 个
-（recall 71.88%），已知大缺口集中在 1105 bigModel2、src_dst 的
-旋转对称歧义，以及 wire/scaled 的粗层候选。
+当前默认参数的基线：221 个案例、HALCON 544 个结果、匹配上 423 个
+（recall 77.76%）、精确 378 个（precision 79.51%）、平均位置误差
+0.31px、角度 1.44°（被 src_dst Dst10 的 180° 对称配对拉高），已知大
+缺口集中在 1105 bigModel2、src_dst 的旋转对称歧义，以及 find 侧粗候选
+语义（HALCON 同位置保留相邻角度索引、细化每层用候选记录角度映射后 ±1；
+建模侧评分点表已与 HALCON 对齐——wire L0 436/436 点 <8.2e-6px）。
+scale/aniso/角度三轴的自检均已逐行复刻并默认启用（scaled 25/25、
+aniso 25/25、角度 27/27；插值核、V/R_t、Sobel 域与 auto min_size
+全部对齐 HALCON）。
 
 auto 参数另有独立审计（`contrast_audit.py`，25 个模板）：
 

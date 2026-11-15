@@ -956,7 +956,6 @@ int main(int argc, char** argv)
                 match::shapeMatch::DumpModelPoints(
                     model, (int)li, std::string(lvPrefix) + "_L" + std::to_string(li) + ".txt");
         }
-
         std::vector<match::shapeMatch::Match> res;
         double tFind = 0;
         for (int rep = 0; rep < repeat; ++rep)

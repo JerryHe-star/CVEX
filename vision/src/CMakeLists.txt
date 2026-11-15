@@ -1,0 +1,42 @@
+# vision_core：HALCON 算子复刻的视觉库。
+#
+# 目录按 HALCON 分类组织，但编译成同一个静态库：
+#   common/             公共 I/O（读图、PSR1、PNG 预览）
+#   3d_reconstruction/  photometric_stereo / depth_from_focus
+#   filter/             derivate_gauss / derivate_vector_field
+#   morphology/         region 形态学 + thinning + region 辅助层
+#   region/             region 几何原语 + shape_trans / region_features
+add_library(vision_core STATIC
+    core/hv_types.cpp
+    common/vision_io.cpp
+    3d_reconstruction/ps_core.cpp
+    3d_reconstruction/dff_core.cpp
+    filter/deriv_core.cpp
+    morphology/regionMorphology.cpp
+    morphology/morph_core.cpp
+    morphology/region_bridge.cpp
+    region/region_primitives.cpp
+    region/region_ops.cpp
+    region/shape_trans.cpp
+    region/region_features.cpp
+    region/select_shape.cpp
+    region/select_shape_proto.cpp)
+
+target_include_directories(vision_core PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/core
+    ${CMAKE_CURRENT_SOURCE_DIR}/common
+    ${CMAKE_CURRENT_SOURCE_DIR}/3d_reconstruction
+    ${CMAKE_CURRENT_SOURCE_DIR}/filter
+    ${CMAKE_CURRENT_SOURCE_DIR}/morphology
+    ${CMAKE_CURRENT_SOURCE_DIR}/region
+    ${OpenCV_INCLUDE_DIRS})
+
+target_link_libraries(vision_core PUBLIC ${OpenCV_LIBS})
+
+vision_apply_options(vision_core)
+
+if(VISION_FFTW_FOUND)
+    target_include_directories(vision_core PRIVATE ${FFTW_INCLUDE_DIR})
+    target_link_libraries(vision_core PRIVATE ${FFTW3F_LIB})
+    target_compile_definitions(vision_core PRIVATE PS_USE_FFTW)
+endif()

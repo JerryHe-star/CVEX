@@ -109,6 +109,20 @@ int CircleSEIndex(double radius);
 /// （bigModel1 建模全部阈值扫描）逐像素完全一致。
 Region Thinning(const Region& in);
 
+// ---------------------------------------------------------------- 任意结构元
+//
+// select_shape_proto 的 covers/fits 需要“region 作为结构元”的腐蚀/开运算。
+// 语义与 HALCON 内部 HRLErosion2 / HRLOpening 一致：
+//   ErosionSE(R, M)  = { q | q + M ⊆ R }（HRLErosion2 对 M 先反射，
+//                      再交给 HRLMinkowskiSub2，两者反射抵消）
+//   DilationSE(R, M) = R ⊕ M（HRLMinkowskiAdd1）
+//   OpeningSE        = DilationSE(ErosionSE(R, M), M)
+// 结构元坐标按像素偏移使用；调用方通常先把 M 平移到 (0,0)，结果只用到
+// 面积/非空等与平移无关的量。
+Region ErosionSE(const Region& in, const Region& se);
+Region DilationSE(const Region& in, const Region& se);
+Region OpeningSE(const Region& in, const Region& se);
+
 } // namespace regionMorph
 } // namespace match
 

@@ -612,49 +612,52 @@ std::vector<Run> CircleStructuringElement(double radius)
         out.push_back(Run{1, 0, 0});
         return out;
     }
+    // 每行的列范围解析求（避免 O(k²) 扫描）。整数 sqrt 用 double 估值后
+    // 修正，保证与逐像素条件完全一致。
+    auto isqrt = [](long long v) -> long long {
+        long long r = (long long)std::sqrt(double(v));
+        while (r > 0 && r * r > v)
+            --r;
+        while ((r + 1) * (r + 1) <= v)
+            ++r;
+        return r;
+    };
+    const long long k2 = (long long)k * k;
     if ((k & 1) == 0)
     {
-        // 圆直径偶数：圆心在两像素之间；像素中心距圆心 k/2。
-        // 条件 (2r+1)^2 + (2c+1)^2 <= k^2。
+        // 圆直径偶数：圆心在两像素之间；条件
+        // (2r+1)^2 + (2c+1)^2 <= k^2
+        // => |2c+1| <= s = floor(sqrt(k^2 - (2r+1)^2))
+        // => c ∈ [-(s+1)/2, (s-1)/2]（整数除法）。
         const int m = k / 2;
-        const long long k2 = (long long)k * k;
         for (int r = -m; r <= m - 1; ++r)
         {
-            int cLo = 0, cHi = -1;
-            for (int c = -m; c <= m - 1; ++c)
-            {
-                const long long dr = 2LL * r + 1, dc = 2LL * c + 1;
-                if (dr * dr + dc * dc <= k2)
-                {
-                    if (cHi < cLo)
-                        cLo = c;
-                    cHi = c;
-                }
-            }
+            const long long dr = 2LL * r + 1;
+            const long long rem = k2 - dr * dr;
+            if (rem <= 0)
+                continue;
+            const long long s = isqrt(rem);
+            if (s <= 0)
+                continue;
+            const int cLo = int(-((s + 1) / 2));
+            const int cHi = int((s - 1) / 2);
             if (cHi >= cLo)
                 out.push_back(Run{r, cLo, cHi});
         }
     }
     else
     {
-        // 圆直径奇数：圆心在像素中心；条件 4(r^2+c^2) <= k^2。
+        // 圆直径奇数：圆心在像素中心；条件 4(r^2+c^2) <= k^2
+        // => |c| <= floor(sqrt(k^2 - 4r^2)/2)。
         const int m = k / 2;
-        const long long k2 = (long long)k * k;
         for (int r = -m; r <= m; ++r)
         {
-            int cLo = 0, cHi = -1;
-            for (int c = -m; c <= m; ++c)
-            {
-                const long long d2 = 4LL * ((long long)r * r + (long long)c * c);
-                if (d2 <= k2)
-                {
-                    if (cHi < cLo)
-                        cLo = c;
-                    cHi = c;
-                }
-            }
-            if (cHi >= cLo)
-                out.push_back(Run{r, cLo, cHi});
+            const long long rem = k2 - 4LL * r * r;
+            if (rem < 0)
+                continue;
+            const int cHi = int(isqrt(rem) / 2);
+            if (cHi >= 0)
+                out.push_back(Run{r, -cHi, cHi});
         }
     }
     return out;
@@ -1136,6 +1139,30 @@ Region Thinning(const Region& in)
         }
     }
     return out;
+}
+
+// ---------------------------------------------------------------- 任意结构元
+
+Region ErosionSE(const Region& in, const Region& se)
+{
+    if (in.empty() || se.empty())
+        return Region();
+    return erodeSE(in, makeSE(se.runs));
+}
+
+Region DilationSE(const Region& in, const Region& se)
+{
+    if (in.empty() || se.empty())
+        return Region();
+    return dilateSE(in, makeSE(se.runs));
+}
+
+Region OpeningSE(const Region& in, const Region& se)
+{
+    if (in.empty() || se.empty())
+        return Region();
+    const StructuringElement O = makeSE(se.runs);
+    return dilateSE(erodeSE(in, O), O);
 }
 
 } // namespace regionMorph

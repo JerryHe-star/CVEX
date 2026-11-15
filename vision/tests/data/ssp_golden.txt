@@ -1,0 +1,2278 @@
+UNION	0	n=4
+RUN	0	0	5
+RUN	1	0	5
+RUN	2	0	5
+RUN	3	0	5
+UNION	1	n=9
+RUN	31	34	36
+RUN	32	32	38
+RUN	33	32	38
+RUN	34	31	39
+RUN	35	31	39
+RUN	36	31	39
+RUN	37	32	38
+RUN	38	32	38
+RUN	39	34	36
+UNION	2	n=7
+RUN	0	0	5
+RUN	1	0	5
+RUN	2	0	5
+RUN	3	0	5
+RUN	10	10	12
+RUN	11	10	12
+RUN	12	10	12
+UNION	3	n=41
+RUN	0	20	22
+RUN	1	20	22
+RUN	2	20	22
+RUN	3	20	22
+RUN	4	20	22
+RUN	5	20	22
+RUN	6	20	22
+RUN	7	20	22
+RUN	8	20	28
+RUN	9	20	28
+RUN	10	20	28
+RUN	61	70	70
+RUN	62	66	74
+RUN	63	65	75
+RUN	64	64	76
+RUN	65	63	69
+RUN	65	71	77
+RUN	66	62	66
+RUN	66	74	78
+RUN	67	62	65
+RUN	67	75	78
+RUN	68	62	65
+RUN	68	75	78
+RUN	69	62	65
+RUN	69	75	78
+RUN	70	61	64
+RUN	70	76	79
+RUN	71	62	65
+RUN	71	75	78
+RUN	72	62	65
+RUN	72	75	78
+RUN	73	62	65
+RUN	73	75	78
+RUN	74	62	66
+RUN	74	74	78
+RUN	75	63	69
+RUN	75	71	77
+RUN	76	64	76
+RUN	77	65	75
+RUN	78	66	74
+RUN	79	70	70
+UNION	4	n=10
+RUN	0	0	0
+RUN	0	2	2
+RUN	1	1	1
+RUN	2	0	0
+RUN	2	2	2
+RUN	30	40	42
+RUN	31	40	42
+RUN	32	38	44
+RUN	33	40	42
+RUN	34	40	42
+UNION	5	n=32
+RUN	36	10	10
+RUN	36	13	13
+RUN	36	19	20
+RUN	37	9	13
+RUN	37	19	22
+RUN	38	9	14
+RUN	38	17	21
+RUN	39	9	21
+RUN	40	8	21
+RUN	50	10	10
+RUN	80	0	14
+RUN	81	0	14
+RUN	82	0	14
+RUN	83	0	14
+RUN	84	0	3
+RUN	84	11	14
+RUN	85	0	3
+RUN	85	11	14
+RUN	86	0	3
+RUN	86	11	14
+RUN	87	0	3
+RUN	87	11	14
+RUN	88	0	3
+RUN	88	11	14
+RUN	89	0	3
+RUN	89	11	14
+RUN	90	0	3
+RUN	90	11	14
+RUN	91	0	14
+RUN	92	0	14
+RUN	93	0	14
+RUN	94	0	14
+UNION	6	n=40
+RUN	5	39	39
+RUN	6	38	39
+RUN	7	37	40
+RUN	8	34	37
+RUN	8	39	40
+RUN	9	34	35
+RUN	9	37	38
+RUN	9	40	40
+RUN	10	34	34
+RUN	10	40	40
+RUN	10	50	50
+RUN	11	35	35
+RUN	11	39	40
+RUN	12	34	40
+RUN	13	36	40
+RUN	14	37	39
+RUN	15	38	40
+RUN	16	38	40
+RUN	17	38	40
+RUN	18	38	40
+RUN	19	38	40
+RUN	20	38	40
+RUN	21	38	39
+RUN	42	49	51
+RUN	43	46	54
+RUN	44	45	55
+RUN	45	44	56
+RUN	46	43	57
+RUN	47	43	57
+RUN	48	43	57
+RUN	49	42	58
+RUN	50	42	58
+RUN	51	42	58
+RUN	52	43	57
+RUN	53	43	57
+RUN	54	43	57
+RUN	55	44	56
+RUN	56	45	55
+RUN	57	46	54
+RUN	58	49	51
+VAL	covers	0	0	100
+VAL	covers	0	1	0
+VAL	covers	0	2	0
+VAL	covers	0	3	80.327868852459019
+VAL	covers	0	4	94.366197183098592
+VAL	covers	0	5	0
+VAL	covers	0	6	0
+VAL	covers	0	7	0
+VAL	covers	0	8	0
+VAL	covers	0	9	0
+VAL	covers	0	10	0
+VAL	covers	0	11	0
+VAL	covers	0	12	0
+VAL	covers	0	13	0
+VAL	covers	0	14	0
+VAL	covers	0	15	0
+VAL	covers	0	16	68.181818181818187
+VAL	covers	0	17	0
+VAL	fits	0	0	1
+VAL	fits	0	1	0
+VAL	fits	0	2	0
+VAL	fits	0	3	1
+VAL	fits	0	4	1
+VAL	fits	0	5	0
+VAL	fits	0	6	0
+VAL	fits	0	7	0
+VAL	fits	0	8	0
+VAL	fits	0	9	0
+VAL	fits	0	10	0
+VAL	fits	0	11	0
+VAL	fits	0	12	0
+VAL	fits	0	13	0
+VAL	fits	0	14	0
+VAL	fits	0	15	0
+VAL	fits	0	16	1
+VAL	fits	0	17	0
+VAL	overlaps_abs	0	0	24
+VAL	overlaps_abs	0	1	0
+VAL	overlaps_abs	0	2	0
+VAL	overlaps_abs	0	3	0
+VAL	overlaps_abs	0	4	0
+VAL	overlaps_abs	0	5	0
+VAL	overlaps_abs	0	6	0
+VAL	overlaps_abs	0	7	0
+VAL	overlaps_abs	0	8	5
+VAL	overlaps_abs	0	9	4
+VAL	overlaps_abs	0	10	0
+VAL	overlaps_abs	0	11	0
+VAL	overlaps_abs	0	12	0
+VAL	overlaps_abs	0	13	0
+VAL	overlaps_abs	0	14	0
+VAL	overlaps_abs	0	15	0
+VAL	overlaps_abs	0	16	0
+VAL	overlaps_abs	0	17	2
+VAL	overlaps_rel	0	0	100
+VAL	overlaps_rel	0	1	0
+VAL	overlaps_rel	0	2	0
+VAL	overlaps_rel	0	3	0
+VAL	overlaps_rel	0	4	0
+VAL	overlaps_rel	0	5	0
+VAL	overlaps_rel	0	6	0
+VAL	overlaps_rel	0	7	0
+VAL	overlaps_rel	0	8	100
+VAL	overlaps_rel	0	9	33.333333333333336
+VAL	overlaps_rel	0	10	0
+VAL	overlaps_rel	0	11	0
+VAL	overlaps_rel	0	12	0
+VAL	overlaps_rel	0	13	0
+VAL	overlaps_rel	0	14	0
+VAL	overlaps_rel	0	15	0
+VAL	overlaps_rel	0	16	0
+VAL	overlaps_rel	0	17	8
+VAL	distance_center	0	0	0
+VAL	distance_center	0	1	12.747548783981962
+VAL	distance_center	0	2	20.506096654409877
+VAL	distance_center	0	3	46.674404120459855
+VAL	distance_center	0	4	67.885933741829021
+VAL	distance_center	0	5	96.169121863517091
+VAL	distance_center	0	6	20.680005555071439
+VAL	distance_center	0	7	49.11720676097125
+VAL	distance_center	0	8	1.5811388300841898
+VAL	distance_center	0	9	5
+VAL	distance_center	0	10	32.687918257362305
+VAL	distance_center	0	11	37.433524341338959
+VAL	distance_center	0	12	37.391501737268278
+VAL	distance_center	0	13	39.181893573737199
+VAL	distance_center	0	14	68.647651088729901
+VAL	distance_center	0	15	77.475802674125305
+VAL	distance_center	0	16	85.618339156982017
+VAL	distance_center	0	17	8.5146931829632013
+VAL	distance_contour	0	0	0
+VAL	distance_contour	0	1	8.6023252670426267
+VAL	distance_contour	0	2	17
+VAL	distance_contour	0	3	39.623225512317902
+VAL	distance_contour	0	4	57.280013966478741
+VAL	distance_contour	0	5	84.852813742385706
+VAL	distance_contour	0	6	15
+VAL	distance_contour	0	7	43.931765272977593
+VAL	distance_contour	0	8	0
+VAL	distance_contour	0	9	0
+VAL	distance_contour	0	10	25
+VAL	distance_contour	0	11	29.427877939124322
+VAL	distance_contour	0	12	24.839484696748443
+VAL	distance_contour	0	13	33.376638536557273
+VAL	distance_contour	0	14	60.083275543199207
+VAL	distance_contour	0	15	66.887966032762577
+VAL	distance_contour	0	16	77
+VAL	distance_contour	0	17	0
+VAL	distance_dilate	0	0	-1
+VAL	distance_dilate	0	1	7
+VAL	distance_dilate	0	2	17
+VAL	distance_dilate	0	3	29
+VAL	distance_dilate	0	4	41
+VAL	distance_dilate	0	5	59
+VAL	distance_dilate	0	6	15
+VAL	distance_dilate	0	7	33
+VAL	distance_dilate	0	8	-1
+VAL	distance_dilate	0	9	-1
+VAL	distance_dilate	0	10	25
+VAL	distance_dilate	0	11	29
+VAL	distance_dilate	0	12	19
+VAL	distance_dilate	0	13	33
+VAL	distance_dilate	0	14	57
+VAL	distance_dilate	0	15	57
+VAL	distance_dilate	0	16	77
+VAL	distance_dilate	0	17	-1
+VAL	covers	1	0	0
+VAL	covers	1	1	0
+VAL	covers	1	2	0
+VAL	covers	1	3	100
+VAL	covers	1	4	96.244131455399057
+VAL	covers	1	5	0
+VAL	covers	1	6	0
+VAL	covers	1	7	0
+VAL	covers	1	8	0
+VAL	covers	1	9	0
+VAL	covers	1	10	0
+VAL	covers	1	11	0
+VAL	covers	1	12	0
+VAL	covers	1	13	0
+VAL	covers	1	14	0
+VAL	covers	1	15	0
+VAL	covers	1	16	0
+VAL	covers	1	17	0
+VAL	fits	1	0	0
+VAL	fits	1	1	0
+VAL	fits	1	2	0
+VAL	fits	1	3	1
+VAL	fits	1	4	1
+VAL	fits	1	5	0
+VAL	fits	1	6	0
+VAL	fits	1	7	0
+VAL	fits	1	8	0
+VAL	fits	1	9	0
+VAL	fits	1	10	0
+VAL	fits	1	11	0
+VAL	fits	1	12	0
+VAL	fits	1	13	0
+VAL	fits	1	14	0
+VAL	fits	1	15	0
+VAL	fits	1	16	0
+VAL	fits	1	17	0
+VAL	overlaps_abs	1	0	0
+VAL	overlaps_abs	1	1	0
+VAL	overlaps_abs	1	2	0
+VAL	overlaps_abs	1	3	61
+VAL	overlaps_abs	1	4	0
+VAL	overlaps_abs	1	5	0
+VAL	overlaps_abs	1	6	0
+VAL	overlaps_abs	1	7	1
+VAL	overlaps_abs	1	8	0
+VAL	overlaps_abs	1	9	0
+VAL	overlaps_abs	1	10	0
+VAL	overlaps_abs	1	11	0
+VAL	overlaps_abs	1	12	19
+VAL	overlaps_abs	1	13	0
+VAL	overlaps_abs	1	14	0
+VAL	overlaps_abs	1	15	0
+VAL	overlaps_abs	1	16	0
+VAL	overlaps_abs	1	17	0
+VAL	overlaps_rel	1	0	0
+VAL	overlaps_rel	1	1	0
+VAL	overlaps_rel	1	2	0
+VAL	overlaps_rel	1	3	100
+VAL	overlaps_rel	1	4	0
+VAL	overlaps_rel	1	5	0
+VAL	overlaps_rel	1	6	0
+VAL	overlaps_rel	1	7	5.2631578947368425
+VAL	overlaps_rel	1	8	0
+VAL	overlaps_rel	1	9	0
+VAL	overlaps_rel	1	10	0
+VAL	overlaps_rel	1	11	0
+VAL	overlaps_rel	1	12	19.587628865979383
+VAL	overlaps_rel	1	13	0
+VAL	overlaps_rel	1	14	0
+VAL	overlaps_rel	1	15	0
+VAL	overlaps_rel	1	16	0
+VAL	overlaps_rel	1	17	0
+VAL	distance_center	1	0	46.674404120459855
+VAL	distance_center	1	1	33.941125496954278
+VAL	distance_center	1	2	35.468295701936398
+VAL	distance_center	1	3	0
+VAL	distance_center	1	4	21.213203435596427
+VAL	distance_center	1	5	49.497474683058329
+VAL	distance_center	1	6	31.166313550787823
+VAL	distance_center	1	7	6.7082039324993694
+VAL	distance_center	1	8	48.083261120685229
+VAL	distance_center	1	9	41.719300090006307
+VAL	distance_center	1	10	30
+VAL	distance_center	1	11	22.536357041043999
+VAL	distance_center	1	12	9.445757794505786
+VAL	distance_center	1	13	20.508197596060295
+VAL	distance_center	1	14	32.280024783137947
+VAL	distance_center	1	15	32.351197813991369
+VAL	distance_center	1	16	59.059292240933601
+VAL	distance_center	1	17	38.183766184073569
+VAL	distance_contour	1	0	39.623225512317902
+VAL	distance_contour	1	1	28.284271247461902
+VAL	distance_contour	1	2	28.792360097775937
+VAL	distance_contour	1	3	0
+VAL	distance_contour	1	4	9.2195444572928871
+VAL	distance_contour	1	5	36.76955262170047
+VAL	distance_contour	1	6	21.840329667841555
+VAL	distance_contour	1	7	0
+VAL	distance_contour	1	8	42.426406871192853
+VAL	distance_contour	1	9	29.698484809834994
+VAL	distance_contour	1	10	21.095023109728988
+VAL	distance_contour	1	11	10.198039027185569
+VAL	distance_contour	1	12	0
+VAL	distance_contour	1	13	9.0553851381374173
+VAL	distance_contour	1	14	21.840329667841555
+VAL	distance_contour	1	15	21.377558326431949
+VAL	distance_contour	1	16	45.617978911828175
+VAL	distance_contour	1	17	22.627416997969522
+VAL	distance_dilate	1	0	29
+VAL	distance_dilate	1	1	19
+VAL	distance_dilate	1	2	27
+VAL	distance_dilate	1	3	-1
+VAL	distance_dilate	1	4	7
+VAL	distance_dilate	1	5	25
+VAL	distance_dilate	1	6	21
+VAL	distance_dilate	1	7	-1
+VAL	distance_dilate	1	8	29
+VAL	distance_dilate	1	9	21
+VAL	distance_dilate	1	10	21
+VAL	distance_dilate	1	11	9
+VAL	distance_dilate	1	12	-1
+VAL	distance_dilate	1	13	9
+VAL	distance_dilate	1	14	21
+VAL	distance_dilate	1	15	21
+VAL	distance_dilate	1	16	41
+VAL	distance_dilate	1	17	15
+VAL	covers	2	0	0
+VAL	covers	2	1	0
+VAL	covers	2	2	0
+VAL	covers	2	3	0
+VAL	covers	2	4	0
+VAL	covers	2	5	0
+VAL	covers	2	6	0
+VAL	covers	2	7	0
+VAL	covers	2	8	0
+VAL	covers	2	9	0
+VAL	covers	2	10	0
+VAL	covers	2	11	0
+VAL	covers	2	12	0
+VAL	covers	2	13	0
+VAL	covers	2	14	0
+VAL	covers	2	15	0
+VAL	covers	2	16	22.727272727272727
+VAL	covers	2	17	0
+VAL	fits	2	0	0
+VAL	fits	2	1	0
+VAL	fits	2	2	0
+VAL	fits	2	3	0
+VAL	fits	2	4	0
+VAL	fits	2	5	0
+VAL	fits	2	6	0
+VAL	fits	2	7	0
+VAL	fits	2	8	0
+VAL	fits	2	9	0
+VAL	fits	2	10	0
+VAL	fits	2	11	0
+VAL	fits	2	12	0
+VAL	fits	2	13	0
+VAL	fits	2	14	0
+VAL	fits	2	15	0
+VAL	fits	2	16	1
+VAL	fits	2	17	0
+VAL	overlaps_abs	2	0	24
+VAL	overlaps_abs	2	1	9
+VAL	overlaps_abs	2	2	0
+VAL	overlaps_abs	2	3	0
+VAL	overlaps_abs	2	4	0
+VAL	overlaps_abs	2	5	0
+VAL	overlaps_abs	2	6	0
+VAL	overlaps_abs	2	7	0
+VAL	overlaps_abs	2	8	5
+VAL	overlaps_abs	2	9	6
+VAL	overlaps_abs	2	10	0
+VAL	overlaps_abs	2	11	0
+VAL	overlaps_abs	2	12	0
+VAL	overlaps_abs	2	13	0
+VAL	overlaps_abs	2	14	0
+VAL	overlaps_abs	2	15	0
+VAL	overlaps_abs	2	16	0
+VAL	overlaps_abs	2	17	3
+VAL	overlaps_rel	2	0	100
+VAL	overlaps_rel	2	1	100
+VAL	overlaps_rel	2	2	0
+VAL	overlaps_rel	2	3	0
+VAL	overlaps_rel	2	4	0
+VAL	overlaps_rel	2	5	0
+VAL	overlaps_rel	2	6	0
+VAL	overlaps_rel	2	7	0
+VAL	overlaps_rel	2	8	100
+VAL	overlaps_rel	2	9	50
+VAL	overlaps_rel	2	10	0
+VAL	overlaps_rel	2	11	0
+VAL	overlaps_rel	2	12	0
+VAL	overlaps_rel	2	13	0
+VAL	overlaps_rel	2	14	0
+VAL	overlaps_rel	2	15	0
+VAL	overlaps_rel	2	16	0
+VAL	overlaps_rel	2	17	12
+VAL	distance_center	2	0	3.4766042138132622
+VAL	distance_center	2	1	9.2709445701686999
+VAL	distance_center	2	2	18.129470095687111
+VAL	distance_center	2	3	43.200857046901014
+VAL	distance_center	2	4	64.413052421959094
+VAL	distance_center	2	5	92.696697276388505
+VAL	distance_center	2	6	17.920970155746929
+VAL	distance_center	2	7	45.695090790084329
+VAL	distance_center	2	8	4.9124567585841081
+VAL	distance_center	2	9	1.5653795779747786
+VAL	distance_center	2	10	30.195506206078452
+VAL	distance_center	2	11	34.492506799668831
+VAL	distance_center	2	12	33.914901608273446
+VAL	distance_center	2	13	36.019879049731671
+VAL	distance_center	2	14	65.432445764144305
+VAL	distance_center	2	15	74.027301195667334
+VAL	distance_center	2	16	82.937794074537649
+VAL	distance_center	2	17	5.0403331911378588
+VAL	distance_contour	2	0	0
+VAL	distance_contour	2	1	0
+VAL	distance_contour	2	2	10
+VAL	distance_contour	2	3	28.284271247461902
+VAL	distance_contour	2	4	45.967379738244816
+VAL	distance_contour	2	5	73.53910524340094
+VAL	distance_contour	2	6	8
+VAL	distance_contour	2	7	32.802438933713454
+VAL	distance_contour	2	8	0
+VAL	distance_contour	2	9	0
+VAL	distance_contour	2	10	19.697715603592208
+VAL	distance_contour	2	11	22
+VAL	distance_contour	2	12	13.45362404707371
+VAL	distance_contour	2	13	24
+VAL	distance_contour	2	14	49.477267507411923
+VAL	distance_contour	2	15	55.569775957799216
+VAL	distance_contour	2	16	68
+VAL	distance_contour	2	17	0
+VAL	distance_dilate	2	0	-1
+VAL	distance_dilate	2	1	-1
+VAL	distance_dilate	2	2	7
+VAL	distance_dilate	2	3	19
+VAL	distance_dilate	2	4	33
+VAL	distance_dilate	2	5	51
+VAL	distance_dilate	2	6	7
+VAL	distance_dilate	2	7	25
+VAL	distance_dilate	2	8	-1
+VAL	distance_dilate	2	9	-1
+VAL	distance_dilate	2	10	17
+VAL	distance_dilate	2	11	21
+VAL	distance_dilate	2	12	9
+VAL	distance_dilate	2	13	23
+VAL	distance_dilate	2	14	47
+VAL	distance_dilate	2	15	47
+VAL	distance_dilate	2	16	67
+VAL	distance_dilate	2	17	-1
+VAL	covers	3	0	0
+VAL	covers	3	1	0
+VAL	covers	3	2	0
+VAL	covers	3	3	0
+VAL	covers	3	4	0
+VAL	covers	3	5	0
+VAL	covers	3	6	0
+VAL	covers	3	7	0
+VAL	covers	3	8	0
+VAL	covers	3	9	0
+VAL	covers	3	10	0
+VAL	covers	3	11	0
+VAL	covers	3	12	0
+VAL	covers	3	13	0
+VAL	covers	3	14	0
+VAL	covers	3	15	0
+VAL	covers	3	16	0
+VAL	covers	3	17	0
+VAL	fits	3	0	0
+VAL	fits	3	1	0
+VAL	fits	3	2	0
+VAL	fits	3	3	0
+VAL	fits	3	4	0
+VAL	fits	3	5	0
+VAL	fits	3	6	0
+VAL	fits	3	7	0
+VAL	fits	3	8	0
+VAL	fits	3	9	0
+VAL	fits	3	10	0
+VAL	fits	3	11	0
+VAL	fits	3	12	0
+VAL	fits	3	13	0
+VAL	fits	3	14	0
+VAL	fits	3	15	0
+VAL	fits	3	16	0
+VAL	fits	3	17	0
+VAL	overlaps_abs	3	0	0
+VAL	overlaps_abs	3	1	0
+VAL	overlaps_abs	3	2	0
+VAL	overlaps_abs	3	3	0
+VAL	overlaps_abs	3	4	0
+VAL	overlaps_abs	3	5	172
+VAL	overlaps_abs	3	6	51
+VAL	overlaps_abs	3	7	0
+VAL	overlaps_abs	3	8	0
+VAL	overlaps_abs	3	9	0
+VAL	overlaps_abs	3	10	0
+VAL	overlaps_abs	3	11	0
+VAL	overlaps_abs	3	12	0
+VAL	overlaps_abs	3	13	0
+VAL	overlaps_abs	3	14	0
+VAL	overlaps_abs	3	15	0
+VAL	overlaps_abs	3	16	0
+VAL	overlaps_abs	3	17	0
+VAL	overlaps_rel	3	0	0
+VAL	overlaps_rel	3	1	0
+VAL	overlaps_rel	3	2	0
+VAL	overlaps_rel	3	3	0
+VAL	overlaps_rel	3	4	0
+VAL	overlaps_rel	3	5	100
+VAL	overlaps_rel	3	6	100
+VAL	overlaps_rel	3	7	0
+VAL	overlaps_rel	3	8	0
+VAL	overlaps_rel	3	9	0
+VAL	overlaps_rel	3	10	0
+VAL	overlaps_rel	3	11	0
+VAL	overlaps_rel	3	12	0
+VAL	overlaps_rel	3	13	0
+VAL	overlaps_rel	3	14	0
+VAL	overlaps_rel	3	15	0
+VAL	overlaps_rel	3	16	0
+VAL	overlaps_rel	3	17	0
+VAL	distance_center	3	0	78.239446428882914
+VAL	distance_center	3	1	65.540462564002553
+VAL	distance_center	3	2	66.229257620344697
+VAL	distance_center	3	3	31.655385700789562
+VAL	distance_center	3	4	10.659875730617584
+VAL	distance_center	3	5	18.139982347312792
+VAL	distance_center	3	6	61.17797968113333
+VAL	distance_center	3	7	29.66352019590456
+VAL	distance_center	3	8	79.673328213518957
+VAL	distance_center	3	9	73.313096242329394
+VAL	distance_center	3	10	55.942000232867017
+VAL	distance_center	3	11	47.612726596661766
+VAL	distance_center	3	12	41.084162509593078
+VAL	distance_center	3	13	47.394299621906676
+VAL	distance_center	3	14	34.79266893439992
+VAL	distance_center	3	15	15.893246440887239
+VAL	distance_center	3	16	60.953122765018833
+VAL	distance_center	3	17	69.779927857215
+VAL	distance_contour	3	0	15
+VAL	distance_contour	3	1	8
+VAL	distance_contour	3	2	18.867962264113206
+VAL	distance_contour	3	3	21.840329667841555
+VAL	distance_contour	3	4	12.041594578792296
+VAL	distance_contour	3	5	0
+VAL	distance_contour	3	6	0
+VAL	distance_contour	3	7	23.323807579381203
+VAL	distance_contour	3	8	18
+VAL	distance_contour	3	9	9.0553851381374173
+VAL	distance_contour	3	10	6.324555320336759
+VAL	distance_contour	3	11	6
+VAL	distance_contour	3	12	12
+VAL	distance_contour	3	13	26
+VAL	distance_contour	3	14	29.068883707497267
+VAL	distance_contour	3	15	7.2801098892805181
+VAL	distance_contour	3	16	48.052055106935853
+VAL	distance_contour	3	17	4
+VAL	distance_dilate	3	0	15
+VAL	distance_dilate	3	1	7
+VAL	distance_dilate	3	2	15
+VAL	distance_dilate	3	3	21
+VAL	distance_dilate	3	4	9
+VAL	distance_dilate	3	5	-1
+VAL	distance_dilate	3	6	-1
+VAL	distance_dilate	3	7	19
+VAL	distance_dilate	3	8	17
+VAL	distance_dilate	3	9	9
+VAL	distance_dilate	3	10	5
+VAL	distance_dilate	3	11	5
+VAL	distance_dilate	3	12	11
+VAL	distance_dilate	3	13	25
+VAL	distance_dilate	3	14	29
+VAL	distance_dilate	3	15	7
+VAL	distance_dilate	3	16	47
+VAL	distance_dilate	3	17	3
+VAL	covers	4	0	0
+VAL	covers	4	1	0
+VAL	covers	4	2	0
+VAL	covers	4	3	0
+VAL	covers	4	4	0
+VAL	covers	4	5	0
+VAL	covers	4	6	0
+VAL	covers	4	7	0
+VAL	covers	4	8	0
+VAL	covers	4	9	0
+VAL	covers	4	10	0
+VAL	covers	4	11	0
+VAL	covers	4	12	0
+VAL	covers	4	13	0
+VAL	covers	4	14	0
+VAL	covers	4	15	0
+VAL	covers	4	16	0
+VAL	covers	4	17	0
+VAL	fits	4	0	0
+VAL	fits	4	1	0
+VAL	fits	4	2	0
+VAL	fits	4	3	0
+VAL	fits	4	4	0
+VAL	fits	4	5	0
+VAL	fits	4	6	0
+VAL	fits	4	7	0
+VAL	fits	4	8	0
+VAL	fits	4	9	0
+VAL	fits	4	10	0
+VAL	fits	4	11	0
+VAL	fits	4	12	0
+VAL	fits	4	13	0
+VAL	fits	4	14	0
+VAL	fits	4	15	0
+VAL	fits	4	16	0
+VAL	fits	4	17	0
+VAL	overlaps_abs	4	0	5
+VAL	overlaps_abs	4	1	0
+VAL	overlaps_abs	4	2	0
+VAL	overlaps_abs	4	3	1
+VAL	overlaps_abs	4	4	0
+VAL	overlaps_abs	4	5	0
+VAL	overlaps_abs	4	6	0
+VAL	overlaps_abs	4	7	19
+VAL	overlaps_abs	4	8	5
+VAL	overlaps_abs	4	9	3
+VAL	overlaps_abs	4	10	0
+VAL	overlaps_abs	4	11	0
+VAL	overlaps_abs	4	12	0
+VAL	overlaps_abs	4	13	0
+VAL	overlaps_abs	4	14	0
+VAL	overlaps_abs	4	15	0
+VAL	overlaps_abs	4	16	0
+VAL	overlaps_abs	4	17	1
+VAL	overlaps_rel	4	0	20.833333333333332
+VAL	overlaps_rel	4	1	0
+VAL	overlaps_rel	4	2	0
+VAL	overlaps_rel	4	3	1.639344262295082
+VAL	overlaps_rel	4	4	0
+VAL	overlaps_rel	4	5	0
+VAL	overlaps_rel	4	6	0
+VAL	overlaps_rel	4	7	100
+VAL	overlaps_rel	4	8	100
+VAL	overlaps_rel	4	9	25
+VAL	overlaps_rel	4	10	0
+VAL	overlaps_rel	4	11	0
+VAL	overlaps_rel	4	12	0
+VAL	overlaps_rel	4	13	0
+VAL	overlaps_rel	4	14	0
+VAL	overlaps_rel	4	15	0
+VAL	overlaps_rel	4	16	0
+VAL	overlaps_rel	4	17	4
+VAL	distance_center	4	0	38.574985598038644
+VAL	distance_center	4	1	26.094147119399953
+VAL	distance_center	4	2	30.870501246695397
+VAL	distance_center	4	3	9.7418947791940802
+VAL	distance_center	4	4	29.977566844040044
+VAL	distance_center	4	5	58.054467360880643
+VAL	distance_center	4	6	21.62239413109473
+VAL	distance_center	4	7	10.542984107399997
+VAL	distance_center	4	8	40.063339608119982
+VAL	distance_center	4	9	33.759386554787326
+VAL	distance_center	4	10	20.67376390232047
+VAL	distance_center	4	11	13.995795727665085
+VAL	distance_center	4	12	6.5366176012730905
+VAL	distance_center	4	13	22.162937773072194
+VAL	distance_center	4	14	41.003916648968485
+VAL	distance_center	4	15	42.034761573673229
+VAL	distance_center	4	16	66.602586390386435
+VAL	distance_center	4	17	30.268044434500371
+VAL	distance_contour	4	0	0
+VAL	distance_contour	4	1	11.313708498984761
+VAL	distance_contour	4	2	18
+VAL	distance_contour	4	3	0
+VAL	distance_contour	4	4	9.8488578017961039
+VAL	distance_contour	4	5	36.878177829171548
+VAL	distance_contour	4	6	18
+VAL	distance_contour	4	7	0
+VAL	distance_contour	4	8	0
+VAL	distance_contour	4	9	0
+VAL	distance_contour	4	10	20
+VAL	distance_contour	4	11	9.0553851381374173
+VAL	distance_contour	4	12	2.2360679774997898
+VAL	distance_contour	4	13	16.763054614240211
+VAL	distance_contour	4	14	28.635642126552707
+VAL	distance_contour	4	15	26
+VAL	distance_contour	4	16	52.839379254491625
+VAL	distance_contour	4	17	0
+VAL	distance_dilate	4	0	-1
+VAL	distance_dilate	4	1	7
+VAL	distance_dilate	4	2	17
+VAL	distance_dilate	4	3	-1
+VAL	distance_dilate	4	4	7
+VAL	distance_dilate	4	5	27
+VAL	distance_dilate	4	6	17
+VAL	distance_dilate	4	7	-1
+VAL	distance_dilate	4	8	-1
+VAL	distance_dilate	4	9	-1
+VAL	distance_dilate	4	10	19
+VAL	distance_dilate	4	11	9
+VAL	distance_dilate	4	12	1
+VAL	distance_dilate	4	13	15
+VAL	distance_dilate	4	14	25
+VAL	distance_dilate	4	15	25
+VAL	distance_dilate	4	16	45
+VAL	distance_dilate	4	17	-1
+VAL	covers	5	0	0
+VAL	covers	5	1	0
+VAL	covers	5	2	0
+VAL	covers	5	3	0
+VAL	covers	5	4	0
+VAL	covers	5	5	0
+VAL	covers	5	6	0
+VAL	covers	5	7	0
+VAL	covers	5	8	0
+VAL	covers	5	9	0
+VAL	covers	5	10	0
+VAL	covers	5	11	0
+VAL	covers	5	12	0
+VAL	covers	5	13	0
+VAL	covers	5	14	0
+VAL	covers	5	15	0
+VAL	covers	5	16	0
+VAL	covers	5	17	0
+VAL	fits	5	0	0
+VAL	fits	5	1	0
+VAL	fits	5	2	0
+VAL	fits	5	3	0
+VAL	fits	5	4	0
+VAL	fits	5	5	0
+VAL	fits	5	6	0
+VAL	fits	5	7	0
+VAL	fits	5	8	0
+VAL	fits	5	9	0
+VAL	fits	5	10	0
+VAL	fits	5	11	0
+VAL	fits	5	12	0
+VAL	fits	5	13	0
+VAL	fits	5	14	0
+VAL	fits	5	15	0
+VAL	fits	5	16	0
+VAL	fits	5	17	0
+VAL	overlaps_abs	5	0	0
+VAL	overlaps_abs	5	1	0
+VAL	overlaps_abs	5	2	0
+VAL	overlaps_abs	5	3	0
+VAL	overlaps_abs	5	4	0
+VAL	overlaps_abs	5	5	0
+VAL	overlaps_abs	5	6	0
+VAL	overlaps_abs	5	7	0
+VAL	overlaps_abs	5	8	0
+VAL	overlaps_abs	5	9	0
+VAL	overlaps_abs	5	10	0
+VAL	overlaps_abs	5	11	0
+VAL	overlaps_abs	5	12	0
+VAL	overlaps_abs	5	13	52
+VAL	overlaps_abs	5	14	0
+VAL	overlaps_abs	5	15	0
+VAL	overlaps_abs	5	16	176
+VAL	overlaps_abs	5	17	0
+VAL	overlaps_rel	5	0	0
+VAL	overlaps_rel	5	1	0
+VAL	overlaps_rel	5	2	0
+VAL	overlaps_rel	5	3	0
+VAL	overlaps_rel	5	4	0
+VAL	overlaps_rel	5	5	0
+VAL	overlaps_rel	5	6	0
+VAL	overlaps_rel	5	7	0
+VAL	overlaps_rel	5	8	0
+VAL	overlaps_rel	5	9	0
+VAL	overlaps_rel	5	10	0
+VAL	overlaps_rel	5	11	0
+VAL	overlaps_rel	5	12	0
+VAL	overlaps_rel	5	13	100
+VAL	overlaps_rel	5	14	0
+VAL	overlaps_rel	5	15	0
+VAL	overlaps_rel	5	16	100
+VAL	overlaps_rel	5	17	0
+VAL	distance_center	5	0	74.747164496979863
+VAL	distance_center	5	1	65.020192574644284
+VAL	distance_center	5	2	54.407196089336175
+VAL	distance_center	5	3	48.649597502761225
+VAL	distance_center	5	4	48.721217363600402
+VAL	distance_center	5	5	61.506546537789227
+VAL	distance_center	5	6	70.926779072803484
+VAL	distance_center	5	7	54.518409930877453
+VAL	distance_center	5	8	75.385517970209705
+VAL	distance_center	5	9	70.558971257381359
+VAL	distance_center	5	10	75.66855823657356
+VAL	distance_center	5	11	69.797900028380141
+VAL	distance_center	5	12	50.159157776572044
+VAL	distance_center	5	13	37.776433735408943
+VAL	distance_center	5	14	19.899814959599123
+VAL	distance_center	5	15	39.322117837366783
+VAL	distance_center	5	16	11.161219058189008
+VAL	distance_center	5	17	67.986989237660197
+VAL	distance_contour	5	0	33.376638536557273
+VAL	distance_contour	5	1	24
+VAL	distance_contour	5	2	13.416407864998739
+VAL	distance_contour	5	3	9.0553851381374173
+VAL	distance_contour	5	4	22.803508501982758
+VAL	distance_contour	5	5	48.052055106935853
+VAL	distance_contour	5	6	26
+VAL	distance_contour	5	7	16.763054614240211
+VAL	distance_contour	5	8	34.928498393145958
+VAL	distance_contour	5	9	25.019992006393608
+VAL	distance_contour	5	10	31.384709652950431
+VAL	distance_contour	5	11	22.627416997969522
+VAL	distance_contour	5	12	5.3851648071345037
+VAL	distance_contour	5	13	0
+VAL	distance_contour	5	14	12.041594578792296
+VAL	distance_contour	5	15	27.586228448267445
+VAL	distance_contour	5	16	0
+VAL	distance_contour	5	17	20.024984394500787
+VAL	distance_dilate	5	0	33
+VAL	distance_dilate	5	1	23
+VAL	distance_dilate	5	2	11
+VAL	distance_dilate	5	3	9
+VAL	distance_dilate	5	4	19
+VAL	distance_dilate	5	5	39
+VAL	distance_dilate	5	6	25
+VAL	distance_dilate	5	7	15
+VAL	distance_dilate	5	8	33
+VAL	distance_dilate	5	9	25
+VAL	distance_dilate	5	10	25
+VAL	distance_dilate	5	11	15
+VAL	distance_dilate	5	12	5
+VAL	distance_dilate	5	13	-1
+VAL	distance_dilate	5	14	9
+VAL	distance_dilate	5	15	19
+VAL	distance_dilate	5	16	-1
+VAL	distance_dilate	5	17	19
+VAL	covers	6	0	0
+VAL	covers	6	1	0
+VAL	covers	6	2	0
+VAL	covers	6	3	0
+VAL	covers	6	4	0
+VAL	covers	6	5	0
+VAL	covers	6	6	0
+VAL	covers	6	7	0
+VAL	covers	6	8	0
+VAL	covers	6	9	0
+VAL	covers	6	10	0
+VAL	covers	6	11	0
+VAL	covers	6	12	0
+VAL	covers	6	13	0
+VAL	covers	6	14	0
+VAL	covers	6	15	0
+VAL	covers	6	16	0
+VAL	covers	6	17	0
+VAL	fits	6	0	0
+VAL	fits	6	1	0
+VAL	fits	6	2	0
+VAL	fits	6	3	0
+VAL	fits	6	4	0
+VAL	fits	6	5	0
+VAL	fits	6	6	0
+VAL	fits	6	7	0
+VAL	fits	6	8	0
+VAL	fits	6	9	0
+VAL	fits	6	10	0
+VAL	fits	6	11	0
+VAL	fits	6	12	0
+VAL	fits	6	13	0
+VAL	fits	6	14	0
+VAL	fits	6	15	0
+VAL	fits	6	16	0
+VAL	fits	6	17	0
+VAL	overlaps_abs	6	0	0
+VAL	overlaps_abs	6	1	0
+VAL	overlaps_abs	6	2	0
+VAL	overlaps_abs	6	3	0
+VAL	overlaps_abs	6	4	213
+VAL	overlaps_abs	6	5	0
+VAL	overlaps_abs	6	6	0
+VAL	overlaps_abs	6	7	0
+VAL	overlaps_abs	6	8	0
+VAL	overlaps_abs	6	9	0
+VAL	overlaps_abs	6	10	5
+VAL	overlaps_abs	6	11	59
+VAL	overlaps_abs	6	12	0
+VAL	overlaps_abs	6	13	0
+VAL	overlaps_abs	6	14	0
+VAL	overlaps_abs	6	15	0
+VAL	overlaps_abs	6	16	0
+VAL	overlaps_abs	6	17	0
+VAL	overlaps_rel	6	0	0
+VAL	overlaps_rel	6	1	0
+VAL	overlaps_rel	6	2	0
+VAL	overlaps_rel	6	3	0
+VAL	overlaps_rel	6	4	100
+VAL	overlaps_rel	6	5	0
+VAL	overlaps_rel	6	6	0
+VAL	overlaps_rel	6	7	0
+VAL	overlaps_rel	6	8	0
+VAL	overlaps_rel	6	9	0
+VAL	overlaps_rel	6	10	27.777777777777779
+VAL	overlaps_rel	6	11	100
+VAL	overlaps_rel	6	12	0
+VAL	overlaps_rel	6	13	0
+VAL	overlaps_rel	6	14	0
+VAL	overlaps_rel	6	15	0
+VAL	overlaps_rel	6	16	0
+VAL	overlaps_rel	6	17	0
+VAL	distance_center	6	0	60.438840167025823
+VAL	distance_center	6	1	47.786370695677505
+VAL	distance_center	6	2	49.61417777238087
+VAL	distance_center	6	3	14.233623846165024
+VAL	distance_center	6	4	8.4857417177286294
+VAL	distance_center	6	5	36.026242732779899
+VAL	distance_center	6	6	43.334056179369441
+VAL	distance_center	6	7	11.819743732914208
+VAL	distance_center	6	8	61.891809214096476
+VAL	distance_center	6	9	55.542052331597198
+VAL	distance_center	6	10	38.949728393299033
+VAL	distance_center	6	11	30.634965862308437
+VAL	distance_center	6	12	23.63318704725981
+VAL	distance_center	6	13	32.776067383534645
+VAL	distance_center	6	14	32.253711881689817
+VAL	distance_center	6	15	23.307229139197542
+VAL	distance_center	6	16	60.572820935048185
+VAL	distance_center	6	17	52.015909790404798
+VAL	distance_contour	6	0	29.427877939124322
+VAL	distance_contour	6	1	22
+VAL	distance_contour	6	2	31.048349392520048
+VAL	distance_contour	6	3	9.2195444572928871
+VAL	distance_contour	6	4	0
+VAL	distance_contour	6	5	12.041594578792296
+VAL	distance_contour	6	6	6
+VAL	distance_contour	6	7	9.0553851381374173
+VAL	distance_contour	6	8	32.557641192199412
+VAL	distance_contour	6	9	23.021728866442675
+VAL	distance_contour	6	10	0
+VAL	distance_contour	6	11	0
+VAL	distance_contour	6	12	10
+VAL	distance_contour	6	13	22.627416997969522
+VAL	distance_contour	6	14	14.422205101855956
+VAL	distance_contour	6	15	2
+VAL	distance_contour	6	16	38.948684188300895
+VAL	distance_contour	6	17	18
+VAL	distance_dilate	6	0	29
+VAL	distance_dilate	6	1	21
+VAL	distance_dilate	6	2	29
+VAL	distance_dilate	6	3	7
+VAL	distance_dilate	6	4	-1
+VAL	distance_dilate	6	5	9
+VAL	distance_dilate	6	6	5
+VAL	distance_dilate	6	7	7
+VAL	distance_dilate	6	8	31
+VAL	distance_dilate	6	9	23
+VAL	distance_dilate	6	10	-1
+VAL	distance_dilate	6	11	-1
+VAL	distance_dilate	6	12	7
+VAL	distance_dilate	6	13	15
+VAL	distance_dilate	6	14	11
+VAL	distance_dilate	6	15	1
+VAL	distance_dilate	6	16	29
+VAL	distance_dilate	6	17	17
+SEL	covers	0	0	100	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	covers	0	100	100	0
+SEL	covers	0	0	0	1	2	5	6	7	8	9	10	11	12	13	14	15	17
+SEL	covers	0	50	1000000000	0	3	4	16
+SEL	fits	0	0	0	0	3	4	16
+SEL	fits	0	1000000000	-1000000000	0	3	4	16
+SEL	overlaps_abs	0	0	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	overlaps_abs	0	0	0	1	2	3	4	5	6	7	10	11	12	13	14	15	16
+SEL	overlaps_abs	0	1	1000000000	0	8	9	17
+SEL	overlaps_abs	0	24	24	0
+SEL	overlaps_rel	0	0	100	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	overlaps_rel	0	100	100	0	8
+SEL	overlaps_rel	0	0	0	1	2	3	4	5	6	7	10	11	12	13	14	15	16
+SEL	overlaps_rel	0	1	1000000000	0	8	9	17
+SEL	distance_center	0	0	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	distance_center	0	0	0	0
+SEL	distance_center	0	1	1000000000	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	distance_center	0	5	5	9
+SEL	distance_center	0	0	5	0	8	9
+SEL	distance_contour	0	0	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	distance_contour	0	0	0	0	8	9	17
+SEL	distance_contour	0	1	1000000000	1	2	3	4	5	6	7	10	11	12	13	14	15	16
+SEL	distance_contour	0	5	5
+SEL	distance_contour	0	0	5	0	8	9	17
+SEL	distance_dilate	0	0	1000000000	1	2	3	4	5	6	7	10	11	12	13	14	15	16
+SEL	distance_dilate	0	-1	-1	0	8	9	17
+SEL	distance_dilate	0	1	1
+SEL	distance_dilate	0	3	3
+SEL	distance_dilate	0	0	3
+SEL	distance_dilate	0	5	1000000000	1	2	3	4	5	6	7	10	11	12	13	14	15	16
+SEL	covers	1	0	100	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	covers	1	100	100	3
+SEL	covers	1	0	0	0	1	2	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	covers	1	50	1000000000	3	4
+SEL	fits	1	0	0	3	4
+SEL	fits	1	1000000000	-1000000000	3	4
+SEL	overlaps_abs	1	0	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	overlaps_abs	1	0	0	0	1	2	4	5	6	8	9	10	11	13	14	15	16	17
+SEL	overlaps_abs	1	1	1000000000	3	7	12
+SEL	overlaps_abs	1	24	24
+SEL	overlaps_rel	1	0	100	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	overlaps_rel	1	100	100	3
+SEL	overlaps_rel	1	0	0	0	1	2	4	5	6	8	9	10	11	13	14	15	16	17
+SEL	overlaps_rel	1	1	1000000000	3	7	12
+SEL	distance_center	1	0	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	distance_center	1	0	0	3
+SEL	distance_center	1	1	1000000000	0	1	2	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	distance_center	1	5	5
+SEL	distance_center	1	0	5	3
+SEL	distance_contour	1	0	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	distance_contour	1	0	0	3	7	12
+SEL	distance_contour	1	1	1000000000	0	1	2	4	5	6	8	9	10	11	13	14	15	16	17
+SEL	distance_contour	1	5	5
+SEL	distance_contour	1	0	5	3	7	12
+SEL	distance_dilate	1	0	1000000000	0	1	2	4	5	6	8	9	10	11	13	14	15	16	17
+SEL	distance_dilate	1	-1	-1	3	7	12
+SEL	distance_dilate	1	1	1
+SEL	distance_dilate	1	3	3
+SEL	distance_dilate	1	0	3
+SEL	distance_dilate	1	5	1000000000	0	1	2	4	5	6	8	9	10	11	13	14	15	16	17
+SEL	covers	2	0	100	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	covers	2	100	100
+SEL	covers	2	0	0	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	17
+SEL	covers	2	50	1000000000
+SEL	fits	2	0	0	16
+SEL	fits	2	1000000000	-1000000000	16
+SEL	overlaps_abs	2	0	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	overlaps_abs	2	0	0	2	3	4	5	6	7	10	11	12	13	14	15	16
+SEL	overlaps_abs	2	1	1000000000	0	1	8	9	17
+SEL	overlaps_abs	2	24	24	0
+SEL	overlaps_rel	2	0	100	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	overlaps_rel	2	100	100	0	1	8
+SEL	overlaps_rel	2	0	0	2	3	4	5	6	7	10	11	12	13	14	15	16
+SEL	overlaps_rel	2	1	1000000000	0	1	8	9	17
+SEL	distance_center	2	0	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	distance_center	2	0	0
+SEL	distance_center	2	1	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	distance_center	2	5	5
+SEL	distance_center	2	0	5	0	8	9
+SEL	distance_contour	2	0	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	distance_contour	2	0	0	0	1	8	9	17
+SEL	distance_contour	2	1	1000000000	2	3	4	5	6	7	10	11	12	13	14	15	16
+SEL	distance_contour	2	5	5
+SEL	distance_contour	2	0	5	0	1	8	9	17
+SEL	distance_dilate	2	0	1000000000	2	3	4	5	6	7	10	11	12	13	14	15	16
+SEL	distance_dilate	2	-1	-1	0	1	8	9	17
+SEL	distance_dilate	2	1	1
+SEL	distance_dilate	2	3	3
+SEL	distance_dilate	2	0	3
+SEL	distance_dilate	2	5	1000000000	2	3	4	5	6	7	10	11	12	13	14	15	16
+SEL	covers	3	0	100	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	covers	3	100	100
+SEL	covers	3	0	0	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	covers	3	50	1000000000
+SEL	fits	3	0	0
+SEL	fits	3	1000000000	-1000000000
+SEL	overlaps_abs	3	0	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	overlaps_abs	3	0	0	0	1	2	3	4	7	8	9	10	11	12	13	14	15	16	17
+SEL	overlaps_abs	3	1	1000000000	5	6
+SEL	overlaps_abs	3	24	24
+SEL	overlaps_rel	3	0	100	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	overlaps_rel	3	100	100	5	6
+SEL	overlaps_rel	3	0	0	0	1	2	3	4	7	8	9	10	11	12	13	14	15	16	17
+SEL	overlaps_rel	3	1	1000000000	5	6
+SEL	distance_center	3	0	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	distance_center	3	0	0
+SEL	distance_center	3	1	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	distance_center	3	5	5
+SEL	distance_center	3	0	5
+SEL	distance_contour	3	0	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	distance_contour	3	0	0	5	6
+SEL	distance_contour	3	1	1000000000	0	1	2	3	4	7	8	9	10	11	12	13	14	15	16	17
+SEL	distance_contour	3	5	5
+SEL	distance_contour	3	0	5	5	6	17
+SEL	distance_dilate	3	0	1000000000	0	1	2	3	4	7	8	9	10	11	12	13	14	15	16	17
+SEL	distance_dilate	3	-1	-1	5	6
+SEL	distance_dilate	3	1	1
+SEL	distance_dilate	3	3	3	17
+SEL	distance_dilate	3	0	3	17
+SEL	distance_dilate	3	5	1000000000	0	1	2	3	4	7	8	9	10	11	12	13	14	15	16
+SEL	covers	4	0	100	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	covers	4	100	100
+SEL	covers	4	0	0	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	covers	4	50	1000000000
+SEL	fits	4	0	0
+SEL	fits	4	1000000000	-1000000000
+SEL	overlaps_abs	4	0	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	overlaps_abs	4	0	0	1	2	4	5	6	10	11	12	13	14	15	16
+SEL	overlaps_abs	4	1	1000000000	0	3	7	8	9	17
+SEL	overlaps_abs	4	24	24
+SEL	overlaps_rel	4	0	100	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	overlaps_rel	4	100	100	7	8
+SEL	overlaps_rel	4	0	0	1	2	4	5	6	10	11	12	13	14	15	16
+SEL	overlaps_rel	4	1	1000000000	0	3	7	8	9	17
+SEL	distance_center	4	0	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	distance_center	4	0	0
+SEL	distance_center	4	1	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	distance_center	4	5	5
+SEL	distance_center	4	0	5
+SEL	distance_contour	4	0	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	distance_contour	4	0	0	0	3	7	8	9	17
+SEL	distance_contour	4	1	1000000000	1	2	4	5	6	10	11	12	13	14	15	16
+SEL	distance_contour	4	5	5
+SEL	distance_contour	4	0	5	0	3	7	8	9	12	17
+SEL	distance_dilate	4	0	1000000000	1	2	4	5	6	10	11	12	13	14	15	16
+SEL	distance_dilate	4	-1	-1	0	3	7	8	9	17
+SEL	distance_dilate	4	1	1	12
+SEL	distance_dilate	4	3	3
+SEL	distance_dilate	4	0	3	12
+SEL	distance_dilate	4	5	1000000000	1	2	4	5	6	10	11	13	14	15	16
+SEL	covers	5	0	100	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	covers	5	100	100
+SEL	covers	5	0	0	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	covers	5	50	1000000000
+SEL	fits	5	0	0
+SEL	fits	5	1000000000	-1000000000
+SEL	overlaps_abs	5	0	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	overlaps_abs	5	0	0	0	1	2	3	4	5	6	7	8	9	10	11	12	14	15	17
+SEL	overlaps_abs	5	1	1000000000	13	16
+SEL	overlaps_abs	5	24	24
+SEL	overlaps_rel	5	0	100	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	overlaps_rel	5	100	100	13	16
+SEL	overlaps_rel	5	0	0	0	1	2	3	4	5	6	7	8	9	10	11	12	14	15	17
+SEL	overlaps_rel	5	1	1000000000	13	16
+SEL	distance_center	5	0	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	distance_center	5	0	0
+SEL	distance_center	5	1	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	distance_center	5	5	5
+SEL	distance_center	5	0	5
+SEL	distance_contour	5	0	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	distance_contour	5	0	0	13	16
+SEL	distance_contour	5	1	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	14	15	17
+SEL	distance_contour	5	5	5
+SEL	distance_contour	5	0	5	13	16
+SEL	distance_dilate	5	0	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	14	15	17
+SEL	distance_dilate	5	-1	-1	13	16
+SEL	distance_dilate	5	1	1
+SEL	distance_dilate	5	3	3
+SEL	distance_dilate	5	0	3
+SEL	distance_dilate	5	5	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	14	15	17
+SEL	covers	6	0	100	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	covers	6	100	100
+SEL	covers	6	0	0	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	covers	6	50	1000000000
+SEL	fits	6	0	0
+SEL	fits	6	1000000000	-1000000000
+SEL	overlaps_abs	6	0	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	overlaps_abs	6	0	0	0	1	2	3	5	6	7	8	9	12	13	14	15	16	17
+SEL	overlaps_abs	6	1	1000000000	4	10	11
+SEL	overlaps_abs	6	24	24
+SEL	overlaps_rel	6	0	100	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	overlaps_rel	6	100	100	4	11
+SEL	overlaps_rel	6	0	0	0	1	2	3	5	6	7	8	9	12	13	14	15	16	17
+SEL	overlaps_rel	6	1	1000000000	4	10	11
+SEL	distance_center	6	0	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	distance_center	6	0	0
+SEL	distance_center	6	1	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	distance_center	6	5	5
+SEL	distance_center	6	0	5
+SEL	distance_contour	6	0	1000000000	0	1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17
+SEL	distance_contour	6	0	0	4	10	11
+SEL	distance_contour	6	1	1000000000	0	1	2	3	5	6	7	8	9	12	13	14	15	16	17
+SEL	distance_contour	6	5	5
+SEL	distance_contour	6	0	5	4	10	11	15
+SEL	distance_dilate	6	0	1000000000	0	1	2	3	5	6	7	8	9	12	13	14	15	16	17
+SEL	distance_dilate	6	-1	-1	4	10	11
+SEL	distance_dilate	6	1	1	15
+SEL	distance_dilate	6	3	3
+SEL	distance_dilate	6	0	3	15
+SEL	distance_dilate	6	5	1000000000	0	1	2	3	5	6	7	8	9	12	13	14	16	17
+CONT	0	16
+CONT	1	8
+CONT	2	16
+CONT	3	27.313708498984759
+CONT	4	52.284271247461902
+CONT	5	57.941125496954285
+CONT	6	35.414213562373092
+CONT	7	17.65685424949238
+CONT	8	11.313708498984761
+CONT	9	31.112698372208094
+CONT	10	16
+CONT	11	41.970562748477143
+CONT	12	76.911688245431435
+CONT	13	39.142135623730951
+CONT	14	40.970562748477143
+CONT	15	86.727922061357859
+CONT	16	56
+CONT	17	25
+CONNN	4	0	1
+CONN	4	0	0	n=4
+RUN	0	0	5
+RUN	1	0	5
+RUN	2	0	5
+RUN	3	0	5
+CONNN	4	1	1
+CONN	4	1	0	n=3
+RUN	10	10	12
+RUN	11	10	12
+RUN	12	10	12
+CONNN	4	2	1
+CONN	4	2	0	n=5
+RUN	20	0	4
+RUN	21	0	4
+RUN	22	0	4
+RUN	23	0	4
+RUN	24	0	4
+CONNN	4	3	1
+CONN	4	3	0	n=9
+RUN	31	34	36
+RUN	32	32	38
+RUN	33	32	38
+RUN	34	31	39
+RUN	35	31	39
+RUN	36	31	39
+RUN	37	32	38
+RUN	38	32	38
+RUN	39	34	36
+CONNN	4	4	1
+CONN	4	4	0	n=17
+RUN	42	49	51
+RUN	43	46	54
+RUN	44	45	55
+RUN	45	44	56
+RUN	46	43	57
+RUN	47	43	57
+RUN	48	43	57
+RUN	49	42	58
+RUN	50	42	58
+RUN	51	42	58
+RUN	52	43	57
+RUN	53	43	57
+RUN	54	43	57
+RUN	55	44	56
+RUN	56	45	55
+RUN	57	46	54
+RUN	58	49	51
+CONNN	4	5	1
+CONN	4	5	0	n=30
+RUN	61	70	70
+RUN	62	66	74
+RUN	63	65	75
+RUN	64	64	76
+RUN	65	63	69
+RUN	65	71	77
+RUN	66	62	66
+RUN	66	74	78
+RUN	67	62	65
+RUN	67	75	78
+RUN	68	62	65
+RUN	68	75	78
+RUN	69	62	65
+RUN	69	75	78
+RUN	70	61	64
+RUN	70	76	79
+RUN	71	62	65
+RUN	71	75	78
+RUN	72	62	65
+RUN	72	75	78
+RUN	73	62	65
+RUN	73	75	78
+RUN	74	62	66
+RUN	74	74	78
+RUN	75	63	69
+RUN	75	71	77
+RUN	76	64	76
+RUN	77	65	75
+RUN	78	66	74
+RUN	79	70	70
+CONNN	4	6	1
+CONN	4	6	0	n=11
+RUN	0	20	22
+RUN	1	20	22
+RUN	2	20	22
+RUN	3	20	22
+RUN	4	20	22
+RUN	5	20	22
+RUN	6	20	22
+RUN	7	20	22
+RUN	8	20	28
+RUN	9	20	28
+RUN	10	20	28
+CONNN	4	7	1
+CONN	4	7	0	n=5
+RUN	30	40	42
+RUN	31	40	42
+RUN	32	38	44
+RUN	33	40	42
+RUN	34	40	42
+CONNN	4	8	5
+CONN	4	8	0	n=1
+RUN	0	0	0
+CONN	4	8	1	n=1
+RUN	0	2	2
+CONN	4	8	2	n=1
+RUN	1	1	1
+CONN	4	8	3	n=1
+RUN	2	0	0
+CONN	4	8	4	n=1
+RUN	2	2	2
+CONNN	4	9	12
+CONN	4	9	0	n=1
+RUN	0	0	0
+CONN	4	9	1	n=1
+RUN	1	1	1
+CONN	4	9	2	n=1
+RUN	2	2	2
+CONN	4	9	3	n=1
+RUN	3	3	3
+CONN	4	9	4	n=1
+RUN	4	4	4
+CONN	4	9	5	n=1
+RUN	5	5	5
+CONN	4	9	6	n=1
+RUN	6	6	6
+CONN	4	9	7	n=1
+RUN	7	7	7
+CONN	4	9	8	n=1
+RUN	8	8	8
+CONN	4	9	9	n=1
+RUN	9	9	9
+CONN	4	9	10	n=1
+RUN	10	10	10
+CONN	4	9	11	n=1
+RUN	11	11	11
+CONNN	4	10	2
+CONN	4	10	0	n=3
+RUN	0	30	32
+RUN	1	30	32
+RUN	2	30	32
+CONN	4	10	1	n=3
+RUN	8	38	40
+RUN	9	38	40
+RUN	10	38	40
+CONNN	4	11	2
+CONN	4	11	0	n=22
+RUN	5	39	39
+RUN	6	38	39
+RUN	7	37	40
+RUN	8	34	37
+RUN	8	39	40
+RUN	9	34	35
+RUN	9	37	38
+RUN	9	40	40
+RUN	10	34	34
+RUN	10	40	40
+RUN	11	35	35
+RUN	11	39	40
+RUN	12	34	40
+RUN	13	36	40
+RUN	14	37	39
+RUN	15	38	40
+RUN	16	38	40
+RUN	17	38	40
+RUN	18	38	40
+RUN	19	38	40
+RUN	20	38	40
+RUN	21	38	39
+CONN	4	11	1	n=1
+RUN	10	50	50
+CONNN	4	12	12
+CONN	4	12	0	n=19
+RUN	22	21	21
+RUN	23	21	25
+RUN	24	21	25
+RUN	25	22	26
+RUN	25	28	28
+RUN	26	22	28
+RUN	27	22	29
+RUN	28	23	25
+RUN	28	27	29
+RUN	29	22	24
+RUN	29	27	30
+RUN	30	22	24
+RUN	30	26	26
+RUN	30	28	31
+RUN	31	22	22
+RUN	31	26	31
+RUN	32	27	31
+RUN	33	27	30
+RUN	34	28	28
+CONN	4	12	1	n=3
+RUN	27	20	20
+RUN	28	19	21
+RUN	29	19	19
+CONN	4	12	2	n=1
+RUN	29	32	32
+CONN	4	12	3	n=1
+RUN	30	20	20
+CONN	4	12	4	n=1
+RUN	30	33	33
+CONN	4	12	5	n=1
+RUN	31	34	34
+CONN	4	12	6	n=3
+RUN	32	35	35
+RUN	33	34	36
+RUN	34	35	36
+CONN	4	12	7	n=1
+RUN	33	32	32
+CONN	4	12	8	n=1
+RUN	34	33	33
+CONN	4	12	9	n=1
+RUN	35	34	34
+CONN	4	12	10	n=2
+RUN	35	37	37
+RUN	36	37	37
+CONN	4	12	11	n=3
+RUN	36	35	35
+RUN	37	34	36
+RUN	38	34	36
+CONNN	4	13	2
+CONN	4	13	0	n=9
+RUN	36	10	10
+RUN	36	13	13
+RUN	36	19	20
+RUN	37	9	13
+RUN	37	19	22
+RUN	38	9	14
+RUN	38	17	21
+RUN	39	9	21
+RUN	40	8	21
+CONN	4	13	1	n=1
+RUN	50	10	10
+CONNN	4	14	8
+CONN	4	14	0	n=1
+RUN	60	24	28
+CONN	4	14	1	n=3
+RUN	61	22	23
+RUN	62	21	22
+RUN	63	21	21
+CONN	4	14	2	n=3
+RUN	61	29	30
+RUN	62	30	31
+RUN	63	31	31
+CONN	4	14	3	n=5
+RUN	64	20	20
+RUN	65	20	20
+RUN	66	20	20
+RUN	67	20	20
+RUN	68	20	20
+CONN	4	14	4	n=5
+RUN	64	32	32
+RUN	65	32	32
+RUN	66	32	32
+RUN	67	32	32
+RUN	68	32	32
+CONN	4	14	5	n=3
+RUN	69	21	21
+RUN	70	21	22
+RUN	71	22	23
+CONN	4	14	6	n=3
+RUN	69	31	31
+RUN	70	30	31
+RUN	71	29	30
+CONN	4	14	7	n=1
+RUN	72	24	28
+CONNN	4	15	1
+CONN	4	15	0	n=33
+RUN	60	40	40
+RUN	60	43	43
+RUN	60	46	46
+RUN	60	49	49
+RUN	60	52	52
+RUN	61	40	40
+RUN	61	43	43
+RUN	61	46	46
+RUN	61	49	49
+RUN	61	52	52
+RUN	62	40	40
+RUN	62	43	43
+RUN	62	46	46
+RUN	62	49	49
+RUN	62	52	52
+RUN	63	40	40
+RUN	63	43	43
+RUN	63	46	46
+RUN	63	49	49
+RUN	63	52	52
+RUN	64	40	40
+RUN	64	43	43
+RUN	64	46	46
+RUN	64	49	49
+RUN	64	52	52
+RUN	65	40	40
+RUN	65	43	43
+RUN	65	46	46
+RUN	65	49	49
+RUN	65	52	52
+RUN	66	40	54
+RUN	67	40	54
+RUN	68	40	54
+CONNN	4	16	1
+CONN	4	16	0	n=22
+RUN	80	0	14
+RUN	81	0	14
+RUN	82	0	14
+RUN	83	0	14
+RUN	84	0	3
+RUN	84	11	14
+RUN	85	0	3
+RUN	85	11	14
+RUN	86	0	3
+RUN	86	11	14
+RUN	87	0	3
+RUN	87	11	14
+RUN	88	0	3
+RUN	88	11	14
+RUN	89	0	3
+RUN	89	11	14
+RUN	90	0	3
+RUN	90	11	14
+RUN	91	0	14
+RUN	92	0	14
+RUN	93	0	14
+RUN	94	0	14
+CONNN	4	17	25
+CONN	4	17	0	n=1
+RUN	0	0	0
+CONN	4	17	1	n=1
+RUN	0	4	4
+CONN	4	17	2	n=1
+RUN	0	8	8
+CONN	4	17	3	n=1
+RUN	0	12	12
+CONN	4	17	4	n=1
+RUN	0	16	16
+CONN	4	17	5	n=1
+RUN	4	0	0
+CONN	4	17	6	n=1
+RUN	4	4	4
+CONN	4	17	7	n=1
+RUN	4	8	8
+CONN	4	17	8	n=1
+RUN	4	12	12
+CONN	4	17	9	n=1
+RUN	4	16	16
+CONN	4	17	10	n=1
+RUN	8	0	0
+CONN	4	17	11	n=1
+RUN	8	4	4
+CONN	4	17	12	n=1
+RUN	8	8	8
+CONN	4	17	13	n=1
+RUN	8	12	12
+CONN	4	17	14	n=1
+RUN	8	16	16
+CONN	4	17	15	n=1
+RUN	12	0	0
+CONN	4	17	16	n=1
+RUN	12	4	4
+CONN	4	17	17	n=1
+RUN	12	8	8
+CONN	4	17	18	n=1
+RUN	12	12	12
+CONN	4	17	19	n=1
+RUN	12	16	16
+CONN	4	17	20	n=1
+RUN	16	0	0
+CONN	4	17	21	n=1
+RUN	16	4	4
+CONN	4	17	22	n=1
+RUN	16	8	8
+CONN	4	17	23	n=1
+RUN	16	12	12
+CONN	4	17	24	n=1
+RUN	16	16	16
+CONNN	8	0	1
+CONN	8	0	0	n=4
+RUN	0	0	5
+RUN	1	0	5
+RUN	2	0	5
+RUN	3	0	5
+CONNN	8	1	1
+CONN	8	1	0	n=3
+RUN	10	10	12
+RUN	11	10	12
+RUN	12	10	12
+CONNN	8	2	1
+CONN	8	2	0	n=5
+RUN	20	0	4
+RUN	21	0	4
+RUN	22	0	4
+RUN	23	0	4
+RUN	24	0	4
+CONNN	8	3	1
+CONN	8	3	0	n=9
+RUN	31	34	36
+RUN	32	32	38
+RUN	33	32	38
+RUN	34	31	39
+RUN	35	31	39
+RUN	36	31	39
+RUN	37	32	38
+RUN	38	32	38
+RUN	39	34	36
+CONNN	8	4	1
+CONN	8	4	0	n=17
+RUN	42	49	51
+RUN	43	46	54
+RUN	44	45	55
+RUN	45	44	56
+RUN	46	43	57
+RUN	47	43	57
+RUN	48	43	57
+RUN	49	42	58
+RUN	50	42	58
+RUN	51	42	58
+RUN	52	43	57
+RUN	53	43	57
+RUN	54	43	57
+RUN	55	44	56
+RUN	56	45	55
+RUN	57	46	54
+RUN	58	49	51
+CONNN	8	5	1
+CONN	8	5	0	n=30
+RUN	61	70	70
+RUN	62	66	74
+RUN	63	65	75
+RUN	64	64	76
+RUN	65	63	69
+RUN	65	71	77
+RUN	66	62	66
+RUN	66	74	78
+RUN	67	62	65
+RUN	67	75	78
+RUN	68	62	65
+RUN	68	75	78
+RUN	69	62	65
+RUN	69	75	78
+RUN	70	61	64
+RUN	70	76	79
+RUN	71	62	65
+RUN	71	75	78
+RUN	72	62	65
+RUN	72	75	78
+RUN	73	62	65
+RUN	73	75	78
+RUN	74	62	66
+RUN	74	74	78
+RUN	75	63	69
+RUN	75	71	77
+RUN	76	64	76
+RUN	77	65	75
+RUN	78	66	74
+RUN	79	70	70
+CONNN	8	6	1
+CONN	8	6	0	n=11
+RUN	0	20	22
+RUN	1	20	22
+RUN	2	20	22
+RUN	3	20	22
+RUN	4	20	22
+RUN	5	20	22
+RUN	6	20	22
+RUN	7	20	22
+RUN	8	20	28
+RUN	9	20	28
+RUN	10	20	28
+CONNN	8	7	1
+CONN	8	7	0	n=5
+RUN	30	40	42
+RUN	31	40	42
+RUN	32	38	44
+RUN	33	40	42
+RUN	34	40	42
+CONNN	8	8	1
+CONN	8	8	0	n=5
+RUN	0	0	0
+RUN	0	2	2
+RUN	1	1	1
+RUN	2	0	0
+RUN	2	2	2
+CONNN	8	9	1
+CONN	8	9	0	n=12
+RUN	0	0	0
+RUN	1	1	1
+RUN	2	2	2
+RUN	3	3	3
+RUN	4	4	4
+RUN	5	5	5
+RUN	6	6	6
+RUN	7	7	7
+RUN	8	8	8
+RUN	9	9	9
+RUN	10	10	10
+RUN	11	11	11
+CONNN	8	10	2
+CONN	8	10	0	n=3
+RUN	0	30	32
+RUN	1	30	32
+RUN	2	30	32
+CONN	8	10	1	n=3
+RUN	8	38	40
+RUN	9	38	40
+RUN	10	38	40
+CONNN	8	11	2
+CONN	8	11	0	n=22
+RUN	5	39	39
+RUN	6	38	39
+RUN	7	37	40
+RUN	8	34	37
+RUN	8	39	40
+RUN	9	34	35
+RUN	9	37	38
+RUN	9	40	40
+RUN	10	34	34
+RUN	10	40	40
+RUN	11	35	35
+RUN	11	39	40
+RUN	12	34	40
+RUN	13	36	40
+RUN	14	37	39
+RUN	15	38	40
+RUN	16	38	40
+RUN	17	38	40
+RUN	18	38	40
+RUN	19	38	40
+RUN	20	38	40
+RUN	21	38	39
+CONN	8	11	1	n=1
+RUN	10	50	50
+CONNN	8	12	1
+CONN	8	12	0	n=37
+RUN	22	21	21
+RUN	23	21	25
+RUN	24	21	25
+RUN	25	22	26
+RUN	25	28	28
+RUN	26	22	28
+RUN	27	20	20
+RUN	27	22	29
+RUN	28	19	21
+RUN	28	23	25
+RUN	28	27	29
+RUN	29	19	19
+RUN	29	22	24
+RUN	29	27	30
+RUN	29	32	32
+RUN	30	20	20
+RUN	30	22	24
+RUN	30	26	26
+RUN	30	28	31
+RUN	30	33	33
+RUN	31	22	22
+RUN	31	26	31
+RUN	31	34	34
+RUN	32	27	31
+RUN	32	35	35
+RUN	33	27	30
+RUN	33	32	32
+RUN	33	34	36
+RUN	34	28	28
+RUN	34	33	33
+RUN	34	35	36
+RUN	35	34	34
+RUN	35	37	37
+RUN	36	35	35
+RUN	36	37	37
+RUN	37	34	36
+RUN	38	34	36
+CONNN	8	13	2
+CONN	8	13	0	n=9
+RUN	36	10	10
+RUN	36	13	13
+RUN	36	19	20
+RUN	37	9	13
+RUN	37	19	22
+RUN	38	9	14
+RUN	38	17	21
+RUN	39	9	21
+RUN	40	8	21
+CONN	8	13	1	n=1
+RUN	50	10	10
+CONNN	8	14	1
+CONN	8	14	0	n=24
+RUN	60	24	28
+RUN	61	22	23
+RUN	61	29	30
+RUN	62	21	22
+RUN	62	30	31
+RUN	63	21	21
+RUN	63	31	31
+RUN	64	20	20
+RUN	64	32	32
+RUN	65	20	20
+RUN	65	32	32
+RUN	66	20	20
+RUN	66	32	32
+RUN	67	20	20
+RUN	67	32	32
+RUN	68	20	20
+RUN	68	32	32
+RUN	69	21	21
+RUN	69	31	31
+RUN	70	21	22
+RUN	70	30	31
+RUN	71	22	23
+RUN	71	29	30
+RUN	72	24	28
+CONNN	8	15	1
+CONN	8	15	0	n=33
+RUN	60	40	40
+RUN	60	43	43
+RUN	60	46	46
+RUN	60	49	49
+RUN	60	52	52
+RUN	61	40	40
+RUN	61	43	43
+RUN	61	46	46
+RUN	61	49	49
+RUN	61	52	52
+RUN	62	40	40
+RUN	62	43	43
+RUN	62	46	46
+RUN	62	49	49
+RUN	62	52	52
+RUN	63	40	40
+RUN	63	43	43
+RUN	63	46	46
+RUN	63	49	49
+RUN	63	52	52
+RUN	64	40	40
+RUN	64	43	43
+RUN	64	46	46
+RUN	64	49	49
+RUN	64	52	52
+RUN	65	40	40
+RUN	65	43	43
+RUN	65	46	46
+RUN	65	49	49
+RUN	65	52	52
+RUN	66	40	54
+RUN	67	40	54
+RUN	68	40	54
+CONNN	8	16	1
+CONN	8	16	0	n=22
+RUN	80	0	14
+RUN	81	0	14
+RUN	82	0	14
+RUN	83	0	14
+RUN	84	0	3
+RUN	84	11	14
+RUN	85	0	3
+RUN	85	11	14
+RUN	86	0	3
+RUN	86	11	14
+RUN	87	0	3
+RUN	87	11	14
+RUN	88	0	3
+RUN	88	11	14
+RUN	89	0	3
+RUN	89	11	14
+RUN	90	0	3
+RUN	90	11	14
+RUN	91	0	14
+RUN	92	0	14
+RUN	93	0	14
+RUN	94	0	14
+CONNN	8	17	25
+CONN	8	17	0	n=1
+RUN	0	0	0
+CONN	8	17	1	n=1
+RUN	0	4	4
+CONN	8	17	2	n=1
+RUN	0	8	8
+CONN	8	17	3	n=1
+RUN	0	12	12
+CONN	8	17	4	n=1
+RUN	0	16	16
+CONN	8	17	5	n=1
+RUN	4	0	0
+CONN	8	17	6	n=1
+RUN	4	4	4
+CONN	8	17	7	n=1
+RUN	4	8	8
+CONN	8	17	8	n=1
+RUN	4	12	12
+CONN	8	17	9	n=1
+RUN	4	16	16
+CONN	8	17	10	n=1
+RUN	8	0	0
+CONN	8	17	11	n=1
+RUN	8	4	4
+CONN	8	17	12	n=1
+RUN	8	8	8
+CONN	8	17	13	n=1
+RUN	8	12	12
+CONN	8	17	14	n=1
+RUN	8	16	16
+CONN	8	17	15	n=1
+RUN	12	0	0
+CONN	8	17	16	n=1
+RUN	12	4	4
+CONN	8	17	17	n=1
+RUN	12	8	8
+CONN	8	17	18	n=1
+RUN	12	12	12
+CONN	8	17	19	n=1
+RUN	12	16	16
+CONN	8	17	20	n=1
+RUN	16	0	0
+CONN	8	17	21	n=1
+RUN	16	4	4
+CONN	8	17	22	n=1
+RUN	16	8	8
+CONN	8	17	23	n=1
+RUN	16	12	12
+CONN	8	17	24	n=1
+RUN	16	16	16
+U2N	0	3
+U2	0	0	n=45
+RUN	0	0	5
+RUN	0	20	22
+RUN	1	0	5
+RUN	1	20	22
+RUN	2	0	5
+RUN	2	20	22
+RUN	3	0	5
+RUN	3	20	22
+RUN	4	20	22
+RUN	5	20	22
+RUN	6	20	22
+RUN	7	20	22
+RUN	8	20	28
+RUN	9	20	28
+RUN	10	20	28
+RUN	61	70	70
+RUN	62	66	74
+RUN	63	65	75
+RUN	64	64	76
+RUN	65	63	69
+RUN	65	71	77
+RUN	66	62	66
+RUN	66	74	78
+RUN	67	62	65
+RUN	67	75	78
+RUN	68	62	65
+RUN	68	75	78
+RUN	69	62	65
+RUN	69	75	78
+RUN	70	61	64
+RUN	70	76	79
+RUN	71	62	65
+RUN	71	75	78
+RUN	72	62	65
+RUN	72	75	78
+RUN	73	62	65
+RUN	73	75	78
+RUN	74	62	66
+RUN	74	74	78
+RUN	75	63	69
+RUN	75	71	77
+RUN	76	64	76
+RUN	77	65	75
+RUN	78	66	74
+RUN	79	70	70
+U2	0	1	n=44
+RUN	0	20	22
+RUN	1	20	22
+RUN	2	20	22
+RUN	3	20	22
+RUN	4	20	22
+RUN	5	20	22
+RUN	6	20	22
+RUN	7	20	22
+RUN	8	20	28
+RUN	9	20	28
+RUN	10	10	12
+RUN	10	20	28
+RUN	11	10	12
+RUN	12	10	12
+RUN	61	70	70
+RUN	62	66	74
+RUN	63	65	75
+RUN	64	64	76
+RUN	65	63	69
+RUN	65	71	77
+RUN	66	62	66
+RUN	66	74	78
+RUN	67	62	65
+RUN	67	75	78
+RUN	68	62	65
+RUN	68	75	78
+RUN	69	62	65
+RUN	69	75	78
+RUN	70	61	64
+RUN	70	76	79
+RUN	71	62	65
+RUN	71	75	78
+RUN	72	62	65
+RUN	72	75	78
+RUN	73	62	65
+RUN	73	75	78
+RUN	74	62	66
+RUN	74	74	78
+RUN	75	63	69
+RUN	75	71	77
+RUN	76	64	76
+RUN	77	65	75
+RUN	78	66	74
+RUN	79	70	70
+U2	0	2	n=46
+RUN	0	20	22
+RUN	1	20	22
+RUN	2	20	22
+RUN	3	20	22
+RUN	4	20	22
+RUN	5	20	22
+RUN	6	20	22
+RUN	7	20	22
+RUN	8	20	28
+RUN	9	20	28
+RUN	10	20	28
+RUN	20	0	4
+RUN	21	0	4
+RUN	22	0	4
+RUN	23	0	4
+RUN	24	0	4
+RUN	61	70	70
+RUN	62	66	74
+RUN	63	65	75
+RUN	64	64	76
+RUN	65	63	69
+RUN	65	71	77
+RUN	66	62	66
+RUN	66	74	78
+RUN	67	62	65
+RUN	67	75	78
+RUN	68	62	65
+RUN	68	75	78
+RUN	69	62	65
+RUN	69	75	78
+RUN	70	61	64
+RUN	70	76	79
+RUN	71	62	65
+RUN	71	75	78
+RUN	72	62	65
+RUN	72	75	78
+RUN	73	62	65
+RUN	73	75	78
+RUN	74	62	66
+RUN	74	74	78
+RUN	75	63	69
+RUN	75	71	77
+RUN	76	64	76
+RUN	77	65	75
+RUN	78	66	74
+RUN	79	70	70
+U2N	1	4
+U2	1	0	n=12
+RUN	30	40	42
+RUN	31	34	36
+RUN	31	40	42
+RUN	32	32	44
+RUN	33	32	38
+RUN	33	40	42
+RUN	34	31	42
+RUN	35	31	39
+RUN	36	31	39
+RUN	37	32	38
+RUN	38	32	38
+RUN	39	34	36
+U2	1	1	n=22
+RUN	30	40	42
+RUN	31	40	42
+RUN	32	38	44
+RUN	33	40	42
+RUN	34	40	42
+RUN	42	49	51
+RUN	43	46	54
+RUN	44	45	55
+RUN	45	44	56
+RUN	46	43	57
+RUN	47	43	57
+RUN	48	43	57
+RUN	49	42	58
+RUN	50	42	58
+RUN	51	42	58
+RUN	52	43	57
+RUN	53	43	57
+RUN	54	43	57
+RUN	55	44	56
+RUN	56	45	55
+RUN	57	46	54
+RUN	58	49	51
+U2	1	2	n=35
+RUN	30	40	42
+RUN	31	40	42
+RUN	32	38	44
+RUN	33	40	42
+RUN	34	40	42
+RUN	61	70	70
+RUN	62	66	74
+RUN	63	65	75
+RUN	64	64	76
+RUN	65	63	69
+RUN	65	71	77
+RUN	66	62	66
+RUN	66	74	78
+RUN	67	62	65
+RUN	67	75	78
+RUN	68	62	65
+RUN	68	75	78
+RUN	69	62	65
+RUN	69	75	78
+RUN	70	61	64
+RUN	70	76	79
+RUN	71	62	65
+RUN	71	75	78
+RUN	72	62	65
+RUN	72	75	78
+RUN	73	62	65
+RUN	73	75	78
+RUN	74	62	66
+RUN	74	74	78
+RUN	75	63	69
+RUN	75	71	77
+RUN	76	64	76
+RUN	77	65	75
+RUN	78	66	74
+RUN	79	70	70
+U2	1	3	n=16
+RUN	0	20	22
+RUN	1	20	22
+RUN	2	20	22
+RUN	3	20	22
+RUN	4	20	22
+RUN	5	20	22
+RUN	6	20	22
+RUN	7	20	22
+RUN	8	20	28
+RUN	9	20	28
+RUN	10	20	28
+RUN	30	40	42
+RUN	31	40	42
+RUN	32	38	44
+RUN	33	40	42
+RUN	34	40	42
+U2N	2	1
+U2	2	0	n=66
+RUN	0	0	0
+RUN	0	2	2
+RUN	0	30	32
+RUN	1	1	1
+RUN	1	30	32
+RUN	2	0	0
+RUN	2	2	2
+RUN	2	30	32
+RUN	5	39	39
+RUN	6	38	39
+RUN	7	37	40
+RUN	8	34	40
+RUN	9	34	35
+RUN	9	37	40
+RUN	10	34	34
+RUN	10	38	40
+RUN	10	50	50
+RUN	11	35	35
+RUN	11	39	40
+RUN	12	34	40
+RUN	13	36	40
+RUN	14	37	39
+RUN	15	38	40
+RUN	16	38	40
+RUN	17	38	40
+RUN	18	38	40
+RUN	19	38	40
+RUN	20	38	40
+RUN	21	38	39
+RUN	22	21	21
+RUN	23	21	25
+RUN	24	21	25
+RUN	25	22	26
+RUN	25	28	28
+RUN	26	22	28
+RUN	27	20	20
+RUN	27	22	29
+RUN	28	19	21
+RUN	28	23	25
+RUN	28	27	29
+RUN	29	19	19
+RUN	29	22	24
+RUN	29	27	30
+RUN	29	32	32
+RUN	30	20	20
+RUN	30	22	24
+RUN	30	26	26
+RUN	30	28	31
+RUN	30	33	33
+RUN	31	22	22
+RUN	31	26	31
+RUN	31	34	34
+RUN	32	27	31
+RUN	32	35	35
+RUN	33	27	30
+RUN	33	32	32
+RUN	33	34	36
+RUN	34	28	28
+RUN	34	33	33
+RUN	34	35	36
+RUN	35	34	34
+RUN	35	37	37
+RUN	36	35	35
+RUN	36	37	37
+RUN	37	34	36
+RUN	38	34	36
