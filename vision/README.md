@@ -42,7 +42,12 @@ vision/
 │   │   └── region_bridge.h/.cpp     # hv::Region ↔ regionMorph 适配
 │   └── region/                # HALCON 分类：Region
 │       ├── region_primitives.h/.cpp # HRL* 原语 + gen_circle/rectangle/ellipse
-│       ├── region_ops.h/.cpp        # connection / union1 / union2
+│       ├── region_ops.h/.cpp        # connection/union1/union2/集合运算
+│       ├── fill_up.h/.cpp           # fill_up / fill_up_shape
+│       ├── boundary.h/.cpp          # boundary（inner/outer/inner_filled）
+│       ├── contour.h/.cpp           # get_region_contour / gen_contour_region_xld
+│       ├── skeleton.h/.cpp          # skeleton（IPThinning）
+│       ├── threshold.h/.cpp         # threshold（IP*RLThresh）
 │       ├── region_features.h/.cpp   # region_features 的 64 个特征
 │       ├── select_shape.h/.cpp      # select_shape 特征筛选
 │       ├── select_shape_proto.h/.cpp# select_shape_proto 的 7 个关系特征
@@ -56,6 +61,8 @@ vision/
 │   ├── deriv_cli.cpp          # vision_tests deriv
 │   ├── morph_cli.cpp          # vision_tests morph
 │   ├── region_test.cpp        # vision_tests region
+│   ├── region_ops2_test.cpp   # 集合/fill_up/boundary/skeleton/threshold
+│   ├── region_contour_test.cpp# 轮廓/生成/裁剪
 │   └── data/
 │       ├── region_features_golden.txt # HALCON 20.11 特征真值
 │       ├── inner_circle_golden.txt    # HALCON 20.11 inner_circle 真值
@@ -63,7 +70,10 @@ vision/
 │       ├── rect2_golden.txt           # HALCON 20.11 gen_rectangle2 真值
 │       ├── select_shape_golden.txt    # HALCON 20.11 select_shape 真值
 │       ├── ssp_shapes.txt             # select_shape_proto/connection 输入形状
-│       └── ssp_golden.txt             # connection/union/proto/contlength 真值
+│       ├── ssp_golden.txt             # connection/union/proto/contlength 真值
+│       ├── region_fuzz_golden.txt     # 2000 区域 fuzz：CONT/COUT/DIST 真值
+│       ├── region_ops2_golden.txt     # 300 区域 × 6926 组新算子真值
+│       └── region_contour_golden.txt  # 300 区域轮廓 + 生成/裁剪 golden
 ├── doc/
 │   ├── hv_types.md            # Region / Image / XldCont / ImageTuple 使用说明
 │   ├── halcon_basic_types.md  # HImage/HRegion/HXLDCont 内部结构反编译
@@ -89,7 +99,7 @@ vision/
 | 3D Reconstruction | `src/3d_reconstruction/dff_core.*` | `depth_from_focus`、`select_grayvalues_from_channels` | `3d_reconstruction/CIPDFF.c` |
 | Filters | `src/filter/deriv_core.*` | `derivate_gauss`、`derivate_vector_field` | `filter/CIPGauss.c` |
 | Morphology | `src/morphology/regionMorphology.*` | `erosion_circle`、`dilation_circle`、`opening_circle`、`closing_circle`、`erosion_rectangle1`、`dilation_rectangle1`、`opening_rectangle1`、`closing_rectangle1`、`thinning`（`skeleton` 内部算法） | `morphology/CIPGolay.c`、`CIPMorpho.c`、`HRLOpenClose.c`、`HRLMinkowski.c`、`HRLEroDilRect.c`、`CIPSkel.c` |
-| Region | `src/region/region_primitives.*`、`region_ops.*`、`region_features.*`、`select_shape.*`、`select_shape_proto.*`、`shape_trans.*` | `region_features`（64 特征）、`select_shape`、`select_shape_proto`（7 个关系特征）、`connection`、`union1`、`union2`、`smallest_circle`、`inner_circle`、`smallest_rectangle2`、`inner_rectangle1`、`elliptic_axis`、`convex`、`shape_trans`、`gen_circle/gen_rectangle1/gen_rectangle2/gen_ellipse` | `region/CIPSelectReg.c`、`HRLClip.c`、`HRLConvex.c`、`CIPSet.c`、`HRLMorphShape.c`、`HRLDistance.c`、`HRLToCont.c`、`HRLHull.c`、`HRLShape.c`、`HRLGen.c`、`CIPTransRegs.c` |
+| Region | `src/region/region_primitives.*`、`region_ops.*`、`fill_up.*`、`boundary.*`、`contour.*`、`skeleton.*`、`threshold.*`、`region_features.*`、`select_shape.*`、`select_shape_proto.*`、`shape_trans.*` | `region_features`（64 特征）、`select_shape`、`select_shape_proto`（7 个关系特征）、`connection`、`union1`、`union2`、`intersection`、`difference`、`symm_difference`、`complement`、`fill_up`、`fill_up_shape`、`boundary`、`get_region_contour`、`gen_contour_region_xld('center'/'border'/'border_holes')`、`gen_region_points/line/polygon`、`clip_region`、`clip_region_rel`、`skeleton`、`threshold`、`smallest_circle`、`inner_circle`、`smallest_rectangle2`、`inner_rectangle1`、`elliptic_axis`、`convex`、`shape_trans`、`gen_circle/gen_rectangle1/gen_rectangle2/gen_ellipse` | `region/CIPSelectReg.c`、`HRLClip.c`、`HRLConvex.c`、`CIPSet.c`、`CIPFillUp.c`、`HRLFillUp.c`、`CIPMorpho.c`、`HRLContour.c`、`HRLToCont.c`、`HRLSpire.c`、`HRLGen.c`、`CIPPolygon.c`、`CIPSkel.c`、`CIPThresh.c`、`HRLMorphShape.c`、`HRLDistance.c`、`HRLHull.c`、`HRLShape.c`、`CIPTransRegs.c` |
 
 > 独立参考工程 `photometric_stereo/`、`depth_from_focus/` 保持原样，
 > 本工程不修改它们。
@@ -145,7 +155,7 @@ vision_tests <command> [options]
 | `deriv` | Filters | `derivate_gauss`、`derivate_vector_field` |
 | `morph` | Morphology | 8 个形态学算子 + `thinning` |
 | `types` | 基础类型 | `hv::Region / Image / XldCont / ImageTuple` 自检 |
-| `region` | Region | `region_features`（64 特征 ×37 区域全部 1e-6 内对拍）+ `select_shape`（38 区域 ×226 组参数）+ `inner_circle`（260 区域）+ `convex`（260 区域）+ `gen_rectangle2`（408 组参数）+ `select_shape_proto`（18 形状 ×7 pattern ×7 特征 = 882 值 / 210 组筛选）+ `connection`/`union1`/`union2`（36/7/3 组逐 run）+ `contlength`（18 形状）+ `shape_trans` 与各几何原语 |
+| `region` | Region | `region_features`（64 特征 ×37 区域全部 1e-6 内对拍）+ `select_shape`（38 区域 ×226 组参数）+ `inner_circle`（260 区域）+ `convex`（260 区域）+ `gen_rectangle2`（408 组参数）+ `select_shape_proto`（18 形状 ×7 pattern ×7 特征 = 882 值 / 210 组筛选）+ `connection`/`union1`/`union2`（36/7/3 组逐 run）+ `contlength`（18 形状）+ 2000 区域随机 fuzz（CONT/COUT/DIST）+ 300 区域 ×6926 组 `intersection`/`difference`/`symm_difference`/`complement`/`fill_up`/`fill_up_shape`/`boundary`/`skeleton`/`threshold` 真值 + 300 区域 `get_region_contour`/`gen_contour_region_xld('center'/'border'/'border_holes')` 逐点 + 2110 组生成/裁剪 golden + `shape_trans` 与各几何原语 |
 | `selftest` | — | 等价于 `morph --selftest` |
 
 `run_examples.bat` 会依次跑四个分类的示例（使用本机 HALCON 20.11 示例图，
@@ -271,22 +281,63 @@ convex 与 gen_rectangle2 的 HALCON golden 对拍）。
   overlaps_abs/overlaps_rel/distance_center/distance_contour/
   distance_dilate）在 18 个形状 ×7 个 pattern 上与 HALCON 的 882 个值
   和 210 组筛选逐值/逐下标一致；`connection`（4/8 连通）36 组、
-  `union1` 7 组、`union2` 3 组逐 run 一致。见
+   `union1` 7 组、`union2` 3 组逐 run 一致；随机 fuzz 的 2000 个区域
+  （矩形并集/椭圆/噪声/8 连通游走/棋盘/斜台阶/环中岛/线段/缺口条带，
+  含负坐标与 ±1200 大坐标）`contlength` CONT 2000/2000、外轮廓像素集
+  COUT 2000/2000、`distance_contour` DIST 2021/2021 全部一致。见
   `doc/halcon_region_features_shape_trans.md` §7.8–§10。
-  性能（本机 300 个大区域 / 11.1M 像素，best-of-5）：64 特征一次扫描
-  约 0.32 s（HALCON 20.11 3.75 s），小区域约 24 µs/区域（HALCON 31 µs）；
-  roundness/dist、连通拓扑、circularity、orientation 已改为 run 级/端点
-  算法，`regionFeatures` 在一次调用内复用原语结果。`contlength` 已改为
-  “按 8 连通分量分别填孔 + 网格顶点计数”的 O(runs) 算法（与
-  HRLToCont/HContLength 逐值一致，含孔内孤岛），从 73 ms 降到
-  约 9.5–10 ms（HALCON 6.5–8.0 ms）。集合算子（300 区域）：
-  connection 3.1–3.5 µs/区域（HALCON 2.2–3.3）、union1 1.8–2.1 µs/
-  区域（HALCON 1.4–1.8）、union2 3.5 µs/区域（HALCON 4.8–6.7，
-  更快）；差距主要来自 HALCON 标准版用 6 字节 int16 游程，而本库按
-  HALCON XL 语义用 12 字节 int32 游程（见 doc §10.4）。
-  select_shape_proto 的 covers/fits 与 HALCON 同量级（70/43 µs vs
-  54/41 µs），distance_dilate 用游程 Chebyshev 距离代替迭代膨胀
-  （17 µs vs 12 µs）。
+  性能（本机 300 个大区域 / 11.1M 像素、Release x64、best-of-5 × 3 轮
+  VISION/HALCON 交替；HALCON 20.11 标准版，`HALCON_SINGLE_THREAD=1`
+  口径；机器负载会让单次结果波动 2–4×。完整表格见
+  `HANDOVER.md` §2.3）：64 特征一次扫描约 0.32 s（HALCON 3.2 s，约 10×
+  更快），小区域约 24.8 µs/区域（HALCON 31.4）；roundness/dist、连通拓扑、
+  circularity、orientation 已改为 run 级/端点算法，`regionFeatures` 在
+  一次调用内复用原语结果。`contlength` 已改为“按 8 连通分量分别填孔 +
+  网格顶点计数”的 O(runs) 算法（与 HRLToCont/HContLength 逐值一致，
+  含孔内孤岛），从 73 ms 降到约 9.5 ms（HALCON 6.4 ms）。集合算子
+  （300 区域）：connection 3.2 µs/区域（HALCON 2.0）、union1 1.9
+  （HALCON 1.0）、union2 2.9（HALCON 5.3，**本库更快**）；差距主要来自
+  HALCON 标准版用 6 字节 int16 游程，而本库按 HALCON XL 语义用 12 字节
+  int32 游程（见 doc §10.4）。
+  select_shape_proto 的 covers/fits 与 HALCON 同量级（67.9/44.6 µs vs
+  49.6/39.9 µs），distance_dilate 用游程 Chebyshev 距离代替迭代膨胀
+  （17.5 µs vs 11.5 µs）。
+  新增算子（同一 300 区域基准）：intersection 3.3 µs/区域（HALCON 2.6）、
+  difference 4.1（HALCON 2.8）、symm_difference 10.2（HALCON 5.2）、
+  fill_up 8.8（HALCON 8.3，持平）、fill_up_shape(area) 9.5（HALCON 11.4，
+  更快）、boundary inner 3.1（HALCON 6.2，**更快**）、outer 4.9（6.9，
+  **更快**）、
+  inner_filled 112（99.5）、skeleton 357–372（272–274，本轮 int32 偏移候选 +
+  分支树判定）、inner_radius 497（445，本轮腐蚀缓冲复用）、
+  get_region_contour 21–26（HALCON XL 24–37，**更快**）、
+  threshold 4 MP 6.1–7.0 ms
+  （HALCON XL 4.1–6.7 ms，约 1.0–1.4×；按 `IPBRLThresh` 反编译改成
+  “SSE 掩码 + 每行位图 + 64 位 bsf 配对”，同进程比旧路径快 25%）。
+- `fill_up` / `fill_up_shape` / `boundary` / `skeleton` / `threshold` /
+  `intersection` / `difference` / `symm_difference` / `complement`：
+  300 区域 ×6926 组 HALCON 20.11 golden 全部一致
+  （`tests/data/region_ops2_golden.txt`）。语义要点：`fill_up_shape`
+  只接受 area/compactness/convexity/anisometry/phi/ra/rb/
+  inner_radius/outer_radius，且 Min>Max 时返回原 region；`boundary`
+  的 inner/outer 用 3×3 全结构元，inner_filled 取每个 8 连通分量的
+  外轮廓；`threshold` 对整数图像先把 Min/Max 钳位并**向零截断**
+  （byte[0.5,254.5]→[0,254]、[100.9,100.1]→[100,100]），real 用
+  float 边界，多通道只看第 0 通道；集合运算的第二个输入是元组时
+  先整体求并，`complement` 用 RL 头部补集标志参与 ~A∩B、~A\B 等分派。
+- `get_region_contour` / `gen_contour_region_xld('center'/'border'/'border_holes')` /
+  `gen_region_points/line/polygon` / `clip_region` / `clip_region_rel`：
+  300 区域轮廓**逐点**一致（18 238 个轮廓点；center/border/border_holes
+  各 300/300），2110 组生成/裁剪 golden
+  全等（`tests/data/region_contour_golden.txt`）。要点：轮廓链沿
+  8 连通分量外边界 crack 环顺时针、右侧前景像素去重；单像素退化链为
+  两个相同点；XLD center 单像素为 `(col-0.5,row-0.5)`，border/border_holes 用 HCCFromCont 方向码 + HContourToBorder 偏移表；
+  `gen_region_points` 取整是 `(int)(v+0.5)`（负数半值向 +∞），
+  而 line/polygon 是 round-half-away；`clip_region_rel` 的 Top/Left
+  加到 bbox 起点、Bottom/Right 从终点减。性能：clip_region
+  3.2 µs/区域（HALCON 2.4）；get_region_contour **21–26 µs vs
+  HALCON XL 28–37（已反超）**——64 项方向 LUT + east/west 整段走 +
+  全分量共享输出 vector 并按 bbox 周长预分配；基准集 300 个
+  形状与 HALCON 逐点哈希 301/301 全等。
 
 每个结论在分析文档中都标注了证据等级（反编译 / 运行时探针 /
 公开算子 Oracle / 回归 A/B）。新增算子时请沿用同一流程，不要凭经验

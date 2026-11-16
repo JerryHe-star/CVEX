@@ -6,8 +6,48 @@
 #include <stdexcept>
 #include <utility>
 
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#include <intrin.h>
+#endif
+
 namespace hv {
 namespace {
+
+// 一行里“0->1”跳变的个数（即游程起点数）。4MP 随机掩膜有百万级游程，
+// 标量逐字节扫描的分支预测成本很高；这里用 SSE2 每 16 字节算出前景
+// 位图，再用 starts = fg & ~((fg<<1)|prev) 一次得到 16 个跳变位并计数。
+size_t countRunStarts(const uint8_t* p, int width)
+{
+    size_t count = 0;
+    int c = 0;
+    int prevFg = 0;
+#if defined(_M_X64) || defined(__SSE2__)
+    const __m128i zero = _mm_setzero_si128();
+    for (; c + 16 <= width; c += 16)
+    {
+        const __m128i v = _mm_loadu_si128((const __m128i*)(p + c));
+        const unsigned fg =
+            unsigned(~_mm_movemask_epi8(_mm_cmpeq_epi8(v, zero))) & 0xFFFFu;
+        const unsigned starts =
+            fg & ~(((fg << 1) | unsigned(prevFg)) & 0xFFFFu) & 0xFFFFu;
+        prevFg = int((fg >> 15) & 1u);
+        unsigned x = starts;
+        x = x - ((x >> 1) & 0x5555u);
+        x = (x & 0x3333u) + ((x >> 2) & 0x3333u);
+        x = (x + (x >> 4)) & 0x0F0Fu;
+        count += size_t((x + (x >> 8)) & 0x1Fu);
+    }
+#endif
+    for (; c < width; ++c)
+    {
+        const int fg = p[c] != 0;
+        if (fg && !prevFg)
+            ++count;
+        prevFg = fg;
+    }
+    return count;
+}
 
 int32_t checkedCoord(int v, const char* what)
 {
@@ -107,24 +147,98 @@ Region Region::fromMask(const uint8_t* data, int width, int height,
     if (stride == 0)
         stride = size_t(width);
 
+    // 两遍扫描：第一遍只数 0->1 跳变以精确 reserve，避免大掩膜在
+    // vector 增长上反复搬运（4MP 随机掩膜可到百万级游程）。
+    size_t total = 0;
+    for (int r = 0; r < height; ++r)
+        total += countRunStarts(data + size_t(r) * stride, width);
+
     Region out;
-    out.runs_.reserve(size_t(height));
+    out.runs_.resize(total);
+    Run* dst = out.runs_.data();
+    size_t n = 0;
+#if defined(_M_X64) || defined(__SSE2__)
+    const __m128i zero = _mm_setzero_si128();
+#endif
     for (int r = 0; r < height; ++r)
     {
         const uint8_t* p = data + size_t(r) * stride;
+        int openCb = -1;
         int c = 0;
-        while (c < width)
+#if defined(_M_X64) || defined(__SSE2__)
+        // 填充遍也用 16 字节位图：比逐字节找 0->1/1->0 少一半分支。
+        for (; c + 16 <= width; c += 16)
         {
-            while (c < width && p[c] == 0)
-                ++c;
-            if (c >= width)
-                break;
-            const int cb = c;
-            while (c < width && p[c] != 0)
-                ++c;
-            out.addRun(r, cb, c - 1);
+            const __m128i v = _mm_loadu_si128((const __m128i*)(p + c));
+            const unsigned fg =
+                unsigned(~_mm_movemask_epi8(_mm_cmpeq_epi8(v, zero))) & 0xFFFFu;
+            if (openCb >= 0 && !(fg & 1u))
+            {
+                dst[n].row = r;
+                dst[n].cb = openCb;
+                dst[n].ce = c - 1;
+                ++n;
+                openCb = -1;
+            }
+            if (!fg)
+                continue;
+            unsigned x = fg;
+            while (x)
+            {
+                unsigned long bit = 0;
+                _BitScanForward(&bit, x);
+                const unsigned start = bit;
+                const unsigned tail = ~x >> start;
+                unsigned len = 16u - start;
+                if (tail)
+                {
+                    unsigned long b2 = 0;
+                    _BitScanForward(&b2, tail);
+                    len = unsigned(b2);
+                }
+                const int absStart = c + int(start);
+                const int absEnd = absStart + int(len) - 1;
+                if (openCb < 0)
+                    openCb = absStart;
+                if (!(absEnd == c + 15 && c + 16 < width))
+                {
+                    dst[n].row = r;
+                    dst[n].cb = openCb;
+                    dst[n].ce = absEnd;
+                    ++n;
+                    openCb = -1;
+                }
+                x &= ~((1u << (start + len)) - 1u);
+            }
+        }
+#endif
+        for (; c < width; ++c)
+        {
+            if (p[c])
+            {
+                if (openCb < 0)
+                    openCb = c;
+            }
+            else if (openCb >= 0)
+            {
+                dst[n].row = r;
+                dst[n].cb = openCb;
+                dst[n].ce = c - 1;
+                ++n;
+                openCb = -1;
+            }
+        }
+        if (openCb >= 0)
+        {
+            dst[n].row = r;
+            dst[n].cb = openCb;
+            dst[n].ce = width - 1;
+            ++n;
         }
     }
+    out.runs_.resize(n);
+    out.normalized_ = true;
+    out.invalidateCaches();
     return out;
 }
 
@@ -301,7 +415,7 @@ int64_t Region::area() const
 {
     ensureBBox();
     if (areaCache_ >= 0)
-        return areaCache_;
+        return complement_ ? -areaCache_ : areaCache_;
     int64_t a = 0;
     if (isRectangle())
     {
@@ -313,7 +427,7 @@ int64_t Region::area() const
             a += r.length();
     }
     areaCache_ = a;
-    return a;
+    return complement_ ? -a : a;
 }
 
 bool Region::isRectangle() const
@@ -433,7 +547,7 @@ bool Region::operator==(const Region& o) const
 {
     ensureNormalized();
     o.ensureNormalized();
-    return runs_ == o.runs_;
+    return complement_ == o.complement_ && runs_ == o.runs_;
 }
 
 // ================================================================ Image

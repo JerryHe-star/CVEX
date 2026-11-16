@@ -102,7 +102,10 @@ public:
     bool isNormalized() const noexcept { return normalized_; }
 
     // ---- 查询（const 方法可能惰性 normalize）
-    bool empty() const noexcept { return runs_.empty(); }
+    bool empty() const noexcept
+    {
+        return runs_.empty() && !complement_;
+    }
     size_t runCount() const;                 // 归一化后的游程数
     const std::vector<Run>& runs() const;    // 保证已归一化
     const Run* data() const;                 // 同上
@@ -114,6 +117,12 @@ public:
     int64_t area() const;
     bool isRectangle() const;
     bool contains(int row, int col) const;
+
+    /// HALCON RL 头部的“补集”标志（offset +0 = 1）。置位时 runs_ 表示
+    /// 被排除的像素；只有 complement/intersection/difference/
+    /// symm_difference/union1/union2 会解释它。area() 按 HALCON 返回负值。
+    bool isComplement() const noexcept { return complement_; }
+    void setComplement(bool v) noexcept { complement_ = v; }
 
     /// HALCON 的“凸原始 region”标志：gen_circle/gen_ellipse/
     /// gen_rectangle1/gen_rectangle2 创建的 region 带此标志，HRLConvex
@@ -141,6 +150,7 @@ private:
     mutable int64_t areaCache_ = -1;
     mutable int8_t rectCache_ = -1; // -1 unknown, 0 no, 1 yes
     bool convexPrimitive_ = false;
+    bool complement_ = false;
 
     void invalidateCaches() const noexcept;
     void ensureNormalized() const;

@@ -344,17 +344,19 @@ BOOL CMatchToolDlg::OnInitDialog()
 		MapDialogRect (&rcAlgo);
 		m_cbAlgo.Create (CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP | WS_VISIBLE, rcAlgo,
 			this, IDC_COMBO_ALGO);
-		// nccMatch（create/find_ncc_model 复现）暂时从下拉框隐藏。
-		// 它是最后一项，隐藏后前 3 项的索引不变；恢复时把开关改回 true 即可。
-		const bool kShowNccMatchAlgo = false;
-		m_cbAlgo.AddString (L"NCC");
+		// nccMatch 是按 HALCON create/find_ncc_model 反编译复现的 NCC，
+		// 与上面的“NCC”（开源 Fastest_Image_Pattern_Matching 内核）并列显示；
+		// 默认选中 nccMatch，打开界面即可看到 HALCON 语义的 NCC 结果。
+		const bool kShowNccMatchAlgo = true;
+		m_cbAlgo.AddString (L"NCC (open source core)");
 		m_cbAlgo.AddString (L"Shape (Linemod)");
 		m_cbAlgo.AddString (L"shapeMatch");
 		if (kShowNccMatchAlgo)
-			m_cbAlgo.AddString (L"nccMatch");
-		m_cbAlgo.SetCurSel (0);
+			m_cbAlgo.AddString (L"nccMatch (HALCON)");
+		const int nDefaultAlgo = kShowNccMatchAlgo ? 3 : 0;
+		m_cbAlgo.SetCurSel (nDefaultAlgo);
 		m_cbAlgo.SetFont (&m_font);
-		m_iAlgo = 0;
+		m_iAlgo = nDefaultAlgo;
 	}
 	// “Create Template” 按鈕：放在 Execute 正下方（.rc 裡 Execute 是 445,98..123）。
 	// 模板建好一次後 Execute 直接複用模型，不必每次搜索前重建。
@@ -377,8 +379,9 @@ BOOL CMatchToolDlg::OnInitDialog()
 	InitScaleParamControls ();
 	InitParamTabs ();
 
-	// SetCurSel 不會觸發 CBN_SELCHANGE，這裡補一次，讓起始狀態（NCC）下
-	// Shape / Scale 的參數框就是灰的，而不是等到用戶切過一次算法才變灰
+	// SetCurSel 不會觸發 CBN_SELCHANGE，這裡補一次，讓起始狀態
+	// （nccMatch (HALCON)）下 Shape / Scale 的參數框就是灰的，而不是
+	// 等到用戶切過一次算法才變灰
 	UpdateAlgoEnabledState ();
 	UpdateScaleEnabledState ();
 	//GetDlgItem (IDC_STATIC_MAX_POS)->SetFont (&font);
@@ -859,8 +862,8 @@ CString CMatchToolDlg::AlgoName () const
 	if (m_iAlgo == 2)
 		return L"shapeMatch";
 	if (m_iAlgo == 3)
-		return L"nccMatch";
-	return L"NCC";
+		return L"nccMatch (HALCON)";
+	return L"NCC (open source core)";
 }
 
 // ================= Shape 建模参数控件 =================

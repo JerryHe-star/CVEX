@@ -804,14 +804,15 @@ scale/aniso 轴的自检：用“栈帧分数数组 oracle”（聚合前读 sub
 **scaled 25/25、aniso 25/25、角度 27/27**，自 2026-11-14 起
 scale/aniso 自检在建模时**默认启用**（触发时该轴 auto 步长全层 ×0.5，
 a11 用 level-0 min_size）。
-在 221 案例上，当前实现 recall **77.76%**、mean pos **0.31px**、
-mean angle **1.44°**（被 Dst10 的 180° 对称配对拉高，其余多数 <0.5°）、
-matched 423、accurate 378、0 error；仍未闭环：scale/aniso 自检的仿射
-简单路径边界语义（IPBImageTransform 的越界外推 + Sobel 边界）、
-find 侧粗候选语义（HALCON 同位置保留相邻角度索引、细化每层用候选记录
-角度经 sub_1823BF4E0 映射后 ±1；本实现按 dj≤1 去重并用上一层选中角度
-映射。两项一起改可让 wire 00 的前三匹配与 golden 完全一致
-0.9813/0.9505/0.9331，但 221 整体回退，需专轮闭环，见 GAP 第五十六轮）、
-U.png L0 的 junction 起点分支（emitted 链序整体逆序）、
-cap_s090/r25 的宽尺度范围、pcb L1 的 junction 链分组（10/108 组）、
-pcb L0 细化掩膜差异。
+在 221 案例上，当前实现 recall **85.29%**、mean pos **0.23px**、
+mean angle **0.41°**、matched **464**、accurate **426**、0 error；
+**wire 11 例全部 ok**、`cap_s090` 两例 OK，find 总耗时 **7407ms**
+（HALCON 6873ms）。第五十八至六十一轮的默认变更：best-first 平手规则
+（无效视角不参与“最优”）、去掉顶层候选上限、细化列窗口 ±4、最终层桶合并
+关闭、尺度离散“半值向上”（cap L3 0.9333、bike L2 0.4333）。
+仍未闭环：**粗层分数差 ~1e-3 级导致近并列峰翻转 argmax**（1105 的
+0°/180° 对称峰与重复晶格、pcb_focus extent-0、wafer 重复 die、brake bike；
+这是 80 missing 的总根因，FMA 假说已 A/B 排除）、配额块插入/裁切的精确
+顺序、scale/aniso 自检的仿射简单路径边界语义（IPBImageTransform 的越界
+外推 + Sobel 边界）、U.png L0 的 junction 起点分支（emitted 链序整体逆序）、
+pcb L1 的 junction 链分组（10/108 组）、pcb L0 细化掩膜差异。

@@ -17,6 +17,11 @@ add_library(vision_core STATIC
     morphology/region_bridge.cpp
     region/region_primitives.cpp
     region/region_ops.cpp
+    region/fill_up.cpp
+    region/boundary.cpp
+    region/contour.cpp
+    region/skeleton.cpp
+    region/threshold.cpp
     region/shape_trans.cpp
     region/region_features.cpp
     region/select_shape.cpp

@@ -81,6 +81,7 @@
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <atomic>
 #include <memory>
 #include <set>
 #include <sstream>
@@ -3032,6 +3033,10 @@ void extractEdgesHalcon(const cv::Mat& img8u, const EdgeParams& ep, int stride,
                     score[k] = 2;
             }
         }
+        // 环上相邻方向抑制（防切角）：junction 邻居抑制其两个相邻方向。
+        // 注：曾试过“抑制后全零则兜底走活跃邻居”（能修 pcb L4 的三角形
+        // junction，但破坏 wire L2/L3，221 略降），第五十三轮 A/B 否决并
+        // 回退；HALCON 的真实规则依赖上下文，未闭环。
         for (int k = 0; k < 8; ++k)
             if (stateAt(r + kDirR[k], c + kDirC[k]) == 3)
             {
@@ -3065,6 +3070,10 @@ void extractEdgesHalcon(const cv::Mat& img8u, const EdgeParams& ep, int stride,
             else if (v == 3)
                 score[k] = 1;
         }
+        // 环上相邻方向抑制（防切角）：junction 邻居抑制其两个相邻方向。
+        // 注：曾试过“抑制后全零则兜底走活跃邻居”（能修 pcb L4 的三角形
+        // junction，但破坏 wire L2/L3，221 略降），第五十三轮 A/B 否决并
+        // 回退；HALCON 的真实规则依赖上下文，未闭环。
         for (int k = 0; k < 8; ++k)
             if (stateAt(r + kDirR[k], c + kDirC[k]) == 3)
             {
@@ -3247,6 +3256,29 @@ void extractEdgesHalcon(const cv::Mat& img8u, const EdgeParams& ep, int stride,
                 ++a;
             }
         }
+    // 研究探针：SBM_DUMP_CHAINS=<前缀> 时导出小尺寸掩膜的链表
+    // （每行 "#chain k n=<len>" 后跟点列），用于与 gen_contours_skeleton_xld
+    // 逐链对比。只导出 rows*cols <= 4000 的调用，避免大转储。
+    if (const char* chp = std::getenv("SBM_DUMP_CHAINS"))
+    {
+        static int chIdx = 0;
+        const int k = chIdx++;
+        if (rows * cols <= 4000)
+        {
+            char path[512];
+            std::snprintf(path, sizeof(path), "%s_%d.txt", chp, k);
+            if (FILE* fp = std::fopen(path, "w"))
+            {
+                for (size_t ci = 0; ci < contours.size(); ++ci)
+                {
+                    std::fprintf(fp, "#chain %zu n=%zu\n", ci + 1, contours[ci].size());
+                    for (const cv::Point& q : contours[ci])
+                        std::fprintf(fp, "%.6f %.6f\n", (double)q.y, (double)q.x);
+                }
+                std::fclose(fp);
+            }
+        }
+    }
     // 按 HALCON 的每链规则采样（0,s,2s,…；L%s≠0 补最后一点）。
     if (sbmDebug())
     {
@@ -3487,7 +3519,13 @@ void discretizeRange(double lo, double hi, double step, int& n, double& stepEff)
         stepEff = 0.0;
         return;
     }
-    n = (int)std::lround(range / step) + 1;
+    // HALCON 的离散个数是 round(range/step)+1，但 ratio 恰好落在 .5 附近时
+    // 用**向上**的一半（probe 实测：cap_s090 的 L3 step=0.16、range=0.4，
+    // ratio=2.4999999999999996，HALCON 取 n=4（格点 0.8/0.9333/1.0667/1.2）；
+    // brake bike 的 L2 同样 ratio≈2.5 → n=4，HALCON 记录里的 scale=0.433333
+    // 只有该网格才有）。加 1e-7 的容差复现该“半值向上”，不影响精确整数的
+    // ratio（如 cap L0 ratio=20 → n=21）。
+    n = (int)std::floor(range / step + 0.5 + 1e-7) + 1;
     if (n < 2)
         n = 2;
     stepEff = range / (n - 1);
@@ -4746,6 +4784,9 @@ ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params
         }
         lv.numAngle = nA;
         lv.angleStep = (model.angleExtent > 1e-12) ? angEff : 0.0;
+        if (sbmDebug())
+            std::fprintf(stderr, "[dbg] level L%d nA=%d aStep=%.6f nS=%d sStep=%.6f\n",
+                         l, lv.numAngle, lv.angleStep, lv.numScale, lv.scaleStep);
     }
 
     // 最粗层退化：半步已经大于整个范围时，该维只留 1 个采样。
@@ -5951,6 +5992,10 @@ inline float scoreViewScalar(const View& v, const float* gx, const float* gy, in
 #endif
 
 // 打分内核里的两个收缩式。p 是当前模型点（KPoint），宏紧跟内核定义，不外泄。
+// 2026-11-15 A/B 记录：HALCON 的 AVX2 细化核指令统计只有 vmulps/vaddps，
+// 但在本机上把 FMA 换成 mul+add（SBM_NO_FMA 实验）对 pcb/1105 的分数与
+// 选择没有任何影响（差 ≤1e-10），说明 HALCON 的分数差不是 FMA 舍入造成的；
+// 实验已移除，保持编译期 FMA。
 #ifdef SBM_HAS_FMA
 #define SBM_M2(dst, x, y)                                                                  \
     const __m256 dst = _mm256_fmadd_ps((y), (y), _mm256_mul_ps((x), (x)))
@@ -5995,7 +6040,6 @@ inline void scoreRow8(const View& v, const float* gx, const float* gy, int strid
     const float gs = std::max(0.f, std::min(greediness, 0.99999988f));
     const float eLine = (1.f - gs * target) / (1.f - gs);
     const __m256 vmin2 = _mm256_set1_ps(minContrast2);
-    const __m256 veps = _mm256_set1_ps(1e-12f);
     const __m256 vsign = _mm256_set1_ps(-0.0f);
     __m256 sum = _mm256_setzero_ps();
 
@@ -6007,7 +6051,8 @@ inline void scoreRow8(const View& v, const float* gx, const float* gy, int strid
         const __m256 vy = _mm256_loadu_ps(gy + base);                                        \
         SBM_M2(m2, vx, vy);                                                                  \
         const __m256 mask = _mm256_cmp_ps(m2, vmin2, _CMP_GT_OQ);                            \
-        const __m256 inv = _mm256_rsqrt_ps(_mm256_max_ps(m2, veps));                         \
+        /* mask 通过时必有 m2 > minContrast2 >= 1e-6，max(m2,eps) 永远不生效：省 1 op/lane */ \
+        const __m256 inv = _mm256_rsqrt_ps(m2);                                              \
         __m256 dot;                                                                          \
         SBM_DOT(dot, vx, vy);                                                                \
         if (mode == kLocal)                                                                  \
@@ -6437,6 +6482,11 @@ double polyArea(const std::vector<PtD>& p)
 struct ModelRect
 {
     double rMin = 0, rMax = 0, cMin = 0, cMax = 0;
+    // HALCON 的结果 NMS 用的是 HRLSmallestRectangle（最小外接旋转矩形）
+    // 的记录：中心 + phi + 半长/半宽；找不到时退回 AABB。
+    bool hasMR = false;
+    double mrRow = 0, mrCol = 0, mrPhi = 0, mrHalfL = 0, mrHalfW = 0;
+    double mrCorner[4][2] = {};  // (row,col) 模型帧四角（cv::RotatedRect::points）
 };
 
 ModelRect modelRect(const ShapeModel& m)
@@ -6452,6 +6502,22 @@ ModelRect modelRect(const ShapeModel& m)
         r.cMin = std::min(r.cMin, (double)p.col);
         r.cMax = std::max(r.cMax, (double)p.col);
     }
+    if (pts.size() >= 3)
+    {
+        std::vector<cv::Point2f> pf;
+        pf.reserve(pts.size());
+        for (const ModelPoint& p : pts)
+            pf.emplace_back((float)p.col, (float)p.row);  // cv 的 (x,y) = (col,row)
+        const cv::RotatedRect rr = cv::minAreaRect(pf);
+        cv::Point2f cp4[4];
+        rr.points(cp4);  // (x=col, y=row)
+        for (int i = 0; i < 4; ++i)
+        {
+            r.mrCorner[i][0] = cp4[i].y;
+            r.mrCorner[i][1] = cp4[i].x;
+        }
+        r.hasMR = true;
+    }
     return r;
 }
 
@@ -6459,6 +6525,19 @@ void rectCorners(const ModelRect& m, double row, double col, double ang, double 
                  double scaleC, PtD out[4])
 {
     const double ca = std::cos(ang), sa = std::sin(ang);
+    if (m.hasMR)
+    {
+        // 最小外接矩形：模型帧四角直接取自 cv::RotatedRect::points，
+        // 再按 (scaleR, scaleC) 缩放、按候选角旋转。
+        for (int i = 0; i < 4; ++i)
+        {
+            const double sr0 = scaleR * m.mrCorner[i][0];
+            const double sc0 = scaleC * m.mrCorner[i][1];
+            out[i].y = row + (-sa * sc0 + ca * sr0);
+            out[i].x = col + (ca * sc0 + sa * sr0);
+        }
+        return;
+    }
     const double rc[4] = {m.rMin, m.rMin, m.rMax, m.rMax};
     const double cc[4] = {m.cMin, m.cMax, m.cMax, m.cMin};
     for (int i = 0; i < 4; ++i)
@@ -6835,14 +6914,19 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
     // ---------------- 视角缓存：按需生成 (angle, scaleRow, scaleCol)
     std::vector<int> nScaleL(useLevels), nColL(useLevels);
     std::vector<std::vector<View>> views(useLevels);
-    std::vector<std::vector<char>> viewBuilt(useLevels);
+    // 建视图标记用原子量：细化内层每次 viewAt 都读它，用 mutex 会把
+    // OpenMP 并行候选串行化（无上限候选时每例 1.6M 次读取）。读路径
+    // 无锁（acquire/release 配对保证 View 数据可见），只有首次构建加锁。
+    std::vector<std::unique_ptr<std::atomic<uint8_t>[]>> viewBuilt(useLevels);
     for (int l = 0; l < useLevels; ++l)
     {
         nScaleL[l] = std::max(1, sg[l].n);
         nColL[l] = useAniso ? std::max(1, cg[l].n) : 1;
         const size_t count = (size_t)std::max(1, ag[l].n) * nScaleL[l] * nColL[l];
         views[l].resize(count);
-        viewBuilt[l].assign(count, 0);
+        viewBuilt[l].reset(new std::atomic<uint8_t>[count]);
+        for (size_t i = 0; i < count; ++i)
+            viewBuilt[l][i].store(0, std::memory_order_relaxed);
     }
 
     auto viewIndex = [&](int l, int j, int js, int jc) -> size_t {
@@ -6862,9 +6946,9 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
                 k.jc < 0 || k.jc >= nColL[l])
                 continue;
             const size_t idx = viewIndex(l, k.j, k.js, k.jc);
-            if (viewBuilt[l][idx])
+            if (viewBuilt[l][idx].load(std::memory_order_relaxed))
                 continue;
-            viewBuilt[l][idx] = 1;
+            viewBuilt[l][idx].store(1, std::memory_order_relaxed);
             need.push_back(idx);
         }
         if (need.empty())
@@ -6881,6 +6965,27 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
                 makeView(model.levels[l].points, ag[l].value(j), scaleAt(l, js),
                          colAt(l, js, jc));
         }
+    };
+
+    // 按需取视角：HALCON BCC40 的 view 扩张会走到 ±1 种子窗口之外，种子批次
+    // 之外的视角在候选循环里现场构造（同上 makeView，加锁保证只建一次）。
+    std::mutex viewBuildMu;
+    auto viewAt = [&](int l, int j, int js, int jc) -> const View* {
+        if (j < 0 || j >= ag[l].n || js < 0 || js >= nScaleL[l] || jc < 0 ||
+            jc >= nColL[l])
+            return nullptr;
+        const size_t idx = viewIndex(l, j, js, jc);
+        // 读路径无锁：已构建直接返回（acquire 保证看到 View 内容）。
+        if (viewBuilt[l][idx].load(std::memory_order_acquire))
+            return &views[l][idx];
+        std::lock_guard<std::mutex> lk(viewBuildMu);
+        if (!viewBuilt[l][idx].load(std::memory_order_relaxed))
+        {
+            views[l][idx] = makeView(model.levels[l].points, ag[l].value(j),
+                                     scaleAt(l, js), colAt(l, js, jc));
+            viewBuilt[l][idx].store(1, std::memory_order_release);
+        }
+        return &views[l][idx];
     };
 
     const int mode = (model.metric == "ignore_local_polarity")
@@ -7116,6 +7221,10 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
             nodes.reserve(coarse.size());
             const int angN = ag[top].n;
             const bool angCheck = (angN > 1 && ag[top].step > 1e-12);
+            // 研究开关 SBM_TOP_NO_ANGDEDUP=1：HALCON 顶层把“同位置、相邻角度”
+            // 的极大都保留（probe：bigModel1 append 8764 → 细化 6589），
+            // 这里改成只在同一角度索引时去重，用于 A/B 顶层去重口径。
+            static const bool noAngDedup = std::getenv("SBM_TOP_NO_ANGDEDUP") != nullptr;
             const bool sCheck = (sg[top].n > 1 && sg[top].step > 1e-12);
             const bool cCheck =
                 (useAniso && cg[top].n > 1 && cg[top].step > 1e-12);
@@ -7159,7 +7268,7 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
                                             dj = -dj;
                                         if (fullCircleModel)
                                             dj = std::min(dj, angN - dj);
-                                        if (dj > 1)
+                                        if (noAngDedup ? (dj != 0) : (dj > 1))
                                             continue;
                                     }
                                     if (sCheck && std::abs(p.js - q.js) > 1)
@@ -7203,8 +7312,16 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
         }
         const int posN = countCells(keep, 5.0);
         constexpr int posMult = 12;
-        const int effCap = std::min(
-            candCap, std::max(64, posN * posMult) * std::max(1, std::min(3, scaleCombosTop)));
+        // HALCON 没有顶层全局上限（probe 实测 bigModel1 顶层 append 8764、
+        // 细化到 L3 6589 次；brake bike 97172/60196）。自第五十八轮起默认
+        // 不截断，只保留下面的 1.5px/±1 档 NMS 去重；`SBM_TOP_CAP=1`
+        // 可恢复旧的“小模型 800 / 大模型 128 × NumMatches·8”经验上限（A/B 用）。
+        static const bool capOn = std::getenv("SBM_TOP_CAP") != nullptr;
+        const bool noTopCap = !capOn;
+        const int effCap =
+            noTopCap ? (int)keep.size()
+                     : std::min(candCap, std::max(64, posN * posMult) *
+                                             std::max(1, std::min(3, scaleCombosTop)));
         if (sbmDebug())
             std::fprintf(stderr,
                          "[dbg] cand cap raw=%zu keep=%zu posN=%d floor=%d candCap=%d effCap=%d\n",
@@ -7297,91 +7414,233 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
             ensureViews(l, need);
         }
 
+        // 诊断计数器（仅 SBM_DEBUG 输出用）：每层细化实际打分的三元组总数。
+        std::atomic<long long> tupEvals{0}, maxTup{0}, candCount{(long long)coarse.size()};
 #pragma omp parallel for schedule(dynamic, 4)
         for (int ci = 0; ci < (int)coarse.size(); ++ci)
         {
             const Pose& c = coarse[ci];
-            Pose best;
-            best.score = -1;
             const int rr0 = (int)std::lround(c.row * 2.0);
             const int cc0 = (int)std::lround(c.col * 2.0);
             const int js0 = sg[l].indexOf(c.scaleR);
             const int jc0 = useAniso ? cg[l].indexOf(c.scaleC) : 0;
             const int j0 = ag[l].indexOf(c.angle);
-            for (int da = -1; da <= 1; ++da)
+            // HALCON BCC40：先给 (角度,尺度,各向异性) 的 ±1 种子三元组打分，
+            // 再以当前最优为中心对 26 邻域做 best-first 扩张——每轮把最优
+            // 元组还没打分的邻居补进来，直到"最优元组的 26 邻域全部已打分"
+            // 为止（IPMatchShape.c:19080-19330 的 LABEL_70/LABEL_95 往返）。
+            // 因此最终角度/尺度可以在网格上漂移出 ±1 种子窗口（wire L1 实测
+            // 父角 0.124010 的索引中心 6，子元组落到索引 3）。
+            struct TupScore
             {
-                int j = j0 + da;
-                if (fullCircleModel)
-                    j = (j + ag[l].n) % ag[l].n;
-                else if (j < 0 || j >= ag[l].n)
-                    continue;
-                for (int ds = (sg[l].n > 1 ? -1 : 0); ds <= (sg[l].n > 1 ? 1 : 0); ++ds)
+                int j, js, jc;
+                int row, col;
+                float score;
+            };
+            std::vector<TupScore> scored;
+            scored.reserve(64);
+
+            auto evalTuple = [&](int j, int js, int jc, TupScore& out) {
+                out.j = j;
+                out.js = js;
+                out.jc = jc;
+                out.row = out.col = 0;
+                out.score = -1.f;
+                const View* v = viewAt(l, j, js, jc);
+                if (!v || v->n == 0)
+                    return;
+                // 该视角实际整数偏移要求原点落在的范围：所有模型点
+                // 必须落在图像内，否则评分核会读到图像外。
+                const int rLoC = -v->minR;
+                const int rHiC = rowsP[l] - 1 - v->maxR;
+                const int cLoC = -v->minC;
+                const int cHiC = colsP[l] - 1 - v->maxC;
+                if (rLoC > rHiC || cLoC > cHiC)
+                    return;
+                // 研究开关 SBM_REFINE_WIN=5：只用 HALCON 内核的 5×5 窗口
+                // （探针 dump 的窗口 RL 恒为 [2p-2,2p+2]²，area=25），
+                // 默认仍是第五十七轮的 行 ±2 / 列 [-4,+6]。
+                static const int winCols = []() {
+                    const char* e = std::getenv("SBM_REFINE_WIN");
+                    return e ? atoi(e) : 0;
+                }();
+                // 默认 ±4：探针实测内核在 L0 会取到窗口中心 −4 列处的位置
+                // （wire 01 的 0.752721 实例，kernel 输出决定），±2 会把它
+                // 丢掉、旧的非对称 [-4,+6] 会让同列区间右偏。`SBM_REFINE_WIN=n`
+                // 为对称 ±n（A/B 用）；`=46` 复现旧的 [-4,+6]。
+                const int cLo = (winCols == 46) ? -4 : (winCols > 0 ? -winCols : -4);
+                const int cHi = (winCols == 46) ? 6 : (winCols > 0 ? winCols : 4);
+                for (int dr = -2; dr <= 2; ++dr)
                 {
-                    const int js = js0 + ds;
-                    if (js < 0 || js >= sg[l].n)
+                    const int rr = rr0 + dr;
+                    if (rr < rLoC || rr > rHiC)
                         continue;
-                    for (int dc = (useAniso && cg[l].n > 1 ? -1 : 0);
-                         dc <= (useAniso && cg[l].n > 1 ? 1 : 0); ++dc)
+                    // 位置窗口：反编译 BCC40 里的 ROI 是 [2r-2, 2r+2]×[2c-2, 2c+2]，
+                    // 但打分核实际返回的位置可以超出 ROI：探针钩住层内 LSQ
+                    // （sub_1823D92C0）的输入位姿，L0 的 11 次实际核输出列偏移
+                    // 为 [-4, +1]；L3→L2 的 131 条细化记录（核输出）列偏移
+                    // [-4, +6]、行偏移 [-2, +2]。因此按核的真实输出范围取
+                    // 行 ±2、列 [-4, +6]（两个 8-lane 组），否则弱实例会落到
+                    // 错误位置（wire 00 的 0.7538 实例核位置在 (358,890)，
+                    // 父候选 (179,447) 的 2 倍是 894，列偏移 -4）。
+                    float s8[8];
+                    // 细化阶段也启用早停，但 greediness 固定为 0：
+                    // g>0 的 HALCON 启发式阈值会剪掉"粗层分数低、细层才
+                    // 反超"的真候选（实测 0.85 缩放的十字在 L1 就丢了）。
+                    // g=0 时阈值退化为保守下界，只剪掉确定到不了 minScore 的。
+                    // 全局极性模式下部分和可能变号，fabs 后的前缀
+                    // 不再是严格下界，保持完整打分。
+                    const int nCols = cHi - cLo + 1;
+                    const int nFirst = std::min(8, nCols);
+                    scoreRow8(*v, gxP[l].ptr<float>(0), gyP[l].ptr<float>(0),
+                              strideP[l], rr + padP[l], cc0 + cLo + padP[l],
+                              minContrast2, mode, refineTarget, 0.f, s8);
+                    for (int dcpos = 0; dcpos < nFirst; ++dcpos)
                     {
-                        const int jc = useAniso ? jc0 + dc : 0;
-                        if (useAniso && (jc < 0 || jc >= cg[l].n))
+                        const int cc = cc0 + cLo + dcpos;
+                        if (cc < cLoC || cc > cHiC)
                             continue;
-                        const View& v = views[l][viewIndex(l, j, js, jc)];
-                        if (v.n == 0)
-                            continue;
-                        // 该视角实际整数偏移要求原点落在的范围：所有模型点
-                        // 必须落在图像内，否则评分核会读到图像外（旧的大 pad
-                        // 掩盖了这个问题，但逐行填充很贵）。
+                        const float s = s8[dcpos];
+                        if (s > out.score)
                         {
-                            const int rLoC = -v.minR;
-                            const int rHiC = rowsP[l] - 1 - v.maxR;
-                            const int cLoC = -v.minC;
-                            const int cHiC = colsP[l] - 1 - v.maxC;
-                            if (rLoC > rHiC || cLoC > cHiC)
-                                continue;
-                            for (int dr = -2; dr <= 2; ++dr)
-                            {
-                                const int rr = rr0 + dr;
-                                if (rr < rLoC || rr > rHiC)
-                                    continue;
-                            float s8[8];
-                            // 细化阶段也启用早停，但 greediness 固定为 0：
-                            // g>0 的 HALCON 启发式阈值会剪掉"粗层分数低、细层才
-                            // 反超"的真候选（实测 0.85 缩放的十字在 L1 就丢了）。
-                            // g=0 时阈值退化为保守下界，只剪掉确定到不了 minScore 的。
-                            // 全局极性模式下部分和可能变号，fabs 后的前缀
-                            // 不再是严格下界，保持完整打分。
-                            scoreRow8(v, gxP[l].ptr<float>(0), gyP[l].ptr<float>(0), strideP[l],
-                                      rr + padP[l], cc0 - 2 + padP[l], minContrast2, mode,
-                                      refineTarget, 0.f, s8);
-                            for (int dcpos = -2; dcpos <= 2; ++dcpos)
-                            {
-                                const int cc = cc0 + dcpos;
-                                if (cc < cLoC || cc > cHiC)
-                                    continue;
-                                const float s = s8[dcpos + 2];
-                                if (s > best.score)
-                                {
-                                    best.row = rr;
-                                    best.col = cc;
-                                    best.angle = ag[l].value(j);
-                                    best.score = s;
-                                    best.j = j;
-                                    best.js = js;
-                                    best.jc = jc;
-                                    best.scaleR = scaleAt(l, js);
-                                    best.scaleC = colAt(l, js, jc);
-                                }
-                            }
+                            out.row = rr;
+                            out.col = cc;
+                            out.score = s;
                         }
+                    }
+                    if (nCols > 8)
+                    {
+                        float s8b[8];
+                        scoreRow8(*v, gxP[l].ptr<float>(0), gyP[l].ptr<float>(0),
+                                  strideP[l], rr + padP[l], cc0 + cLo + 8 + padP[l],
+                                  minContrast2, mode, refineTarget, 0.f, s8b);
+                        for (int dcpos = 0; dcpos < nCols - 8; ++dcpos)
+                        {
+                            const int cc = cc0 + cLo + 8 + dcpos;
+                            if (cc < cLoC || cc > cHiC)
+                                continue;
+                            const float s = s8b[dcpos];
+                            if (s > out.score)
+                            {
+                                out.row = rr;
+                                out.col = cc;
+                                out.score = s;
+                            }
                         }
                     }
                 }
+            };
+            auto findScored = [&](int j, int js, int jc) -> TupScore* {
+                for (TupScore& t : scored)
+                    if (t.j == j && t.js == js && t.jc == jc)
+                        return &t;
+                return nullptr;
+            };
+            auto addNeighbor = [&](int j, int js, int jc) {
+                if (fullCircleModel)
+                    j = (j + ag[l].n) % ag[l].n;
+                else if (j < 0 || j >= ag[l].n)
+                    return;
+                if (js < 0 || js >= sg[l].n)
+                    return;
+                if (!useAniso)
+                    jc = 0;
+                else if (jc < 0 || jc >= cg[l].n)
+                    return;
+                if (findScored(j, js, jc))
+                    return;
+                TupScore t;
+                evalTuple(j, js, jc, t);
+                scored.push_back(t);
+            };
+            // 种子：±1 三元组，顺序与 HALCON 一致（aniso 外 → scale → angle 内）
+            for (int dc = (useAniso && cg[l].n > 1 ? -1 : 0);
+                 dc <= (useAniso && cg[l].n > 1 ? 1 : 0); ++dc)
+                for (int ds = (sg[l].n > 1 ? -1 : 0); ds <= (sg[l].n > 1 ? 1 : 0);
+                     ++ds)
+                    for (int da = -1; da <= 1; ++da)
+                        addNeighbor(j0 + da, js0 + ds, jc0 + dc);
+
+            // best-first 扩张的最优选择：与反编译 `if (v202 >= v98)`
+            // （IPMatchShape.c:19178）一致——平手时后打分者胜（>=），但
+            // **无效视角（本实现的 score=-1 哨兵）不参与比较**：HALCON 的
+            // 内核只对有效视角返回分数，无效项不会进入记录表，更不会反复
+            // “夺冠”把 26 邻域扩张拖到网格边界（旧实现的 bug：bike 例平均
+            // 打分 69.6 个三元组 vs HALCON 10.2，refine 时间 3 倍）。
+            // 环境变量 SBM_BF_STRICT 仅供 A/B：0=旧行为，1=严格 >，2=默认。
+            static const int bfMode = []() {
+                const char* e = std::getenv("SBM_BF_STRICT");
+                return e ? atoi(e) : 2;
+            }();
+            if (!scored.empty())
+            {
+                for (;;)
+                {
+                    int bi = -1;
+                    for (int k = 0; k < (int)scored.size(); ++k)
+                    {
+                        if (bi < 0)
+                        {
+                            if (bfMode == 2 && scored[(size_t)k].score < 0.f)
+                                continue;
+                            bi = k;
+                            continue;
+                        }
+                        const bool better =
+                            (bfMode == 1)
+                                ? (scored[(size_t)k].score > scored[(size_t)bi].score)
+                                : (scored[(size_t)k].score >= scored[(size_t)bi].score);
+                        if (better)
+                            bi = k;
+                    }
+                    if (bi < 0)
+                        break;
+                    const TupScore cur = scored[(size_t)bi];
+                    const size_t before = scored.size();
+                    for (int dc = (useAniso ? -1 : 0); dc <= (useAniso ? 1 : 0); ++dc)
+                        for (int ds = -1; ds <= 1; ++ds)
+                            for (int da = -1; da <= 1; ++da)
+                            {
+                                if (da == 0 && ds == 0 && dc == 0)
+                                    continue;
+                                addNeighbor(cur.j + da, cur.js + ds,
+                                            cur.jc + dc);
+                            }
+                    if (scored.size() == before)
+                        break;
+                }
+            }
+            Pose best;
+            best.score = -1;
+            for (const TupScore& t : scored)
+            {
+                if (t.score < 0.f || t.score < best.score)
+                    continue;
+                best.row = t.row;
+                best.col = t.col;
+                best.angle = ag[l].value(t.j);
+                best.score = t.score;
+                best.j = t.j;
+                best.js = t.js;
+                best.jc = t.jc;
+                best.scaleR = scaleAt(l, t.js);
+                best.scaleC = colAt(l, t.js, t.jc);
             }
             // HALCON：细化结果只有 best > s_l 才写入候选表；否则该候选不再向下细化。
             if (best.score <= (double)refineTarget)
                 best.score = -1;
             next[ci] = best;
+            if (sbmDebug())
+            {
+                const long long nEval = (long long)scored.size();
+                tupEvals.fetch_add(nEval, std::memory_order_relaxed);
+                long long prev = maxTup.load(std::memory_order_relaxed);
+                while (nEval > prev &&
+                       !maxTup.compare_exchange_weak(prev, nEval,
+                                                     std::memory_order_relaxed))
+                {
+                }
+            }
         }
 
         if (sbmHalconQuota())
@@ -7400,11 +7659,31 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
             if (l > lowest0)
                 applyHalconLevelQuota(cands, l, numMatches);
             coarse.swap(cands);
+            // 研究探针：SBM_DUMP_CANDS=<前缀> 时导出每层配额后的候选表
+            // （row col angle_deg score），用于与 HALCON links.csv 对比。
+            if (const char* dumpCands = std::getenv("SBM_DUMP_CANDS"))
+            {
+                char path[512];
+                std::snprintf(path, sizeof(path), "%s_L%d.txt", dumpCands, l);
+                if (FILE* fp = std::fopen(path, "w"))
+                {
+                    for (const Pose& q : coarse)
+                        std::fprintf(fp, "%.3f %.3f %.6f %.6f %.6f %.6f\n", q.row,
+                                     q.col, q.angle * (180.0 / kPi), q.score, q.scaleR,
+                                     q.scaleC);
+                    std::fclose(fp);
+                }
+            }
             if (sbmDebug())
                 std::fprintf(stderr,
-                             "[dbg] refine L%d (halcon quota) -> %zu top s=%.4f\n", l,
-                             coarse.size(),
-                             coarse.empty() ? -1.0 : coarse[0].score);
+                             "[dbg] refine L%d (halcon quota) -> %zu top s=%.4f "
+                             "tupleEvals=%lld avg=%.1f maxTup=%lld\n",
+                             l, coarse.size(),
+                             coarse.empty() ? -1.0 : coarse[0].score,
+                             (long long)tupEvals.load(),
+                             candCount > 0 ? (double)tupEvals.load() / (double)candCount
+                                           : 0.0,
+                             (long long)maxTup.load());
             if (coarse.empty())
                 return {};
             continue;
@@ -7785,13 +8064,25 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
         // HALCON 最终层合并：空间桶（含 3×3 邻域）只保留最高分记录，
         // 再由 NumMatches 分数带兜底（HALCON_CANDIDATES_NMS.md §9.4）。
         double cellH = 0, cellW = 0;
-        if (halconMergeCell(model, top - 1, cellH, cellW))
+        // 最终层桶合并**默认关闭**（第五十九轮）：反编译里没有“同桶位姿合并”
+        // 的证据，桶只用于配额删除时的链维护；实测按模型包围盒做距离合并会
+        // 把大模板（brake bike 的 222px 单元）的多个真实实例合并成 1 个。
+        // 现在只做 L0 的分数带配额（HALCON 在 L0 的 copy 入口同样做 0.9 带
+        // 裁剪），重叠由结果级 NMS 处理。`SBM_FINAL_MERGE=1` 可恢复旧行为。
+        static const bool finalMerge = std::getenv("SBM_FINAL_MERGE") != nullptr;
+        if (finalMerge && halconMergeCell(model, top - 1, cellH, cellW))
         {
             halconFinalBucketMerge(finalPoses, cellH, cellW);
             applyHalconLevelQuota(finalPoses, 0, numMatches);
             if (sbmDebug())
                 std::fprintf(stderr, "[dbg] halcon merge cell=%.2fx%.2f -> %zu\n",
                              cellH, cellW, finalPoses.size());
+        }
+        else
+        {
+            applyHalconLevelQuota(finalPoses, 0, numMatches);
+            if (sbmDebug())
+                std::fprintf(stderr, "[dbg] final quota -> %zu\n", finalPoses.size());
         }
     }
 

@@ -132,11 +132,31 @@ double orientationAngle(const Region& region);
 /// 最远的轮廓点决定是否加 pi。
 double orientationRegion(const Region& region);
 
-// ---- region 集合运算（HALCON HRLUnion / HRLInters 语义）
+// ---- region 集合运算（HALCON HRLUnion / HRLInters / HRLDifference /
+//      HRLSymmDifference 语义；自动处理 RL 头部的补集标志）
 Region unionRegion(const Region& a, const Region& b);
 Region unionRegions(const std::vector<Region>& regions); // union1 的底层
 Region intersectRegion(const Region& a, const Region& b);
+Region differenceRegion(const Region& a, const Region& b);
+Region symmDifferenceRegion(const Region& a, const Region& b);
+Region complementRegion(const Region& a);
 int64_t intersectionArea(const Region& a, const Region& b);
+
+// ---- region 生成 / 裁剪（HRLGen / HRLClip 语义）
+/// 坐标按 HALCON 规则 round-half-away 取整；重复点合并。
+Region genRegionPoints(const std::vector<double>& rows,
+                       const std::vector<double>& cols);
+/// 端点 round-half-away 后按 HRLInterpol 生成 1–2 像素宽的线。
+Region genRegionLine(double row1, double col1, double row2, double col2);
+/// 多边形轮廓：逐边 genRegionLine 后求并（首尾不自动闭合）。
+Region genRegionPolygon(const std::vector<double>& rows,
+                        const std::vector<double>& cols);
+/// HALCON clip_region：region 与 [row1..row2]×[col1..col2] 的交集。
+Region clipRegion(const Region& region, int row1, int col1, int row2,
+                  int col2);
+/// HALCON clip_region_rel：相对自身 bbox 的边距（负值扩张）。
+Region clipRegionRel(const Region& region, int top, int bottom, int left,
+                     int right);
 
 // ---- connection（HRLConnectedComponents）：按首个游程顺序输出分量。
 // connectivity 只能是 4 或 8；其它值抛 std::invalid_argument。
@@ -144,6 +164,13 @@ std::vector<Region> connectedComponents(const Region& region,
                                         int connectivity = 8);
 /// 只数前景连通分量个数（connect_num 用；不构造分量 region）。
 int componentCount(const Region& region, int connectivity = 8);
+
+// ---- fill_up 的底层：填掉 bbox 外扩 1 矩形内不接触边框的背景分量。
+// 不做 HALCON 的 <4 游程/补集/缓存标志检查（由 fill_up.cpp 包装）。
+Region fillHoles(const Region& region);
+/// bbox 外扩 1 矩形内的全部背景 4 连通分量（外部分量在前）。
+/// 补集 region 返回空数组。
+std::vector<Region> backgroundComponents(const Region& region);
 
 // ---- select_shape_proto 的距离原语
 // 外轮廓像素集合（HRLToCont 的点集：4 邻域边界且邻接外部背景，孔不算）。

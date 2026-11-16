@@ -2,6 +2,10 @@
 //   connection   （CChSeg → HRLConnectedComponents）
 //   union1       （CUnion1 → HRLUnion 折叠）
 //   union2       （CUnion2 → 先 union 全部 Region2，再逐个与 Region1 合并）
+//   intersection （CInters → HRLInters）
+//   difference   （CDifference → HRLDifference）
+//   symm_difference（CSymmDifference → HRLSymmDifference）
+//   complement   （CIPCompl → HRLComplement）
 //
 // 语义要点（反编译 + 运行时探针见 doc/halcon_region_features_shape_trans.md）：
 //   · connection 的邻域由 set_system('neighborhood', 4/8) 决定，默认 8；
@@ -10,6 +14,11 @@
 //   · union2 不是逐元素配对：先把 Region2 的全部 region 并成一个 U2，
 //     再对 Region1 的每个 region 计算 union(R1[i], U2)，输出个数 == |Region1|。
 //     Region2 为空时 U2 为空，输出即 Region1 的副本；不交换性由此而来。
+//   · intersection/difference/symm_difference 的第二个输入是元组时，先
+//     整体求并（HALCON HPGetURL），再逐个与 Region1 的每个 region 运算；
+//     输出个数 == |Region1|。
+//   · complement 只翻转 RL 头部的“补集”标志；后续集合运算按
+//     ~A∩~B=~(A∪B)、~A\B=~(A∪B)、A\~B=A∩B 等规则处理。
 #pragma once
 
 #include "hv_types.h"
@@ -29,5 +38,26 @@ Region union1(const std::vector<Region>& regions);
 /// 输出与 region1 一一对应（顺序相同）。
 std::vector<Region> union2(const std::vector<Region>& region1,
                            const std::vector<Region>& region2);
+
+/// HALCON intersection：两个 region 的交集。
+Region intersection(const Region& a, const Region& b);
+/// HALCON intersection 的元组语义：U2=union(region2)，逐个与 region1 求交。
+std::vector<Region> intersection(const std::vector<Region>& region1,
+                                 const std::vector<Region>& region2);
+
+/// HALCON difference：a \ b。
+Region difference(const Region& a, const Region& b);
+/// HALCON difference 的元组语义：U2=union(sub)，逐个 region1 \ U2。
+std::vector<Region> difference(const std::vector<Region>& region1,
+                               const std::vector<Region>& sub);
+
+/// HALCON symm_difference：a △ b = (a \ b) ∪ (b \ a)。
+Region symmDifference(const Region& a, const Region& b);
+/// HALCON symm_difference 的元组语义：U2=union(region2)，逐个与 region1 运算。
+std::vector<Region> symmDifference(const std::vector<Region>& region1,
+                                   const std::vector<Region>& region2);
+
+/// HALCON complement：翻转 RL 补集标志（runs 不变）。
+Region complement(const Region& region);
 
 } // namespace hv

@@ -25,7 +25,12 @@
 #include "regionMorphology.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <intrin.h>
 #include <limits>
 #include <stdexcept>
 #include <vector>
@@ -340,8 +345,65 @@ StructuringElement reflectSE(const StructuringElement& se)
     return out;
 }
 
+/// 段列表版水平线腐蚀 + 行平移（不构造 Region，避免逐 SE 行分配）。
+inline void erodeLineShiftInto(const std::vector<Run>& a, int L, int R, int dr,
+                               std::vector<Run>& out)
+{
+    out.clear();
+    for (const Run& r : a)
+    {
+        const int lo = r.y - L, hi = r.z - R;
+        if (lo <= hi)
+            out.push_back(Run{r.x + dr, lo, hi});
+    }
+}
+
+/// 段列表版 region 交（假定两者都按 (row,cb) 升序）。
+inline void intersectInto(const std::vector<Run>& a, const std::vector<Run>& b,
+                          std::vector<Run>& out)
+{
+    out.clear();
+    size_t i = 0, j = 0;
+    const size_t na = a.size(), nb = b.size();
+    while (i < na && j < nb)
+    {
+        const int ra = a[i].x, rb = b[j].x;
+        if (ra < rb)
+        {
+            ++i;
+            continue;
+        }
+        if (rb < ra)
+        {
+            ++j;
+            continue;
+        }
+        size_t ia = i, ja = j;
+        while (ia < na && a[ia].x == ra)
+            ++ia;
+        while (ja < nb && b[ja].x == rb)
+            ++ja;
+        size_t pa = i, pb = j;
+        while (pa < ia && pb < ja)
+        {
+            const int lo = std::max(a[pa].y, b[pb].y);
+            const int hi = std::min(a[pa].z, b[pb].z);
+            if (lo <= hi)
+                out.push_back(Run{ra, lo, hi});
+            if (a[pa].z < b[pb].z)
+                ++pa;
+            else
+                ++pb;
+        }
+        i = ia;
+        j = ja;
+    }
+}
+
 /// 任意 SE 的腐蚀：∩_{dr} erodeLine(shiftRows(A,dr), L,R)。
 /// O(SE 行数 × 段数)，与 HALCON HRLMinkowskiSub2 的逐 SE 行结构一致。
+/// 中间结果复用三块缓冲（HALCON 也是预分配 RL 后原地求交），
+/// 大圆盘（k≈100 行）时省掉约 2000 次/算子 的 vector 分配。
 Region erodeSE(const Region& in, const StructuringElement& O)
 {
     Region out;
@@ -357,28 +419,99 @@ Region erodeSE(const Region& in, const StructuringElement& O)
         const int wb = O.colRanges[b].second - O.colRanges[b].first;
         return wa != wb ? wa > wb : O.rowOffsets[a] < O.rowOffsets[b];
     });
-    bool first = true;
-    for (int k : order)
+
+    std::vector<Run> cur, part, tmp;
+    const size_t cap = in.runs.size() + 8;
+    cur.reserve(cap);
+    part.reserve(cap);
+    tmp.reserve(cap);
+
+    // 约束是 A(r+dr, c+dc)；把输入行平移 -dr，使 A(r+dr) 落到第 r 行。
+    erodeLineShiftInto(in.runs, O.colRanges[order[0]].first,
+                       O.colRanges[order[0]].second, -O.rowOffsets[order[0]],
+                       cur);
+    if (cur.empty())
+        return out;
+    for (size_t oi = 1; oi < order.size(); ++oi)
     {
-        // 约束是 A(r+dr, c+dc)；把输入行平移 -dr，使 A(r+dr) 落到第 r 行。
-        Region part = erodeLineShift(in, O.colRanges[k].first, O.colRanges[k].second,
-                                     -O.rowOffsets[k]);
+        const int k = order[oi];
+        erodeLineShiftInto(in.runs, O.colRanges[k].first, O.colRanges[k].second,
+                           -O.rowOffsets[k], part);
         // 这一 SE 行没有任何可行位置 → 全局交集必为空。
-        if (part.runs.empty())
+        if (part.empty())
             return Region();
-        if (first)
+        intersectInto(cur, part, tmp);
+        if (tmp.empty())
+            return Region();
+        cur.swap(tmp);
+    }
+    out.runs = std::move(cur);
+    return out;
+}
+
+/// 段列表版水平线膨胀 + 行平移（同行自动合并）。
+inline void dilateLineShiftInto(const std::vector<Run>& a, int L, int R, int dr,
+                                std::vector<Run>& out)
+{
+    out.clear();
+    for (const Run& r : a)
+    {
+        const int row = r.x + dr;
+        const int lo = r.y + L, hi = r.z + R;
+        if (!out.empty() && out.back().x == row && lo <= out.back().z + 1)
+            out.back().z = std::max(out.back().z, hi);
+        else
+            out.push_back(Run{row, lo, hi});
+    }
+}
+
+/// 段列表版 region 并（两者都按 (row,cb) 升序，同行合并）。
+inline void unionInto(const std::vector<Run>& a, const std::vector<Run>& b,
+                      std::vector<Run>& out)
+{
+    out.clear();
+    size_t i = 0, j = 0;
+    const size_t na = a.size(), nb = b.size();
+    int row = 0, cb = 0, ce = 0;
+    bool have = false;
+    while (i < na || j < nb)
+    {
+        bool takeA;
+        if (i >= na)
+            takeA = false;
+        else if (j >= nb)
+            takeA = true;
+        else if (a[i].x != b[j].x)
+            takeA = a[i].x < b[j].x;
+        else
+            takeA = a[i].y <= b[j].y;
+        const Run& r = takeA ? a[i] : b[j];
+        if (takeA)
+            ++i;
+        else
+            ++j;
+        if (!have)
         {
-            out = std::move(part);
-            first = false;
+            row = r.x;
+            cb = r.y;
+            ce = r.z;
+            have = true;
+        }
+        else if (r.x == row && r.y <= ce + 1)
+        {
+            if (r.z > ce)
+                ce = r.z;
         }
         else
         {
-            out = intersectRegions(out, part);
-            if (out.runs.empty())
-                return out;
+            out.push_back(Run{row, cb, ce});
+            row = r.x;
+            cb = r.y;
+            ce = r.z;
         }
     }
-    return out;
+    if (have)
+        out.push_back(Run{row, cb, ce});
 }
 
 /// 任意 SE 的膨胀：∪_{dr} shiftRows(dilateLine(A,L,R), dr)。
@@ -397,21 +530,33 @@ Region dilateSE(const Region& in, const StructuringElement& O)
         const int wb = O.colRanges[b].second - O.colRanges[b].first;
         return wa != wb ? wa > wb : O.rowOffsets[a] < O.rowOffsets[b];
     });
+
+    std::vector<Run> cur, part, tmp;
+    const size_t cap = in.runs.size() * 2 + 8;
+    cur.reserve(cap);
+    part.reserve(cap);
+    tmp.reserve(cap);
+
     bool first = true;
     for (int k : order)
     {
-        Region part = dilateLineShift(in, O.colRanges[k].first, O.colRanges[k].second,
-                                      O.rowOffsets[k]);
-        if (part.runs.empty())
+        dilateLineShiftInto(in.runs, O.colRanges[k].first, O.colRanges[k].second,
+                            O.rowOffsets[k], part);
+        if (part.empty())
             continue;
         if (first)
         {
-            out = std::move(part);
+            cur.swap(part);
             first = false;
         }
         else
-            out = unionRegions(out, part);
+        {
+            unionInto(cur, part, tmp);
+            cur.swap(tmp);
+        }
     }
+    if (!cur.empty())
+        out.runs = std::move(cur);
     return out;
 }
 
@@ -793,33 +938,28 @@ struct ThinGrid
     uint8_t at(int r, int c) const { return cell[(size_t)r * width + c]; }
 };
 
-struct ThinCell
+// 候选像素在网格里的线性偏移（HALCON sub_1827DE540 的 v20 缓冲就是
+// int32 偏移数组）。邻域用 p[±1]/p[±w] 访问，省掉每次 (r*w+c) 乘法。
+using ThinCell = int32_t;
+
+// 每行 run 的下标区间（用于按行求交，避免逐像素扫描）。
+struct RowSpan
 {
-    int r;
-    int c;
+    int first = 0;
+    int last = 0;
 };
 
-/// 主迭代的 0/1/2 邻域删除规则（CIPSkel.c LABEL_48 决策块直译）。
-bool thinDecide(const ThinGrid& g, int r, int c)
-{
-    const uint8_t v77 = g.at(r, c + 1), v78 = g.at(r, c - 1);
-    const uint8_t v79 = g.at(r - 1, c), v80 = g.at(r - 1, c + 1), v81 = g.at(r - 1, c - 1);
-    const uint8_t v82 = g.at(r + 1, c - 1), v83 = g.at(r + 1, c), v84 = g.at(r + 1, c + 1);
+// 主迭代的 0/1/2 邻域删除规则见下面 thinDecideOffBranch
+// （CIPSkel.c LABEL_48 决策块的直译，用 int32 偏移访问邻居）。
 
-    auto label55 = [&]() -> bool {
-        if (v81 != 2 || (v77 | v84 | v83))
-        {
-            if (v82 != 2 || (v79 | v80 | v77))
-                return v84 == 2 && !(v78 | v81 | v79);
-            return true;
-        }
-        return true;
-    };
-    auto label54 = [&]() -> bool {
-        if (v80 != 2 || (v83 | v82 | v78))
-            return label55();
-        return true;
-    };
+// 主迭代判定：CIPSkel.c LABEL_48 决策块直译。HALCON 的候选缓冲是
+// int32 线性偏移，邻居全用 p[±1]/p[±w] 访问（省掉 r*w+c 乘法）。
+inline bool thinDecideOffBranch(const uint8_t* cell, size_t w, int32_t off)
+{
+    const uint8_t* p = cell + off;
+    const uint8_t v77 = p[1], v78 = p[-1];
+    const uint8_t v79 = p[-w], v80 = p[-w + 1], v81 = p[-w - 1];
+    const uint8_t v82 = p[w - 1], v83 = p[w], v84 = p[w + 1];
 
     if (v77 == 2)
     {
@@ -827,15 +967,16 @@ bool thinDecide(const ThinGrid& g, int r, int c)
         {
             if ((v79 || !v81) && (v83 || !v82))
                 return true;
-            return label54();
         }
-        if (v79 == 2 && !v83)
-            return true;
-        if (v78 == 2)
+        else
         {
-            if (v83 == 2 && !v79)
+            if (v79 == 2 && !v83)
                 return true;
-            return label54();
+            if (v78 == 2)
+            {
+                if (v83 == 2 && !v79)
+                    return true;
+            }
         }
     }
     else
@@ -851,19 +992,19 @@ bool thinDecide(const ThinGrid& g, int r, int c)
             {
                 return true;
             }
-            return label54();
         }
-        if (v78 == 2)
+        else
         {
-            if (!v77)
+            if (v78 == 2)
             {
-                if ((v83 || !v84) && (v79 || !v80))
+                if (!v77)
+                {
+                    if ((v83 || !v84) && (v79 || !v80))
+                        return true;
+                }
+                else if (v83 == 2 && !v79)
                     return true;
-                return label54();
             }
-            if (v83 == 2 && !v79)
-                return true;
-            return label54();
         }
     }
 
@@ -877,16 +1018,33 @@ bool thinDecide(const ThinGrid& g, int r, int c)
         else if (!v80)
         {
             if (!v78 && v81)
-                return label55();
+            {
+                if (v81 != 2 || (v77 | v84 | v83))
+                {
+                    if (v82 != 2 || (v79 | v80 | v77))
+                        return v84 == 2 && !(v78 | v81 | v79);
+                    return true;
+                }
+                return true;
+            }
             return true;
         }
     }
-    return label54();
+
+    if (v80 == 2 && !(v83 | v82 | v78))
+        return true;
+    if (v81 != 2 || (v77 | v84 | v83))
+    {
+        if (v82 != 2 || (v79 | v80 | v77))
+            return v84 == 2 && !(v78 | v81 | v79);
+        return true;
+    }
+    return true;
 }
 
-/// 端点清理的第二趟（LABEL_183）公共判定。
-bool thinLabel183(const ThinGrid& g, int r, int c, uint8_t up, uint8_t left,
-                  uint8_t right, uint8_t down, uint8_t dr, uint8_t dl)
+// 端点清理的第二趟（LABEL_183）公共判定。
+bool thinLabel183(uint8_t up, uint8_t left, uint8_t right, uint8_t down,
+                  uint8_t dr, uint8_t dl)
 {
     if (up)
     {
@@ -897,106 +1055,140 @@ bool thinLabel183(const ThinGrid& g, int r, int c, uint8_t up, uint8_t left,
     return false;
 }
 
+// 清理第一/第二趟的判定都是 8 邻居的纯函数，做成 3^8 LUT。
+// 编码：idx = E + 3W + 9N + 27NE + 81NW + 243SW + 729S + 2187SE。
+bool thinCleanup1Pure(uint8_t right, uint8_t left, uint8_t up, uint8_t ur,
+                      uint8_t ul, uint8_t dl, uint8_t down, uint8_t dr)
+{
+    bool special = false, goto153 = false;
+    if (down && dl && dr)
+    {
+        if (!up)
+        {
+            if (right || !ur)
+            {
+                if (!left && ul)
+                    special = true;
+                else
+                    return true;
+            }
+            else
+                goto153 = true;
+        }
+        else
+            special = true;
+    }
+    else
+        special = true;
+    if (special)
+    {
+        if (right && dr && ur && !left && (up || !ul) && (down || !dl))
+            return true;
+        goto153 = true;
+    }
+    if (goto153)
+    {
+        const bool cond1 =
+            up && ur && ul && !down && (left || !dl) && (right || !dr);
+        const bool cond2 =
+            left && ul && dl && !right && (down || !dr) && (up || !ur);
+        if (cond1 || cond2)
+            return true;
+    }
+    return false;
+}
+
+bool thinCleanup2Pure(uint8_t right, uint8_t left, uint8_t up, uint8_t ur,
+                      uint8_t ul, uint8_t dl, uint8_t down, uint8_t dr)
+{
+    if (right && down)
+    {
+        if (!up && !left && ul)
+            return thinLabel183(up, left, right, down, dr, dl);
+        return true;
+    }
+    if (left && down && (up || right || !ur))
+        return true;
+    return thinLabel183(up, left, right, down, dr, dl);
+}
+
+template <bool (*Fn)(uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t,
+                     uint8_t, uint8_t)>
+const uint8_t* cleanupLut()
+{
+    static const std::vector<uint8_t> lut = [] {
+        std::vector<uint8_t> t(6561, 0);
+        for (int idx = 0; idx < 6561; ++idx)
+        {
+            uint8_t v[8];
+            int x = idx;
+            for (int k = 0; k < 8; ++k)
+            {
+                v[k] = uint8_t(x % 3);
+                x /= 3;
+            }
+            // v = {E,W,N,NE,NW,SW,S,SE}
+            t[size_t(idx)] = Fn(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7])
+                                 ? 1
+                                 : 0;
+        }
+        return t;
+    }();
+    return lut.data();
+}
+
+inline unsigned thinNeighborIndexOff(const uint8_t* cell, size_t w, int32_t off)
+{
+    const uint8_t* p = cell + off;
+    return unsigned(p[1]) + 3u * unsigned(p[-1]) + 9u * unsigned(p[-w]) +
+           27u * unsigned(p[-w + 1]) + 81u * unsigned(p[-w - 1]) +
+           243u * unsigned(p[w - 1]) + 729u * unsigned(p[w]) +
+           2187u * unsigned(p[w + 1]);
+}
+
 /// 一趟清理：两次扫描 + 存活/提升，返回是否有删除（CIPSkel.c 785-950 行）。
 bool thinCleanupPass(ThinGrid& g, std::vector<ThinCell>& cells)
 {
     const int n = (int)cells.size();
+    const uint8_t* lut1 = cleanupLut<&thinCleanup1Pure>();
+    const uint8_t* lut2 = cleanupLut<&thinCleanup2Pure>();
+    uint8_t* const cell = g.cell.data();
+    const size_t w = size_t(g.width);
 
     // ---- 第一趟扫描
-    for (int i = 0; i < n;)
+    for (int i = 0; i < n; ++i)
     {
-        const int r = cells[i].r, c = cells[i].c;
-        const uint8_t down = g.at(r + 1, c), dl = g.at(r + 1, c - 1), dr = g.at(r + 1, c + 1);
-        const uint8_t right = g.at(r, c + 1), left = g.at(r, c - 1);
-        const uint8_t up = g.at(r - 1, c), ul = g.at(r - 1, c - 1), ur = g.at(r - 1, c + 1);
-        bool special = false, goto153 = false;
-        if (down && dl && dr)
-        {
-            if (!up)
-            {
-                if (right || !ur)
-                {
-                    if (!left && ul)
-                        special = true;
-                    else
-                    {
-                        g.at(r, c) = 0;
-                        ++i;
-                        continue;
-                    }
-                }
-                else
-                    goto153 = true;
-            }
-            else
-                special = true;
-        }
-        else
-            special = true;
-        if (special)
-        {
-            if (right && dr && ur && !left && (up || !ul) && (down || !dl))
-            {
-                g.at(r, c) = 0;
-                ++i;
-                continue;
-            }
-            goto153 = true;
-        }
-        if (goto153)
-        {
-            const bool cond1 =
-                up && ur && ul && !down && (left || !dl) && (right || !dr);
-            const bool cond2 =
-                left && ul && dl && !right && (down || !dr) && (up || !ur);
-            if (cond1 || cond2)
-                g.at(r, c) = 0;
-        }
-        ++i;
+        const ThinCell p = cells[i];
+        if (lut1[thinNeighborIndexOff(cell, w, p)])
+            cell[p] = 0;
     }
 
     // ---- 第二趟扫描
     for (int j = 0; j < n; ++j)
     {
-        const int r = cells[j].r, c = cells[j].c;
-        const uint8_t right = g.at(r, c + 1), left = g.at(r, c - 1);
-        const uint8_t up = g.at(r - 1, c), down = g.at(r + 1, c);
-        const uint8_t ur = g.at(r - 1, c + 1), ul = g.at(r - 1, c - 1);
-        const uint8_t dr = g.at(r + 1, c + 1), dl = g.at(r + 1, c - 1);
-        bool removed;
-        if (right && down)
-        {
-            if (!up && !left && ul)
-                removed = thinLabel183(g, r, c, up, left, right, down, dr, dl);
-            else
-                removed = true;
-        }
-        else if (left && down && (up || right || !ur))
-            removed = true;
-        else
-            removed = thinLabel183(g, r, c, up, left, right, down, dr, dl);
-        if (removed)
-            g.at(r, c) = 0;
+        const ThinCell p = cells[j];
+        if (lut2[thinNeighborIndexOff(cell, w, p)])
+            cell[p] = 0;
     }
 
     // ---- 保留存活像素，被删像素的 4 邻域 2→1 提升为下一轮候选
     std::vector<ThinCell> next;
     next.reserve(cells.size());
     bool changed = false;
-    for (const ThinCell& p : cells)
+    for (const ThinCell p : cells)
     {
-        if (g.at(p.r, p.c))
+        if (cell[p])
             next.push_back(p);
         else
         {
             changed = true;
-            const int nr[4] = {p.r, p.r - 1, p.r, p.r + 1};
-            const int nc[4] = {p.c + 1, p.c, p.c - 1, p.c};
+            const int32_t nb[4] = {p + 1, p - 1, p + int32_t(w),
+                                   p - int32_t(w)};
             for (int k = 0; k < 4; ++k)
-                if (g.at(nr[k], nc[k]) == 2)
+                if (cell[nb[k]] == 2)
                 {
-                    g.at(nr[k], nc[k]) = 1;
-                    next.push_back(ThinCell{nr[k], nc[k]});
+                    cell[nb[k]] = 1;
+                    next.push_back(nb[k]);
                 }
         }
     }
@@ -1036,55 +1228,135 @@ Region Thinning(const Region& in)
             continue;
         grid(run.x, run.y) = 1;
         grid(run.x, run.z) = 1;
-        for (int c = run.y + 1; c < run.z; ++c)
-            grid(run.x, c) = 2;
+        const int inner = run.z - run.y - 1;
+        if (inner > 0)
+            std::memset(&grid(run.x, run.y + 1), 2, size_t(inner));
     }
 
-    // 候选：每段首尾，以及上下有空位的内部像素（标为 1）。
-    std::vector<ThinCell> cand;
-    cand.reserve((size_t)in.runs.size() * 2);
-    for (const Run& run : in.runs)
+    // 候选：每段首尾，以及“上方或下方为空”的内部像素（标为 1）。
+    // 旧实现逐像素扫描整段内部（O(area)）；这里用相邻两行的 run 区间
+    // 求交，再对段内部做区间差——只在真正是边界的位置产生候选。
+    // 判据 up(c)==0 || down(c)==0 等价于“c 不在 (上 ∩ 下) 里”。
+    std::vector<RowSpan> rowIdx(size_t(row1 - row0 + 1));
+    for (int i = 0; i < (int)in.runs.size(); ++i)
     {
+        RowSpan& ri = rowIdx[size_t(in.runs[i].x - row0)];
+        if (ri.last == 0)
+        {
+            ri.first = i;
+            ri.last = i + 1;
+        }
+        else
+            ri.last = i + 1;
+    }
+
+    std::vector<ThinCell> cand;
+    cand.reserve((size_t)in.runs.size() * 2 + 64);
+    std::vector<std::pair<int, int>> overlap;
+    overlap.reserve(16);
+    for (int i = 0; i < (int)in.runs.size(); ++i)
+    {
+        const Run& run = in.runs[i];
         if (run.z < run.y)
             continue;
-        cand.push_back(ThinCell{run.x - row0 + 1, run.y - col0 + 1});
-        if (run.z > run.y)
+        const int gr = run.x - row0 + 1;
+        const int gw = g.width;
+        const int gl = run.y - col0 + 1; // 段左端（网格列）
+        cand.push_back(gr * gw + gl);
+        if (run.z == run.y)
+            continue;
+        cand.push_back(gr * gw + (run.z - col0 + 1));
+        const int inner = run.z - run.y - 1;
+        if (inner <= 0)
+            continue;
+
+        // 上/下两行覆盖区间的交集（列坐标，闭区间）。
+        overlap.clear();
+        const RowSpan* up = (run.x > row0) ? &rowIdx[size_t(run.x - row0 - 1)]
+                                           : nullptr;
+        const RowSpan* dn = (run.x < row1) ? &rowIdx[size_t(run.x - row0 + 1)]
+                                           : nullptr;
+        const std::vector<Run>* rv = &in.runs;
+        if (up && up->last > up->first && dn && dn->last > dn->first)
         {
-            cand.push_back(ThinCell{run.x - row0 + 1, run.z - col0 + 1});
-            for (int c = run.y + 1; c < run.z; ++c)
+            int a = up->first, b = dn->first;
+            while (a < up->last && b < dn->last)
             {
-                const int gr = run.x - row0 + 1, gc = c - col0 + 1;
-                if (g.at(gr - 1, gc) == 0 || g.at(gr + 1, gc) == 0)
+                const Run& ra = (*rv)[a];
+                const Run& rb = (*rv)[b];
+                const int lo = std::max(int(ra.y), int(rb.y));
+                const int hi = std::min(int(ra.z), int(rb.z));
+                if (lo <= hi)
+                    overlap.emplace_back(lo, hi);
+                if (ra.z < rb.z)
+                    ++a;
+                else
+                    ++b;
+            }
+        }
+
+        // 在 [run.y+1, run.z-1] 里减去 overlap，剩下的就是候选。
+        int seg = run.y + 1;
+        const int segEnd = run.z - 1;
+        for (const auto& iv : overlap)
+        {
+            if (iv.second < seg)
+                continue;
+            if (iv.first > segEnd)
+                break;
+            if (iv.first > seg)
+            {
+                const int gapEnd = std::min(iv.first - 1, segEnd);
+                for (int c = seg; c <= gapEnd; ++c)
                 {
-                    cand.push_back(ThinCell{gr, gc});
-                    g.at(gr, gc) = 1;
+                    const int off = gr * gw + (c - col0 + 1);
+                    cand.push_back(off);
+                    g.cell[size_t(off)] = 1;
                 }
+            }
+            seg = std::max(seg, iv.second + 1);
+            if (seg > segEnd)
+                break;
+        }
+        if (seg <= segEnd)
+        {
+            for (int c = seg; c <= segEnd; ++c)
+            {
+                const int off = gr * gw + (c - col0 + 1);
+                cand.push_back(off);
+                g.cell[size_t(off)] = 1;
             }
         }
     }
 
     // 主体迭代。
+    uint8_t* const cell = g.cell.data();
+    const size_t w = size_t(g.width);
+    std::vector<ThinCell> removed;
+    std::vector<ThinCell> promoted;
+    removed.reserve(cand.size());
+    promoted.reserve(cand.size());
     while (true)
     {
-        std::vector<ThinCell> removed;
-        removed.reserve(cand.size());
-        for (const ThinCell& p : cand)
-            if (g.at(p.r, p.c) && thinDecide(g, p.r, p.c))
+        removed.clear();
+        for (const ThinCell p : cand)
+            // 扫描阶段不修改网格（删除在 promoted 阶段统一做），所以
+            // 候选中心必然仍是 1；不再重复读 cell[p]。
+            if (thinDecideOffBranch(cell, w, p))
                 removed.push_back(p);
         if (removed.empty())
             break;
-        std::vector<ThinCell> promoted;
-        promoted.reserve(removed.size());
-        for (const ThinCell& p : removed)
+        promoted.clear();
+        for (const ThinCell p : removed)
         {
-            g.at(p.r, p.c) = 0;
-            const int nr[4] = {p.r, p.r + 1, p.r, p.r - 1};
-            const int nc[4] = {p.c + 1, p.c, p.c - 1, p.c};
+            cell[p] = 0;
+            const int32_t nb[4] = {p + 1, p + int32_t(w), p - 1,
+                                   p - int32_t(w)};
             for (int k = 0; k < 4; ++k)
-                if (g.at(nr[k], nc[k]) == 2)
+                if (cell[nb[k]] == 2)
                 {
-                    g.at(nr[k], nc[k]) = 1;
-                    promoted.push_back(ThinCell{nr[k], nc[k]});
+                    cell[nb[k]] = 1;
+                    promoted.push_back(nb[k]);
                 }
         }
         cand.swap(promoted);
@@ -1092,26 +1364,50 @@ Region Thinning(const Region& in)
 
     // 一次性 2×2 角点预清理（CIPSkel.c 755-793 行）。
     std::vector<ThinCell> cells;
-    cells.reserve(g.cell.size() / 4);
-    for (int r = 1; r < (int)g.cell.size() / g.width - 1; ++r)
-        for (int c = 1; c < g.width - 1; ++c)
-            if (g.at(r, c))
-                cells.push_back(ThinCell{r, c});
-    for (const ThinCell& p : cells)
+    cells.reserve(g.cell.size() / 8);
+    const size_t gwid = size_t(g.width);
+    const int gh = (int)g.cell.size() / g.width;
+    for (int r = 1; r < gh - 1; ++r)
     {
-        const int r = p.r, c = p.c;
-        const uint8_t dn = g.at(r + 1, c), dr = g.at(r + 1, c + 1), dl = g.at(r + 1, c - 1);
-        const uint8_t up = g.at(r - 1, c), ur = g.at(r - 1, c + 1), ul = g.at(r - 1, c - 1);
-        const uint8_t lf = g.at(r, c - 1), rt = g.at(r, c + 1);
+        const uint8_t* row = g.cell.data() + size_t(r) * size_t(g.width);
+        int c = 1;
+        // 骨架很稀疏：整字为 0 时一次跳 8 列，再用最低置位定位到具体字节。
+        while (c + 8 <= g.width - 1)
+        {
+            uint64_t w = 0;
+            std::memcpy(&w, row + c, sizeof w);
+            if (!w)
+            {
+                c += 8;
+                continue;
+            }
+            unsigned long bit = 0;
+            _BitScanForward64(&bit, w);
+            c += int(bit >> 3);
+            cells.push_back(int32_t(size_t(r) * gwid + size_t(c)));
+            ++c;
+        }
+        for (; c < g.width - 1; ++c)
+            if (row[c])
+                cells.push_back(int32_t(size_t(r) * gwid + size_t(c)));
+    }
+    for (const ThinCell p : cells)
+    {
+        const int32_t wo = int32_t(gwid);
+        const uint8_t dn = cell[p + wo], dr = cell[p + wo + 1],
+                      dl = cell[p + wo - 1];
+        const uint8_t up = cell[p - wo], ur = cell[p - wo + 1],
+                      ul = cell[p - wo - 1];
+        const uint8_t lf = cell[p - 1], rt = cell[p + 1];
         const bool cond = (dr && dn && rt && !up && !ul && !lf) ||
                           (ur && rt && up && !lf && !dl && !dn) ||
                           (ul && up && lf && !dn && !dr && !rt) ||
                           (dl && lf && dn && !rt && !ur && !up);
         if (cond)
-            g.at(r, c) = 0;
+            cell[p] = 0;
     }
     cells.erase(std::remove_if(cells.begin(), cells.end(),
-                              [&](const ThinCell& p) { return !g.at(p.r, p.c); }),
+                              [&](const ThinCell p) { return !cell[p]; }),
                 cells.end());
 
     // 迭代清理直到稳定。
@@ -1123,17 +1419,30 @@ Region Thinning(const Region& in)
 
     // 输出区域（恢复原始坐标）。
     out.runs.reserve(cells.size());
-    for (int r = 1; r < (int)g.cell.size() / g.width - 1; ++r)
+    for (int r = 1; r < gh - 1; ++r)
     {
+        const uint8_t* row = g.cell.data() + size_t(r) * size_t(g.width);
         int c = 1;
         while (c < g.width - 1)
         {
-            while (c < g.width - 1 && !g.at(r, c))
-                ++c;
+            // 与 cells 收集相同：整字为 0 时跳 8 列。
+            while (c + 8 <= g.width - 1)
+            {
+                uint64_t w = 0;
+                std::memcpy(&w, row + c, sizeof w);
+                if (w)
+                    break;
+                c += 8;
+            }
             if (c >= g.width - 1)
                 break;
+            if (!row[c])
+            {
+                ++c;
+                continue;
+            }
             const int cb = c;
-            while (c < g.width - 1 && g.at(r, c))
+            while (c < g.width - 1 && row[c])
                 ++c;
             out.runs.push_back(Run{row0 + r - 1, col0 + cb - 1, col0 + c - 2});
         }

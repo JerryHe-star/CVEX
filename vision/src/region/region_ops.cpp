@@ -25,4 +25,57 @@ std::vector<Region> union2(const std::vector<Region>& region1,
     return out;
 }
 
+Region intersection(const Region& a, const Region& b)
+{
+    return intersectRegion(a, b);
+}
+
+std::vector<Region> intersection(const std::vector<Region>& region1,
+                                 const std::vector<Region>& region2)
+{
+    const Region u2 = unionRegions(region2);
+    std::vector<Region> out;
+    out.reserve(region1.size());
+    for (const Region& r : region1)
+        out.push_back(intersectRegion(r, u2));
+    return out;
+}
+
+Region difference(const Region& a, const Region& b)
+{
+    return differenceRegion(a, b);
+}
+
+std::vector<Region> difference(const std::vector<Region>& region1,
+                               const std::vector<Region>& sub)
+{
+    const Region u2 = unionRegions(sub);
+    std::vector<Region> out;
+    out.reserve(region1.size());
+    for (const Region& r : region1)
+        out.push_back(differenceRegion(r, u2));
+    return out;
+}
+
+Region symmDifference(const Region& a, const Region& b)
+{
+    return symmDifferenceRegion(a, b);
+}
+
+std::vector<Region> symmDifference(const std::vector<Region>& region1,
+                                   const std::vector<Region>& region2)
+{
+    const Region u2 = unionRegions(region2);
+    std::vector<Region> out;
+    out.reserve(region1.size());
+    for (const Region& r : region1)
+        out.push_back(symmDifferenceRegion(r, u2));
+    return out;
+}
+
+Region complement(const Region& region)
+{
+    return complementRegion(region);
+}
+
 } // namespace hv

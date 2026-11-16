@@ -67,11 +67,16 @@ struct NccPattern
     cv::Mat templ;              ///< CV_32F；仅顶层全 mask 保留（浮点回退用）
     /// 全 mask 时：CV_8S 的 h×w 稠密 int8 系数；部分 mask 时为空，
     /// 系数按 mask runs 紧凑存放在 coeff 里（与 HALCON 按 region 像素存一致）。
+    /// 每角度 1 B/像素；实测 HALCON Dst6 模型 ~696MB，与 1 B/像素一致。
     cv::Mat templI8;
     std::vector<signed char> coeff;    ///< 部分 mask 的紧凑 int8 系数
     std::vector<int> coeffRowOffset;   ///< 部分 mask：每行在 coeff 中的起始下标
     int width = 0;              ///< 模板宽（pattern 的坐标系尺寸）
     int height = 0;             ///< 模板高
+    /// 参考点（模型模板中心）在 pattern 画布中的行列；<0 = 画布中心
+    /// （默认 w×h 画布）。
+    double refRow = -1.0;
+    double refCol = -1.0;
     double qScale = 1.0;        ///< templ ≈ templI8 / qScale（或 coeff）
     std::vector<double> rowEnergy; ///< 量化系数的逐行累计能量（早停上界用）
     std::vector<double> rowSum;    ///< 量化系数的逐行前缀和（中心化早停用）

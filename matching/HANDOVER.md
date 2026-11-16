@@ -1,6 +1,6 @@
 # HALCON 20.11 形状匹配复刻 —— 交接文档
 
-最后更新：2026-11-15（第五十六轮之后）
+最后更新：2026-11-15（第五十八轮之后；数字已在本机重新构建后逐项复跑验证）
 适用对象：接手本项目的下一位 AI / 工程师
 
 ---
@@ -9,20 +9,55 @@
 
 - **目标**：让 `matching/shapeMatch.cpp` 在 `create_*_shape_model` / `find_*_shape_model`
   上与 HALCON 20.11 **逐像素/逐点/逐分数**一致；每个行为都有反编译或探针证据。
-- **当前基线（默认参数，干净构建）**：
+- **当前基线（默认参数，干净构建；2026-11-15 第六十一轮后逐项复跑确认）**：
   - `matchTest --selftest`：**PASS**
   - 合成真值：**5/5**
-  - 221 套件：ok/warn/fail **146/27/48**、error 0；matched **423**、accurate **378**、
-    recall **77.76%**、precision **79.51%**、mean pos **0.31px**、angle **1.44°**
-  - 1105 bigModel1：**50=50**、37 位置对、角度中位数 **0.000°**、p90 0.309°、
-    ≤0.25° 33/37
+  - 221 套件：ok/warn/fail **168/22/31**、error 0；matched **464**、accurate **426**、
+    recall **85.29%**、precision **86.57%**、mean pos **0.23px**、angle **0.41°**、
+    dscore **-0.0003**；find 总 **6.8–7.4s**（HALCON 6873ms，≈**1.0–1.08×**）
+  - 1105 bigModel1：**50=50**、**46 位置对**、mod-sym 角差 ≤0.25° **44/46**
   - 三套自检审计：scaled **25/25**、aniso **25/25**、角度 **27/27**
+  - wire 全部 11 例 **ok**（8–10ms/例）；`cap_s090`/`cap_s090_r25` 从 0 匹配 → **OK**
 - **建模侧评分点表已与 HALCON 对齐**：wire L0 **436/436** 点全部 <8.2e-6px
   （173 点 bit 级相等）、L1 220/220 <4.1e-6px。
-- **当前唯一主要缺口**：**find 侧粗候选语义**（同位置多角度假设的 NMS +
-  逐层角度映射），见 §6.1。它使 wire 00 丢了 HALCON 的最高分实例。
-- **仓库状态**：大量未提交改动（含未跟踪但必需的 `vision/` 目录），**未提交 commit**；
-  只有用户明确要求时才提交。
+- **第五十七轮已闭环 §6.1 主缺口**：细化改为 HALCON BCC40 的 best-first
+  flood-fill（±1 种子 + 26 邻域扩张），并把细化位置窗口从 ±2 修正为
+  **行 ±2 / 列 [-4,+6]**（探针实测核输出范围，见 §6.1）。wire 00 找回
+  H1（0.981297 vs golden 0.981299962）且 11 个 wire 全部 ok；
+  221 ok 146→**159**、matched 423→**439**、accurate 378→**402**。
+- **第五十八轮的两个默认变更（已过四关）**：
+  1. **细化 best-first 的平手规则修复**：保留反编译的 `>=`，但无效视角
+     （本实现的 score=-1 哨兵）不再参与“最优”比较——旧实现会让 -1 反复
+     夺冠、26 邻域一路扩张到网格边界（bike 例平均 69.6 个三元组 vs
+     HALCON 10.2）。修复后平均 11.5（HALCON 10.2），refine 快 4 倍。
+  2. **去掉顶层候选上限 `candCap`**（HALCON 没有该上限；探针实测 bigModel1
+     顶层 append 8764、细化 6589）。旧上限把候选砍到 1600。
+  - 效果：matched 439→**451**、accurate 402→**414**、recall 80.70→**82.90%**、
+    precision 81.60→**84.77%**、pos 0.28→**0.25px**、angle 1.38→**0.41°**；
+    1105 位置对 35→**42**；**find 总耗时 6125→6949ms（HALCON 6873ms，1.01×）**。
+  - 研究开关（默认关，A/B 用）：`SBM_TOP_CAP=1` 恢复旧上限；
+    `SBM_BF_STRICT=0|1` 复现旧平手行为；`SBM_TOP_NO_ANGDEDUP`（顶层保留
+    同位置相邻角度，ok 163 / angle 0.06° / 65ms）；`SBM_FINAL_MERGE=1`
+    恢复旧的最终桶合并。
+- **第五十九–六十一轮的三项默认变更（已过四关）**：
+  1. **细化列窗口 ±4 对称**（第五十九轮）：`[2c-4, 2c+6]` → `[2c-4, 2c+4]`。
+     说明：探针的窗口 RL 在多线程下可能与 `[out]` 行**交错**，pcb 单线程
+     样本显示真实窗口是 **5×5（±2）**；±4 是粗层候选位置漂移的补偿，
+     修复上游后应回到 ±2（见 GAP 第五十九轮更正）。
+  2. **最终层桶合并默认关闭**（第六十轮）：按模型包围盒做距离合并会把
+    大模板（bike 单元 222px）的真实实例合并成 1 个；反编译无“同桶位姿
+     合并”证据。现在只做 L0 分数带配额 + 结果级 NMS。
+  3. **尺度离散“半值向上”**（第六十一轮）：`discretizeRange` 改为
+     `floor(range/step + 0.5 + 1e-7) + 1`。HALCON 的 cap L3 格点为
+     0.8/0.9333/1.0667/1.2（ratio≈2.5），brake bike L2 为 0.4333；旧
+     `lround` 把 ratio=2.4999… 舍成 3 个点，coarse 尺度网格整体错位。
+  - 效果：matched 451→**464**、accurate 414→**426**、recall 82.90→
+    **85.29%**、precision 84.77→**86.57%**、find 总 6949→7407ms（1.08×）；
+    1105 位置对 42→**46**；`cap_s090` 两例从 0 匹配→OK。
+- **仓库状态（已变化，务必先看）**：第五十六轮及以前的成果已由另一位 AI
+  提交（HEAD = `b7e66fa`「视觉优化」，2026-11-15 09:38）；**第五十七轮
+  （BCC40 细化 + 位置窗口）仍在工作区未提交**。`vision/` 已纳入 git（但仍
+  有未跟踪的新文件，见 §8）。
 
 ---
 
@@ -109,6 +144,14 @@ python "D:/Repos/ThirdParty/rea/_work/m12_probe/angle_selfcheck_audit.py"
   --min-score 0.3 --num-matches 10 --min-contrast 0
 ```
 
+候选表对拍（每层配额后的 row/col/angle/score/scaleR/scaleC）：
+
+```bash
+SBM_DUMP_CANDS="D:/.../our" ./build/Release/matchTest.exe <tpl> <img> ...
+#   输出 our_L0.txt …；HALCON 侧用 candidate_nms_probe 的 copy_candidates.csv /
+#   links.csv（含 plvl/prow/pcol、clevel/crow/ccol/cangle/cscore）。
+```
+
 点表对拍：
 
 ```bash
@@ -163,24 +206,96 @@ PE 备忘：样本 `test2\halcon.dll` 的 `.text` 文件偏移 = RVA − 0xC00
 
 - 层网格 = 模型网格 + `IPComputeLevelRanges` 求交（全圆仅 0 语义 → 索引
   clamp）；实际视角值 = `start + idx*step`。
-- 顶层全视角 ScoreMap + 3×3 局部极大；逐层 5×5 位置 + 角度/尺度 ±1；
-  每层 NumMatches 分数带配额（0.8/0.9）；最终层空间桶合并；结果级旋转矩形 NMS。
-- 亚像素：二次曲面 LSQ（2–5 元）+ 逐轴抛物线兜底；输出与 HALCON 1105 对照
-  中位数 0.000°。
-- 1105 bigModel1 50=50、37 位置对、≤0.25° 33/37。
+- 顶层全视角 ScoreMap + 3×3 局部极大；逐层细化 = **HALCON BCC40 的
+  best-first flood-fill**（±1 种子 27 元组 + 26 邻域扩张，`>=` 取优；
+  `viewAt` 惰性建视图），位置窗口 **行 ±2 / 列 [-4,+6]**（探针实测核输出
+  范围，见 §6.1）；每层 NumMatches 分数带配额（0.8/0.9）；最终层空间桶
+  合并；结果级旋转矩形 NMS。
+- 亚像素：二次曲面 LSQ（2–5 元）+ 逐轴抛物线兜底；随后 full-res 边沿搜索 +
+  稳健 LSQ（stage2Refine，2–5 元）。
+- 1105 bigModel1 50=50、35 位置对（mod-sym ≤0.25° 35/35，max 0.123°）。
 
 ### 4.2 未闭环项（按优先级）
 
-1. **find 侧粗候选语义（最高优先级，见 §6.1）**：同位置多角度保留 + 逐层
-   角度映射。当前 wire 00 因此丢 H1（0.9813）。
-2. 点表残余：wire L2 103/103 中 7 点差 ~1.1px、L3 42 vs 43（6 点 ~1.3px）。
+1. **候选管理（配额/桶合并）仍是近似**：221 matched **451** vs HALCON 544
+   （missing 93、extra 81）；`applyHalconLevelQuota` / `halconFinalBucketMerge`
+   的具体判据仍有两处未逐位闭死（配额块的插入/裁切顺序、最终桶合并的判同）。
+2. **顶层候选质量**：同类位置的粗层分数与 HALCON 差 ≤±0.08，弱候选集合
+   受影响；与第 1 项共同决定 93 个 missing。
+3. 点表残余：wire L2 103/103 中 7 点差 ~1.1px、L3 42 vs 43（6 点 ~1.3px）。
    优先用 `SBM_DUMP_LEVELS` + `dump_model_points` 定位到具体像素/链。
-3. `test_scale cap_s090` / `cap_s090_r25`：0 匹配（宽尺度范围）。
-4. `U.png` L0：junction 起点分支导致 emitted 链序整体逆序。
-5. `pcb L1`：junction 链分组 10/108 组不一致；`pcb L0` 细化掩膜差异。
-6. `1105 bigModel2`（37 matched / 33 accurate / 22 extra）、`src_dst Dst10/Dst11`
-   的 180° 旋转对称歧义、`brake bike 04/06/07/10` 0 matched（遮挡/尺度）。
-7. 无提交的历史改动较多（见 §8）。
+4. `test_scale cap_s090` / `cap_s090_r25`：0 匹配（宽尺度范围）。
+5. `U.png` L0：junction 起点分支导致 emitted 链序整体逆序。
+6. `pcb L1`：junction 链分组 10/108 组不一致；`pcb L0` 细化掩膜差异。
+7. 剩余 fail（221，第五十八轮默认实测，ok 161 / warn 26 / fail 34）：
+   - `brake bike`：多数仍 0 命中（遮挡/尺度/弱纹理，单例 400–650ms，
+     HALCON 同一例 577ms）。
+   - `src_dst`：Dst2/Dst4/Dst6/Dst10/Dst11（Dst10 是 180° 对称配对造成的
+     指标歧义，先分清“没找到”还是“配错”）。
+   - `1105`：bigModel1 53/80（位置对 **42**/50）、bigModel2 38/54。
+   - `pcb_focus`：仍有多例位置差 2–3.8px。
+8. 第五十七/五十八轮未提交（见 §8）。
+
+### 4.3 NCC（`nccMatch.cpp`）候选语义（2026-11-15，第六十五轮）
+
+- **探针**：`_work/ncc_halcon_probe` —— 钩搜索核调用点 RVA `0x2335D52`
+  （22 参数全整数）与候选表插入 `sub_1823984E0`（扫描 .text 全部 E8 调用点；
+  a5..a8 是 4 个 double 按值栈传，a16..a20 走 XMM）。日志给出每层候选的
+  row/col/angle/score、`a11=NumMatches`、`a13[0]=NumMatches`。
+- **实测语义**：搜索从最粗层开始，候选先细化到下一层，再按该层分数插入
+  容量=NumMatches 的名单；超出时保留前 N，并保留后面 ≥0.9×（第 1 层）/
+  ≥0.8×（更深层）第 N 名分数的条目（名单可超过 N）；完全相同的候选合并。
+  `create_ncc_model` 用 `IPCreatePyramid`（2×2 均值），不是 `cv::pyrDown`。
+- **auto 角度步长**：`step = 2/R`，`R = hypot(w/2,(h-1)/2)`（参照
+  shapeMatch 的 HALCON 公式）；用 create 的 step 反推 R，case2/nut/gear/
+  Dst5 = 103.945/60.81/83.45/112.43 全部吻合，修改后四个模板的
+  `angle_step` 与 HALCON 完全一致。
+- **已实现**：2×2 金字塔、上式 auto 步长、粗层阈值 `MinScore·0.9^top`、
+  每层细化后软容量裁剪、候选合并、顶层按每个 pattern 的 mask 选路径；
+  删除了 best−0.35 过滤与每位置轮转配额（`pickCands`）。
+- **对照**（MinScore=0.5）：case2 360° 2/2、螺母 1/1、齿轮 1/1、Dst5 N=200
+  2/2、Dst6 5/5；case2 60° **2/3**（缺 0.60 弱匹配）。selftest PASS；
+  `compare_with_halcon.py` 20/21（唯一超差：螺母 1.21° 六角对称平台）。
+- **创建侧探针（`_work/ncc_pattern_probe`）**：钩 NCC 两条 CPU 变体
+  （`sub_18232DF20`/`sub_182331000`）的变换调用点后跑 `create_ncc_model`
+  （nut 4 层 360°）：**3 次**调用，矩阵全是 `diag(2^l)`（2/4/8），源
+  43×43/21×21/10×10 → 目标 86×86/84×84/80×80，是**层上采样到全分辨率**，
+  没有旋转矩阵。240B 记录里是 int16 系数基（+40/+48、+80/+88、+96/+104），
+  运行期由 `sub_182322D60`/`sub_182322E72` 合成 `out[i]=A[i]+k·B[i]`
+  （相邻角度线性组合、整圈回绕）。结论：角度 pattern 是**系数级合成**，
+  图像变换只用于层上采样；我们“每角度旋转图像”的建模是近似。
+- **旋转 pattern 精确变换（2026-11-15 校准）**：从 `sub_18232B6E0`/
+  `sub_18232CAA0` 的字节调用点 dump 每个角度 pattern，确认 6-double 矩阵
+  按 **(row,col)** 顺序解释、双线性 `(int)(v+0.5)`、源坐标在
+  `[-0.5,W-0.5]²` 内才写出，即可逐像素复现（nut：平均差 0.0075、最大 1、
+  非零像素数全等）。已实现为 `SBM_NCC_HALCON_WARP=1`（默认关）。
+- **A/B**：只换 warp → 螺母 0.99999/0.013px，但 Dst5 第二匹配丢失、wrap
+  selftest 失败；再加有效域 mask → Dst5 第二匹配 0.27px/0.4°（最好）、
+  螺母不变，但 case2 360° 锁到 90° 并列峰（0.9098 vs 0.9103）。
+  剩余差异 ~5e-4，瓶颈是 **int8 系数精度**（HALCON 记录是 int16）。
+- **int16 系数实验（2026-11-16，已回退）**：`CV_16S/K=32767/V6` 只让
+  主分数从 0.9999969 到 1.0，位姿与所有用例结果不变；HALCON Dst6 模型
+  实测 **~696MB**（≈1 B/像素），int16 版 1210MB → 恢复 **int8/V5**
+  （Dst6 617MB，V6 文件仍可读）。剩余差异在 pattern 域/系数合成，
+  不是量化精度。
+- **画布公式（已逐值验证）**：每个 pattern 构造 3 个矩阵（该角与前后
+  相邻角；边界 pattern 的相邻角恰为 ±半步长），画布 =
+  `max(IPImageMinFormat(M)) + 3`（RVA 0x1594560；源图四角仿射，
+  `row'=m0r+m1c+m2`、`col'=m3r+m4c+m5`，取四角坐标最大值、从 0 起、
+  远离零 +0.5 取整）。矩阵 = 绕 `(W/2,H/2)` 旋转 + 平移 **+20**。
+  nut L0（86×87）实测画布 0°/±0.94°/2°/4°/6°/8°/10° =
+  111×111 / 110×111 / 112×113 / 113×114 / 115×116 / 116×117 / 117×118。
+- **边距随层变化（实测）**：identity 平移 L0/L1/L2/L3 =
+  **20/11/7/5**（源 87×86/43×43/21×21/10×10）；固定 +20 会让粗层
+  pattern 大于顶层搜索图（case2 L4 0 匹配），必须按层拟合。
+- **居中大画布实验（`SBM_NCC_PAD_CANVAS=1`，默认关）**：
+  P=ceil(hypot(W,H))+4、源居中、有效域 mask。Dst5 第二匹配
+  **0.27px/0.4°**（最接近 HALCON），但齿轮 360° 锁 45°、螺母主分数
+  0.9955、case2 主分数 0.9986、wrap selftest 失败 2 项。画布不是唯一
+  差异，pattern 系数归一化/基合成仍未对齐；实验路径保留开关。
+- **未闭环**：case2 60° 的 0.60 候选在粗层被主目标相邻角度响应挤出。
+  下一步：复刻“按层边距的画布 + int16 A/B 系数基 + 查找侧 k 插值”，
+  不再继续调图像旋转本身。
 
 ---
 
@@ -239,8 +354,18 @@ PE 备忘：样本 `test2\halcon.dll` 的 `.text` 文件偏移 = RVA − 0xC00
   图像数据指针 = 句柄+8。
 - 探针写文件：多线程共享 `FILE*` 会交错/截断；把行收进内存，结束后单次写。
   不要用 `static` 索引变量（多模型/多线程会冻结）。
+- **PowerShell 调原生 exe 时空串参数会被丢掉**（`""` 不占位 → argv 左移，
+  实测让 HALCON 探针的 mode/mc 错位、min_contrast 从 0 变成 auto）；
+  要传空语义时用 `"none"` 之类的显式字符串。
+- **缓存区陷阱**：本轮用“钩层内 LSQ（`sub_1823D92C0`）的输入位姿”拿到了
+  核的真实输出位置（`SBM_TRACE_LSQ` → lsq.csv 的 in_*/out_* 位姿），
+  这比猜测 ROI 边界可靠；`links.csv` 另加 `arow/acol`（append 的 a13/a14）。
 - `compare_all.py` 会继承环境变量：跑基线前确认没有残留 `SBM_*` 开关，
   否则数字不可比。
+- **HALCON 的 `MinContrast` 实数 0.0 会被当作 `'auto'`**（bigModel1 实测
+  `HTuple(0.0)` → 模型里存 6；`HTuple(0)` 整数 → 字面 0，golden 用的就是
+  整数）。写探针时一定要按整数传参，否则 dump 与 golden 口径不一致
+  （`candidate_nms_probe` 已按此修正）。
 
 ### 5.3 构建 / 环境类
 
@@ -260,8 +385,11 @@ PE 备忘：样本 `test2\halcon.dll` 的 `.text` 文件偏移 = RVA − 0xC00
 
 - **先确定“哪张表/哪个函数”，再对公式**。同名概念在不同函数里语义不同
   （见 5.1 的三张表、两套 0）。
-- **A/B 必须全量回归**：本轮 find 侧两个研究开关让 wire 00 的前三匹配与
-  golden 完全一致，但 221 回退到 ok 119 / matched 399 → 不能切默认。
+- **A/B 必须全量回归**：第五十六轮的 find 侧两个研究开关（粗候选角度映射 +
+  去重口径）让 wire 00 的前三匹配与 golden 完全一致，但 221 回退到 ok 119 /
+  matched 399 → 当时不切默认；第五十七轮用“BCC40 flood-fill + 位置窗口”的
+  正确语义拿到了同样效果且全量提升（ok 159 / matched 439）——说明
+  “单案例对了”不等于语义对了，要看它是否同时解释全量。
 - **单案例修复不算修复**；以四关数字为准，并在 GAP 文档里记录“未切默认”的
   原因与证据。
 - 行为改动不要顺手改别的（视图偏移取整、候选 bin 维度等），另开一轮闭环。
@@ -270,38 +398,114 @@ PE 备忘：样本 `test2\halcon.dll` 的 `.text` 文件偏移 = RVA − 0xC00
 
 ## 6. 后面要做的东西（按优先级）
 
-### 6.1 find 侧粗候选语义（最高优先级）
+**第 58–61 轮结论（2026-11-15，五项已切默认）**：
 
-**现象**：点表修正后 wire 00 丢 H1（golden 259.817,670.473,4.307°,0.9813）。
-我们输出 259.274,669.834,5.706°,0.548；angle 0–10° 窄搜时同一实例可达
-0.9502（位置正确），说明点表与打分没问题，是候选细化路径没到正确角度。
+- **58 轮**：① best-first 的“最优”不再让无效视角哨兵（score=-1）参与平手
+  比较（旧实现 -1 反复夺冠、扩张到网格边界：bike 平均 69.6 个三元组 vs
+  HALCON 10.2）；② 去掉顶层候选上限 `candCap`（HALCON 没有；实测顶层
+  append 8764、细化 6589）。
+- **59 轮**：细化列窗口改 **±4 对称**（旧 [-4,+6] 右偏）。注意真实窗口按
+  pcb 单线程样本是 **5×5（±2）**，±4 是粗层位置漂移的补偿。
+- **60 轮**：**最终层桶合并默认关闭**（大模板单元 222px 会把真实实例合并
+  成 1 个；反编译无“同桶位姿合并”证据）。
+- **61 轮**：**尺度离散半值向上**（cap L3 格点 0.8/0.9333/1.0667/1.2、
+  bike L2 0.4333；旧 lround 把 ratio=2.4999… 舍成 3 点）。
+- **当前基线**：221 ok/warn/fail **168/22/31**、matched **464**、
+  accurate **426**、recall **85.29%**、precision **86.57%**、pos **0.23px**、
+  angle 0.41°、find 总 **7407ms**（1.08×）；1105 位置对 **46**；
+  wire 11/11 ok；`cap_s090` 两例 OK；三套审计 25/25、25/25、27/27。
+- **剩余缺口的根因（已确认）**：**粗层分数差 ~1e-3 级**导致“近并列峰”
+  翻转 argmax——pcb 002 的 L4→L3 窗口里我们 (29,48)=0.70810、
+  HALCON (29,46)=0.707334，两者相差 7e-4，级联因此漂移 11px；1105 的
+  0°/180° 对称峰、wafer 的重复 die 同理。FMA 假说已 A/B 排除（差异 ≤1e-10）。
+- **下一步（第六十二轮已把根因下移到建模侧点表）**：① pcb 类模板的
+  **链采样/链分组**：`dump_model_points` 对比 pcb_focus 逐层点数为
+  HALCON **934/485/247/116/37/21** vs 我们 **934/489/248/116/40/21**
+  （L1 +4、L2 +1、L4 +3；L4 的 37 个 HALCON 点全在我们 40 个里，L1 仅
+  ~83% 位置一致 → 采样相位/顺序不同，与 junction 链分组/U.png 链序同源）。
+  点表差 1e-3 级分数，正是近并列峰翻转的来源。② 点表对齐后，把细化窗口
+  从 ±4 补偿回 **±2**。③ pcb_focus extent-0 与 1105 近并列峰会随之改善。
+- **六十二轮的探针记录**：`SBM_TRACE_SCOREAT`（复制窗口 RL 改 1×1 调用
+  内核）返回 -2，说明 RL 内部还有未解的字段/坐标；`SBM_TRACE_VIEW=uniq`
+  可 dump 每个视图的点数与窗口，是发现点表差异的关键工具。
+- **六十三/六十四轮（重要修正）**：① 链走法“全零兜底”能修好 pcb L4
+  （40→37=HALCON）但破坏 wire L2/L3，221 略降 → 已回退；② **“copy 入口
+  空间去重”假设被推翻**：探针 `SBM_MAXOVERLAP` 扫描显示 HALCON 的
+  bigModel1 输出 0.5→80、**0.99→200（顶满 NumMatches）**、0.1→52
+  ⇒ 它的 L0 候选 ≥200 条，80 是结果 NMS 的产物；我们 446→75 结构相同。
+  ③ copy 入口 a2 就是 `HMatchInfoList`（+0 data/+8 index/+28 count/
+  +32 capacity；另有 per-thread 临时表 capacity 312、主表 5000），
+  没有额外的空间去重。④ 结果 NMS 的矩形已按反编译改成
+  **cv::minAreaRect 最小外接旋转矩形**（221 全量 A/B 中性，保留）。
+  ⇒ 剩余 80 missing 的主因回到**候选位姿精度**（pcb 类点表残余、
+  1105 周期近并列）与**分数并列时的 NMS 排序**，下一步优先对齐 pcb 点表。
+- **不要**用扩大窗口/加 bin 维度的经验手段解决。
 
-**已有证据**：
+### 6.1 find 侧粗候选语义（第五十七轮已闭环，保留证据）
 
-- `candidates.csv`（HALCON 候选 dump）：
-  - 同位置保留多个角度：`(63,85)` 的 j=75/j=1/j=0 同时存在；
-    `(32,83)` 的 0°/4.737°/5.95° 同时存在。
-  - H1 的路径：L3 4.737° → L2 7.105° → L1 3.564° → L0 4.295°（LSQ）。
-  - H2 的路径：L3 0° → L2 0°（环绕）→ L1 358.8° → L0 359.17°。
-- 反编译：`sub_1823BF4E0`（RVA 0x23BF4E0）把候选角度映射到该层网格再 ±1；
-  全圆用环形回绕；映射用的是**候选记录里的角度**，且该角度在逐层细化中
-  不随选中视角更新（H1 的 4.737° 在 L2/L1/L0 都被用来取 j0）。
-- A/B（开关已移除）：`SBM_FIND_COARSE_ANGLE`（用粗候选角度映射）+
-  `SBM_COARSE_ANGLE_DEDUP`（去重只按同角度索引）一起开：
-  wire 00 前三匹配与 golden 完全一致（0.9813/0.9505/0.9331），
-  但 221：ok 119、matched 399、extra 143（明显回退）。
+**结论**：BCC40 的细化不是固定 ±1 窗口，而是 **best-first flood-fill**：
 
-**下一步**：
+- 先按 (aniso 外 → scale 中 → angle 内) 建中心 ±1 的 27 个三元组并打分；
+  之后反复以当前最优为中心补打分 26 邻域中尚未打分的元组，直到“最优元组的
+  26 邻域全部已打分”为止（反编译 IPMatchShape.c:19080-19670 的
+  LABEL_70/LABEL_95 往返）。最优更新用 `>=`（后出现者胜）。
+- 位置窗口：ROI 为 `[round(2*row)-2, +2] × [round(2*col)-2, +2]`，但核输出
+  可超出 ROI，实际按 **行 ±2 / 列 [-4,+6]** 扫（证据见下方“位置窗口”）；
+  元组角度/尺度值 = `idx*step+start`。
+- 级联：550 L3 → 131 L2 写入 → 配额块 11 条 → 11 L1 → 11 L0；BCC40 调用数
+  572 = 550+11+11，每个父候选只细化一次（links.csv 153 行）。
+- 探针实测父角 idx 6 → 子 idx 3（walk 可漂出 ±1）；4 个不同 L3 父候选收敛到
+  同一 L2 子 (64,167,0.124010,0.641547)。
+- 实现：`shapeMatch.cpp` 细化循环已按此重写，并加 `viewAt` 惰性建视图。
 
-1. 反编译细化三函数 `0x23BCC40 / 0x23BB1A0 / 0x23BE640` 的候选记录布局与
-   循环边界；确认粗候选 NMS 的角度维到底比较什么（可能是同一 j、也可能是
-   角度距离容差，而不是我们现在的 `dj<=1`）。
-2. 确认 `sub_1823BF4E0` 的第三个参数（角度）在逐层传递中的确切来源
-   （记录字段偏移）；用探针 dump 细化入口的 (candidate row/col/angle, level)。
-3. 用 `candidate_nms_probe` 对 wire 00 录一份“每层候选 + 配额后” oracle，
-   逐条比对我们的粗候选/配额/细化。
-4. 只在两项都闭环后切默认，按四关验收；目标是 wire 00 同时命中
-   H1/H2/H3 且 221 不退化。
+**位置窗口（第五十七轮修正）**【反编译+探针】：
+
+- 反编译 ROI 是 `[round(2*row)-2, +2] × [round(2*col)-2, +2]`（xmm11=2.0
+  常量 @0x377c578，HRLRectangle1 实参确认），但**打分核返回的位置可以超出
+  ROI**：钩住层内 LSQ（`sub_1823D92C0`，仅目标层 0 + a12 时执行）的输入
+  位姿，L0 的 11 次真实核输出列偏移 ∈ [-4,+1]、行偏移 ∈ [0,+2]；L3→L2 的
+  131 条细化记录（核输出）列偏移 ∈ [-4,+6]、行偏移 ∈ [-2,+2]（高分的
+  0.932 子候选 (93,171) 来自父 (46,83)，列偏移 +5）。
+- 实现按核的真实输出范围取 **行 ±2 / 列 [-4,+6]**（两个 8-lane 组）。
+  只扫 ±2 时 wire 00 的 0.7538 弱实例会落到 (358,892)，正确核位置是
+  (358,890)（父 (179,447) 的 2 倍为 894，列偏移 -4）。
+- A/B【A/B】：±2 → wire 00/03/04 warn、01/06/10 fail；[-4,+6] → **11 个
+  wire 全部 ok**（10/10 matched+accurate），221 ok 153→159、
+  matched 445→439、accurate 404→402、dscore -0.0027→-0.0001。
+  说明窗口修正与候选管理（配额/合并）各有取舍：宽窗口暴露了重复候选处理
+  的差异（见下）。
+
+**+v23/+v88 视图偏移**【探针】：BCC40 写记录时 `crow/ccol`（记录 +16/+24）
+= 核返回位置，另一组坐标 `v23+crow / v88+ccol`（append 的 a13/a14，存
++80/+84 float）；links.csv 有 `arow/acol` 列。两套坐标各自按层 2 倍递推，
+最终输出用 +16/+24 链。
+
+**剩余差异（下一优先级）**：
+
+1. **候选管理（配额/桶合并）**：221 matched 439 vs HALCON 544、extra 99；
+   1105 位置对仅 35（宽窗口下重复候选增多）；pcb_focus 7 FAIL + 9 例
+   位置差 2.1–3.8px。下一步比对 HALCON 的 `sub_1823906A0` 配额块插入/合并
+   与最终层桶合并的精确判据。落点：`shapeMatch.cpp` 的
+   `applyHalconLevelQuota`（约 5063 行，调用点 7504/7894）与
+   `halconFinalBucketMerge`（约 5121 行，调用点 7893）——两者目前都是近似。
+   验收口径：wire 11 例保持全 ok、pcb_focus 位置差回落到 ≤1px 的例数增加、
+   1105 位置对 ≥37、221 matched 不下降且 extra 明显减少。
+2. 顶层候选 661 vs 550：逐 (row,col,angle) 分数差最大 ±0.08（L0/L1 分数
+   完全一致），说明粗层打分/极大判据仍有差异；弱候选集合受其影响。
+   可选验证：HALCON L3 扫描核 `sub_182415BA0` 变体与 pruned-lane 的分数语义。
+3. **性能**：flood-fill + 宽窗口使 221 find 均值 20.62→27.71ms。语义闭环后
+   再考虑（候选去重顺序、view 缓存命中率、scoreRow8 的 lane 掩码），
+   不要提前用抽稀换速度。
+
+**历史证据（已并入上面结论，勿再重复推导）**：
+
+- `candidates.csv`：同位置保留多个角度（`(63,85)` j=75/1/0、`(32,83)`
+  0°/4.737°/5.95°）；H1 路径 L3 4.737° → L2 7.105° → L1 3.564° → L0 4.295°。
+- `sub_1823BF4E0`：`round((angle-start)/step)`，整圈 wrap 到 [start,end]，
+  `idx==nAngle→0`；层记录 88B：+24 nAngle、+28 nScale、+32 nAniso、
+  +40 angleStep、+48 scaleStep、+56 anisoStep。
+- 旧 A/B（开关已移除）：`SBM_FIND_COARSE_ANGLE`+`SBM_COARSE_ANGLE_DEDUP`
+  同开可使 wire 00 前三匹配正确，但 221 回退（ok 119、extra 143）。
 
 ### 6.2 点表残余（L2/L3）
 
@@ -331,23 +535,37 @@ wire L2 7 点差 ~1.1px、L3 6 点差 ~1.3px。用 `SBM_DUMP_LEVELS` 与
 | `m12_probe/probe_selfcheck` | 0.85 自检视图分数 oracle（栈帧数组） |
 | `noise_probe/dump_auto_steps` | 每层半径/angleStepOut（**MinContrast=auto 口径**） |
 | `noise_probe/dump_model_points` | 钩 0x23D7100 的 out40 点表 |
-| `noise_probe/candidate_nms_probe` | HALCON 逐层候选/配额记录（`candidates.csv`） |
+| `noise_probe/candidate_nms_probe` | HALCON 逐层候选/配额记录（`candidates.csv`）；`SBM_TRACE_LINK`→links.csv（含 arow/acol）、`SBM_TRACE_BF4E0`→bf4e0.csv、**`SBM_TRACE_LSQ`→lsq.csv（层内边沿 LSQ 的输入/输出位姿）** |
+
+算法总览：`matching/SHAPEMATCH_ALGORITHM.md`（建模 → 查找 → 细化 → 亚像素 →
+NMS 的策略、公式、代码位置与调试开关，2026-11-15）；
+`matching/NCCMATCH_ALGORITHM.md`（nccMatch：金字塔/角度表、pattern 生成、
+粗搜、细化、子像素、NMS，2026-11-16）。
 
 本轮数据：`rea\_work\m12_probe\round56\`（点表 dump、候选调试、221 日志、
 审计日志）、`rea\_work\m12_probe\wire_pts\`（HALCON out40 点表
-`halcondata_L*_*.txt`）、`rea\_work\m12_probe\cand_wire\`（候选 CSV）。
+`halcondata_L*_*.txt`）、`rea\_work\m12_probe\cand_wire\`（候选 CSV）、
+`rea\_work\m12_probe\cand_wire2\`（links/bf4e0/lsq/refine_calls CSV）。
 
 ---
 
 ## 8. 仓库状态与提交
 
-- 当前工作树有大量未提交改动（多轮成果）；`git status` 会看到
-  `matching/shapeMatch.cpp`、文档、`CMakeLists.txt`、`matching/matchTest.cpp`
-  修改，`matching/regionMorphology.*` 删除。
-- **`vision/` 目录是未跟踪但必需的**（形态学代码已移到这里，CMakeLists 已指向
-  `vision/src/morphology/regionMorphology.cpp`）。不要把 `vision/` 当临时产物
-  清掉；若用户要求提交，应连同它一起纳入。
-- 未做 commit（按规则：只在用户明确要求时提交）。
+- 最近提交（HEAD）：`b7e66fa`「视觉优化」（2026-11-15 09:38），已包含第五十六轮
+  及以前全部成果；`vision/` 已纳入 git（形态学代码在
+  `vision/src/morphology/regionMorphology.cpp`，CMakeLists 已指向）。
+- **第五十七 + 五十八轮仍在工作区未提交**：改动集中在
+  `matching/shapeMatch.cpp`（`viewAt` 惰性建视图、flood-fill 细化循环、
+  行 ±2 / 列 [-4,+6] 窗口；第五十八轮新增三个**研究开关**：
+  `SBM_TOP_CAP`（旧的顶层上限，现在默认关）、`SBM_BF_STRICT`、
+  `SBM_TOP_NO_ANGDEDUP`、`SBM_NO_FINAL_MERGE`，
+  默认全部关闭、行为不变；**性能工作完成后应删掉或转正**）、
+  `matching/*.md`，以及 `vision/` 下另一位 AI 的区域算子工作
+  （`boundary/contour/fill_up/skeleton/threshold` 等未跟踪文件与测试）。
+- 按规则：**只在用户明确要求时提交**。若要求提交，需把 `vision/src/region/*`
+  的新文件与 `vision/tests/*` 一并 `git add`（否则构建/测试缺文件），
+  并确认 `git status` 里没有遗留的探针产物。
+- 提交前建议：先跑四关留档（§3 的命令），把结果写进提交说明或 GAP 文档。
 
 ---
 
@@ -355,8 +573,8 @@ wire L2 7 点差 ~1.1px、L3 6 点差 ~1.3px。用 `SBM_DUMP_LEVELS` 与
 
 - [ ] 已读 SKILL.md 与本文件；理解“不许猜参数/四关/中文回复”。
 - [ ] 能构建 `matchTest`（绝对路径脚本）并跑通 selftest。
-- [ ] 知道当前基线数字（§0）与唯一主要缺口（§6.1）。
-- [ ] 知道 `vision/` 未跟踪但必需。
+- [ ] 知道当前基线数字（§0）与下一优先级（§6 顶部“第 58 轮建议”）。
+- [ ] 知道第五十七轮尚未提交、`vision/` 已入库（§8）。
 - [ ] 会用 `SBM_DUMP_LEVELS` + `dump_model_points` 对点表。
 - [ ] 会用 `probe_xldin`/`probe_subpix` 的调用点钩子思路（不要用全局函数钩子
       直接归因）。

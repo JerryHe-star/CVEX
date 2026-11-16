@@ -813,6 +813,14 @@ golden 区域、1..12 的矩形、圆盘/环/十字/U/棋盘/对角、负坐标�
 数据存于 `tests/data/inner_circle_golden.txt`，由
 `vision_tests region` 的 `inner_circle.golden` 用例回归。
 
+**性能（2026-11-15）**：一次 `inner_radius` 约 9.6 次腐蚀，每次圆盘
+SE 有 ~100 行；原来每个 SE 行都构造一个 `Region`（vector 分配 +
+通用 `intersectRegions`）。改成在**三块预分配缓冲**上原地做行腐蚀与
+行交后，300 大区域从 **620 → 497 µs**（HALCON XL 445 µs，1.12×）。
+同一条 `erodeSE`/`dilateSE` 路径也服务 `erosion_circle` /
+`dilation_circle` / `opening_circle` / `closing_circle`，
+由 `morph --selftest` 与 135 条 region 用例覆盖。
+
 > 备注：`doc/helper.md` 给出的简化模型用连续半径 `r=k/2` 的
 > `dx²+dy²≤r²` 圆盘和“游程起点/中点”候选，能解释 L 形等简单情形，
 > 但与 HALCON 的偶数直径圆盘量化、反射腐蚀首像素选择在圆盘/环/随机
@@ -866,6 +874,12 @@ region 为每行 `[cb, ce]`。
    `C1→C4→C3` 用 `a8=1` 写 ce，同样共享顶点槽覆盖；
 4. 输出每行 `[cb, ce]`。
 
+> 2026-11-15 性能补充：`smallest_rectangle2` / `max_diameter` 都调用
+> `convexHullPoints`。行极值点本身已按 `(row,col)` 有序，因此凸包改用
+> “y 主序”单调链、**去掉 `std::sort`**（300 个基准形状顶点集 0 差异）。
+> 凸包 17.6 → 5.7 µs，`rect2_len1` 18.4 → 6.6 µs、`max_diameter`
+> 17.3 → 5.5 µs。
+
 与旧实现的差别：旧实现用“四角 + 连续扫描线 + 半边长 +0.5”，在旋转
 角度（如 11.25°）上与 HALCON 差 1–4 像素；新实现逐位一致。
 
@@ -915,6 +929,9 @@ region 为每行 `[cb, ce]`。
 - `tests/data/ssp_golden.txt` 的 `CONT` 行为 18 个差异很大的形状
   （含孔、多个分量、棋盘、斜链、随机 blob）逐一与 HALCON 20.11
   `Contlength` 对比：**18/18 一致**；
+- `tests/data/region_fuzz_golden.txt` 的 `CONT` 行：2000 个固定种子
+  随机构型（矩形并集/椭圆/噪声/8 连通游走/棋盘/斜台阶/环/孔内孤岛/
+  线段/缺口条带，含负坐标与 ±1200 大坐标），**2000/2000 一致**；
 - 额外边界：两个孤立像素 = 2、2×2 方块 + 孤立像素 = 5、1×10 长条 = 18、
   3×3 挖心 = 8、对角两像素 = 2√2、棋盘 = 8√2、7×7 环 + 孔内孤岛 = 25。
 - 性能（300 个大 region / 11.1M 像素）：**73 ms → 10.8 ms**
@@ -1046,7 +1063,9 @@ region——即 **Pattern 是元组时先整体求并**，再逐个与输入 1�
   分量参与距离。注意 `distance_rr_min` **算子输出**经过 float 转换
   （`sqrt` 值在 HTuple 里只剩 float 精度），但 select_shape_proto 内部
   比较的是 **double**（探针：`Min=Max=sqrt(74)` 精确选中，
-  `float32(sqrt(74))` 反而不选中）。
+  `float32(sqrt(74))` 反而不选中）。随机 fuzz 按同一口径：在 HALCON
+  `get_region_contour` 去重像素集上复算 double `sqrt(minSq)`，再与
+  `hv::distanceContour` 对拍；2021 组配对（含自配对）全部一致。
 - `distance_dilate` 与 Chebyshev 距离等价：令
   `d = min_{p∈A,q∈B} max(|Δrow|,|Δcol|)`，则 `d=0 → -1`，否则
   `d` 为奇数取 `d`、偶数取 `d-1`（`2·ceil(d/2)-1`）。实现直接用游程
@@ -1079,7 +1098,11 @@ Minkowski 加法。代码对应 `match::regionMorph::ErosionSE/OpeningSE`
 
 vision 测试 `select_shape_proto.values` **882/882**、
 `select_shape_proto.selection` **210/210**；数据在
-`tests/data/ssp_golden.txt`。
+`tests/data/ssp_golden.txt`。随机 fuzz 额外覆盖 2000 个构型的外轮廓
+像素集（`COUT`，`get_region_contour` 去重后 count + FNV-1a 哈希）与
+2021 组 `distance_contour`（`DIST`）：**2000/2000、2021/2021 一致**，
+数据在 `tests/data/region_fuzz_golden.txt`，由
+`rea/_work/rt_probe/region_fuzz_probe.cpp` 生成。
 
 ---
 
@@ -1131,11 +1154,14 @@ vision 测试 `select_shape_proto.values` **882/882**、
 
 用反汇编、运行时探针和微基准逐项确认的原因（按贡献排序）：
 
-1. **游程是 6 字节 int16（标准版 HALCON）**。本机
-   `get_system('halcon_xl')` 返回 `false`，`HRLMergePacked`/
-   `HRLUnion` 的汇编都按 `3×int16` 读取游程。本库的 `hv::Run` 是按
-   HALCON XL 语义的 `3×int32`（12 字节），同样的归并/复制多一倍内存
-   流量。这是语义选择带来的固定成本，不是算法差距。
+1. **游程宽度不是原因（2026-11-15 用 `halconxl.dll` 证伪）**。标准版
+   `get_system('halcon_xl')=false`，游程是 `3×int16`（6 B）；
+   `halconxl.dll` 是 `3×int32`（12 B）。用 XL 版跑同一基准，速度与
+   标准版基本相同（`get_region_contour` 甚至 22.9 vs 31.5 µs），
+   所以“12 B 游程导致我们慢”的旧结论不成立。差别在算法与代码生成。
+   XL 的 RL 头部偏移：标准版 count `[rl+4]`/runs `[rl+0x118]`/
+   结构 0x120；XL count `[rl+8]`(int64)/runs `[rl+0x130]`/结构 0x138；
+   坐标掩码 `0xffff7fff` → `0xbfffffff`。
 2. **单遍直接写输出缓冲区，不做排序/规范化**。`HRLMergePacked`
    （RVA 0x286BD00）从两个已排序游程数组按 `(row,cb)` 取下一个，
    能并进当前输出游程就延长，否则写入预分配的 RL；一侧耗尽后用
@@ -1162,14 +1188,343 @@ vision 测试 `select_shape_proto.values` **882/882**、
 
 **实测**（300 个大 region / 11.1M 像素，本机负载下与 HALCON 交替运行）：
 
-| 操作 | 优化前 | 现在 | HALCON 20.11 |
+| 操作 | 优化前 | 现在 | HALCON 20.11（XL） |
 |---|---:|---:|---:|
-| connection（逐 region，8 连通） | 5.3 µs/区域 | **3.1 µs/区域** | 2.2–3.3 µs/区域 |
-| union1（300 个一起） | 8.7 µs/区域 | **1.8–2.1 µs/区域** | 1.4–1.8 µs/区域 |
-| union2（前后两半） | 10.3 µs/区域 | **3.5 µs/区域** | 4.8–6.7 µs/区域 |
-| contlength（含 fill） | 36 µs/区域 | **31–33 µs/区域** | 22–27 µs/区域 |
+| connection（逐 region，8 连通） | 5.3 µs/区域 | **3.2 µs/区域** | 2.2 µs/区域 |
+| union1（300 个一起） | 8.7 µs/区域 | **1.3–2.1 µs/区域** | 1.0–1.3 µs/区域 |
+| union2（前后两半） | 10.3 µs/区域 | **2.7–3.3 µs/区域** | 4.8–5.0 µs/区域 |
+| contlength（含 fill） | 36 µs/区域 | **31–33 µs/区域** | 20–22 µs/区域 |
 
 微基准（`rea/_work/rt_probe/merge_bench.cpp`）用与 `HRLMergePacked`
 相同的 POD 归并处理同样 48 997 个游程的锦标赛：**0.30 ms**，与
 HALCON union1 的 0.33 ms 基本一致；说明归并内核本身已无差距，
-剩余差异主要来自 int16/int32 表示与每 region 的 Region 对象管理。
+剩余差异来自每 region 的 Region 对象管理与调用层次，而不是游程宽度。
+
+### 10.5 HALCON XL 对照（halconxl.dll）
+
+本机同时装有 XL 变体（`halconxl.dll` / `halconcppxl.dll` / `halconxl.lib`），
+与标准版导出表完全一致（3977 个）。用 `build_bench_halconxl.bat` 直接
+链接 `halconcppxl.lib + halconxl.lib` 即可跑同一基准；`xl_probe_xl.exe`
+验证 `get_system('halcon_xl') = "true"`。
+
+反汇编 `HRLMergePacked`（标准版 RVA 0x286BD00，XL RVA 0x2807BC0）：
+
+| | 标准版 | XL |
+|---|---|---|
+| 游程数 | `[rl+4]` int32 | `[rl+8]` int64 |
+| 游程数组 | `[rl+0x118]` | `[rl+0x130]` |
+| 步长 | `3*n*2`（6 B） | `3*n*4`（12 B） |
+| RL 结构 | 0x120 | 0x138 |
+| 坐标掩码 | `0xffff7fff` | `0xbfffffff` |
+
+`HRLUnion` 在两版里逐指令相同（仅 call 目标不同）——同一份源码，
+只换了游程宽度。**XL 的速度与标准版基本相同，`get_region_contour`
+反而更快**（22.9 vs 31.5 µs/区域），所以不能把本库的差距归因到
+12 B 游程。
+
+`skeleton` 的差距来源（2026-11-15 复核修正）：`sub_1827DE540` 里的
+`vmovdqu ymm1` / `xmm6..xmm15` 只出现在**网格初始化/常量填充**，
+细化判定本身是标量分支树；`IPThinning` 入口按 CPU 特性在 3 个实现间
+分派。本库按同一数据布局（int32 偏移候选 + 分支树判定）重写后，
+差距从 1.9–2.1× 降到 **1.3×**（见 §11.5、§11.7）。
+
+---
+
+## 11. fill_up / fill_up_shape / boundary / skeleton / 集合算子 / threshold
+
+> 证据等级：【反编译】CIP/HRL 伪代码；【探针】`rea/_work/rt_probe/sem_probe.cpp`；
+> 【Oracle】HALCON 20.11 真实算子；【A/B】300 区域 ×6926 组 golden
+> （`tests/data/region_ops2_golden.txt`）。
+
+### 11.1 注册与入口
+
+| 算子 | 注册名 / CIP | 入口 RVA | 核心 |
+|---|---|---|---|
+| `intersection` | `intersection` / `CInters` | 0x27DD980 | `HRLInters` 0x286A9E0 |
+| `difference` | `difference` / `CDifference` | 0x27DDC20 | `HRLDifference` 0x286A960 |
+| `symm_difference` | `symm_difference` / `CSymmDifference` | 0x27DDFA0 | `HRLSymmDifference` 0x286B250 |
+| `complement` | `complement` / `CIPCompl` | 0x27DD540 | `HRLComplement` 0x2869870 |
+| `fill_up` | `fill_up` / `CFillUp` | 0x27AFBE0 | `HRLFillUp` 0x2806970 |
+| `fill_up_shape` | `fill_up_shape` / `CFillUpFeat` | 0x27AFE40 | `HRLFillUpShape` 0x2806D60 |
+| `boundary` | `boundary` / `CIPBoundary` | 0x25E6EA0 | `HRLBoundary` 0x25EA9C0 |
+| `skeleton` | `skeleton` / `CIPThinning` | 0x27DE240 | `IPThinning` 0x27DE500 |
+| `threshold` | `threshold` / `CSIPThreshold` | 0x293C660 | `IPBRLThresh` 0x2997F20 等（按类型分派） |
+
+### 11.2 集合算子与 RL 的“补集标志”
+
+HALCON 的 RL 头 `+0` 字节是**补集标志**：置 1 时 runs 表示“被排除”的像素，
+区域本身是无限补集（`HRLComplement` 只翻转该字节）。因此：
+
+```text
+intersection:  ~A ∩ ~B = ~(A ∪ B)    ~A ∩ B = B \ A    A ∩ ~B = A \ B
+difference:    ~A \ ~B = B \ A       ~A \ B = ~(A ∪ B) A \ ~B = A ∩ B
+union:         ~A ∪ ~B = ~(A ∩ B)    ~A ∪ B = ~(A \ B) A ∪ ~B = ~(B \ A)
+symm_difference = (A \ B) ∪ (B \ A)（中间结果保留标志）
+```
+
+`HRLInters/HRLDifference/HRLUnion/HRLSymmDifference` 都按上述分支调用
+`HRLMergePacked`（普通并）、`sub_18286B4E0`（差）和 `sub_18286B820`
+（交）三个内核；内核只看 runs，不看标志。`hv::Region` 增加
+`isComplement()/setComplement()`；`area()`/`area_center` 对补集返回负面积
+（探针：complement(ring5) area = −16）。
+
+元组语义：第二个参数是对象元组时，CIP 先用 `HPGetURL` 把它并成一个 RL，
+再逐个与 Region1 的每个对象运算；输出个数恒为 `|Region1|`。空 region
+对象等价于空集（`intersection` → 空，`difference/symm` → 原对象）。
+
+### 11.3 fill_up / fill_up_shape
+
+`HRLFillUp`：
+
+1. runs < 4 或已带“填孔缓存”标志 → `HRLCopy`；
+2. 取 `HRLBorder` 的 bbox 外扩 1 的矩形，做 `rect \ region`；
+3. 对背景做**4 连通**分段（`neighborhood=8` 时；否则 8 连通）；
+4. 第一段是接触矩形边框的外部背景，`rect \ 外部背景` 即填掉所有孔。
+
+`HRLFillUpShape` 与上相同，但第一段（外部背景）无条件保留，其余孔按
+`Feature` 值决定：值在 `[Min,Max]` 内则填掉，否则保留为背景。等价于
+`region ∪ 匹配的孔`。Feature 由 `HFeatureStrToEnum` 转码，CIP 只接受：
+`area/compactness/convexity/anisometry/phi/ra/rb/inner_radius/outer_radius`
+（其它字符串返回 1301）。Min>Max 时没有任何孔匹配 → 返回原 region。
+
+### 11.4 boundary
+
+`HRLBoundary(proc, region, out, mode, neighborhood)`：
+
+- `mode=1 (inner)`：`Erosion2(region, HRLGolay_H(0))` 后
+  `region \ eroded`。`HRLGolay_H(0)` 是 **3×3 全结构元**（探针对 3×3 方块
+  给出 8 个边界像素；十字结构元只会给 4 个）。
+- `mode=2 (outer)`：`Dilation2(region, HRLGolay_H(0)) \ region`。
+- `mode=3 (inner_filled)`：对每个 8 连通分量 `HRLToCont` 取外轮廓点，
+  写回 1 像素 run（孔洞不计；孔内孤岛单独取环）。
+
+实现直接融合腐蚀/膨胀与差：inner 对每个 run 求 `A \ erode(A)`，outer 对
+每行合并三行扩张区间再扣掉原 region；inner_filled 复用
+`outerContourPixels`（已由 §7.8/§9 的 fuzz 验证）。输出按 `(row,cb)`
+递增且已合并，因此直接写 `vector<Run>` 后以 `assumeNormalized=true`
+构造——省掉逐 run `addRun` 的坐标校验/缓存失效，以及 `normalize()`
+对已排序输出的整块排序；三元素排序用手写比较。`inner_filled` 的
+轮廓点集不按行有序，改走 bbox 位图 + 整字跳零扫行直接产 run。
+2026-11-15 实测 inner 9.3 → 3.1 µs、outer 12.5 → 4.9 µs
+（HALCON XL 6.2 / 6.9 µs）。
+
+### 11.5 skeleton
+
+公开 `skeleton` 的 CIP 只是把输入 region 交给 `IPThinning`（RVA 0x27DE500），
+与 shape 模型建模链的细化算法完全相同。本库复用
+`match::regionMorph::Thinning`（已用公开 skeleton 在 117 组真实 NMS 输入上
+逐像素验证），`hv::skeleton` 只做 `hv::Region ↔ regionMorph::Region` 适配。
+
+**性能结构（2026-11-15 按 `sub_1827DE540` 对照）【反编译】**
+1. 网格 `(bboxH+2)×(bboxW+2)` 字节，`HClearData` 全量清零（本库
+   `vector.assign` 同理）；每段首尾置 1、内部 `HClearData`/`vpbroadcastb`
+   置 2 —— 这里的 AVX2 只是**常量填充**，不是判定内核。
+2. 初始候选 = 每段 cb、ce + 每个内部列 `up==0 || down==0` 的像素，
+   存成 **int32 线性偏移**（`*(int*)(v20 + 4*v62++)`），邻域直接
+   `p[±1]/p[±w]`。
+3. 主迭代：逐候选跑 `LABEL_48` 的**分支树**判定（多数候选早退）；
+   命中者就地压缩进同一偏移数组，然后置 0 并把 4 邻域的 2 提升为 1，
+   作为下一轮候选。
+4. 收尾：一次 2×2 角点预清理 + 两趟端点清理（`LABEL_183` 等），
+   直到无变化。
+
+本库对应实现：候选偏移数组 + 分支树判定（`thinDecideOffBranch`）、
+清理两趟 3^8 LUT（`thinCleanup1Pure/2Pure`）、候选由相邻行 run 区间
+求交产生（避免 HALCON 的 O(area) 扫描）。实测 357–372 µs/区域
+（HALCON XL 272–274，约 1.3×）。
+
+### 11.6 threshold
+
+`CSIPThreshold` 按图像类型分派并**先把 Min/Max 转成该类型的整数**
+（C 强制转换，向零截断），然后交给 `IP*RLThresh`：
+
+| 类型 | 转换 | 非法条件（3100） |
+|---|---|---|
+| byte / direction / cyclic | min=clamp(v,0,2³¹−1), max=clamp(v,−2³¹,255) | min<0、max>255、min>max |
+| int1 | min=clamp(v,−128,2³¹−1), max=clamp(v,−2³¹,127) | 越界或 min>max |
+| int2 | min=clamp(v,−32768,2³¹−1), max=clamp(v,−2³¹,32767) | 越界或 min>max |
+| uint2 | min=clamp(v,0,2³¹−1), max=clamp(v,−2³¹,65535) | 越界或 min>max |
+| int4 | 两端 clamp 到 int32 | min>max |
+| real / float | 边界转 **float32** 后闭区间比较 | min>max；NaN 边界 → 空 region |
+
+探针示例：byte `[0.5,254.5]` → `[0,254]`（0 选中、255 不选）；
+byte `[100.9,100.1]` → `[100,100]`（截断后合法且选中 100）；real
+`0.5000000001` 选中 0.5（float32 舍入）。多通道图像**只处理第 0 通道**
+（2 通道探针 `[0,50]` 只输出 ch0 命中的列）。图像 domain 用可选
+`const Region*` 建模，结果再与 domain 求交。
+
+**byte/int1 的实现算法（2026-11-15 按反编译重写）【反编译】**
+`IPBRLThresh`（RVA 0x2997F20）入口按 CPU 特性与 stride 分派：
+
+| 条件 | 实现 | 说明 |
+|---|---|---|
+| `byte_183CAD641 && stride>=32` | `sub_1829C6C80`（AVX2，内核 `sub_1829C79A0`） | 每 32 像素：`vpmaxub(hi,v)` / `vpminub(lo,v)` / 两次 `vpcmpeqb` / `vpand` / `vpmovmskb` 出 32 位掩码 |
+| `byte_183CAD550 && stride>=16` | `sub_1829C2700`（SSE） | 同上，16 像素 |
+| 否则 | `sub_182999000` | 4 张 256 项类表 `1/2/4/8` + 4 像素 nibble 的 32 分支 switch（bit4=16 为“跨块未闭合”） |
+
+三者的共同结构：
+1. **单遍扫描**，不生成中间 byte 掩膜；
+2. 掩码攒成位图（SIMD 版先写进行缓冲 `v205`，标量版直接 switch 写 run）；
+3. 用 `bsf`（标量版）或 64 位 `bsf` 两两配对（SIMD 版）产 `(row,cb,ce)`；
+4. 输出容量按 **`ceil(width/2)*height`** 一次分配
+   （`HXAllocRLNumLocal`，一行最多 ceil(w/2) 条 run），之后只扩不重排；
+5. 行尾若仍有未闭合 run，用该行 `ce` 收口。
+
+本库落地为 SSE2 版（`mask16u`/`mask16s`：`min(lo,v)==lo && max(hi,v)==hi`
+取 16 位掩码，拼 64 位）+ 每行 64 位位图（2048 宽 256 B，常驻 L1）+
+`_BitScanForward64` 两两配对（跨字 carry），输出用
+`ceil(w/2)*h` 预分配 + `emplace_back`。
+**踩坑**：`_BitScanForward64` 对 0 的索引是未定义（MSVC 这里写成 1），
+全 1 的尾段必须显式 `len = 64 - s`，否则会多产一条 run。
+int2/uint2/int4/real 仍走 `cv::inRange + Region::fromMask`。
+
+### 11.7 验证与性能
+
+`region_ops2_probe.cpp` 以 `region_fuzz_golden.txt` 的前 300 个随机构型
+为输入，记录每个输出的 runs count + FNV-1a 哈希 + area：
+
+- `intersection/difference/symm_difference` 300 对；
+- 补集参与的结合律（IC/DC/IDC/SC/ICC/DCC/UC）60 对；
+- `fill_up` 300；`fill_up_shape` 9 特征 ×3–6 组范围 ×120 形状 = 4320；
+- `boundary` 3 种 ×300；`skeleton` 300；
+- `threshold` 6 种单通道类型 + 2 通道 + domain，共 44 组 + 6 组错误分支。
+
+`vision_tests region` 的 `region_ops2.*` 全部通过（6926/6926 输出、
+6/6 错误分支；另含 tuple/补集满平面/invalid 参数等 API 断言）。
+
+性能（300 个大 region，best-of-5 × 3 轮交替，2026-11-15 复测；
+HALCON `thread_num=1`）：
+
+| 操作 | 本库 | HALCON 20.11 | 备注 |
+|---|---:|---:|---|
+| intersection | 3.3 µs/区域 | 2.6 | int32 游程，1.27× |
+| difference | 4.1 | 2.8 | 1.47× |
+| symm_difference | 10.2 | 5.2 | 两次差 + 一次并，1.96× |
+| fill_up | 8.8 | 8.3 | 持平（1.06×） |
+| fill_up_shape(area) | 9.5 | 11.4 | 更快（0.83×） |
+| boundary inner | 3.1 | 6.2 | **更快（0.50×）** |
+| boundary outer | 4.9 | 6.9 | **更快（0.71×）** |
+| boundary inner_filled | 112 | 99.5 | 同量级（1.13×） |
+| skeleton | 357–372 | 272–274 | **1.3×**，int32 偏移候选 + 分支树判定（HALCON 同构） |
+| inner_circle（`inner_radius`） | 497 | 445 | **1.12×**，SE 行腐蚀/交复用三块缓冲 |
+| threshold 4 MP | 6.1–7.0 ms | 4.1–6.7 ms | **1.0–1.4×**：HALCON `IPBRLThresh` 的位图 + 64 位 bsf 结构 |
+
+结论：集合/fill/boundary/`get_region_contour` 已与 HALCON 同量级或更快；
+`threshold` 按 `IPBRLThresh` 反编译重写后从 1.9× 降到 **1.0–1.4×**
+（同进程 A/B 比旧路径快 25%；XL 自身在 4.1–6.7 ms 间波动）；
+`skeleton` 从 3.1× 降到 **1.3×**（int32 偏移候选 + 分支树判定 + run 区间
+候选）；`sub_1827DE540` 的 AVX2 只用于网格初始化，判定本身是标量，
+因此 skeleton 剩余 0.3× 差距主要在清理趟与每候选约 20 cycle 的标量判定。
+
+---
+
+## 12. 区域轮廓 / 生成 / 裁剪
+
+> 证据等级：【反编译】CIP/HRL 伪代码；【探针】`rea/_work/rt_probe/cont_gen_probe.cpp`；
+> 【A/B】300 区域轮廓 + 2110 组生成/裁剪 golden
+> （`tests/data/region_contour_golden.txt`）。
+
+### 12.1 注册与入口
+
+| 算子 | 注册名 / CIP | 入口 RVA | 核心 |
+|---|---|---|---|
+| `get_region_contour` | `get_region_contour` / `CFetchContour` | 0x27E2800 | `HRLToCont` 0x2DF00A0 |
+| `gen_contour_region_xld` | `CIPGenContRegionXLD` | 0x2D01EA0 | `HRLToCont` |
+| `gen_region_points` | `gen_region_points` / `CStoreCoord` | 0x27E5400 | 逐点 run 合并 |
+| `gen_region_line` | `gen_region_line` / `CStoreLines` | 0x27C2BE0 | `HRLLine` 0x2867A00 |
+| `gen_region_polygon` | `gen_region_polygon` / `CStorePolygon` | 0x27CB540 | `HRLPolygon` 0x2866CC0 |
+| `clip_region` | `clip_region` / `CIPClipRegion` | 0x27EAE20 | `HRLClipp` 0x27F6600 |
+| `clip_region_rel` | `clip_region_rel` / `CIPClipRelRegion` | 0x27EB1E0 | `HRLRelClipp` 0x27F6320 |
+
+### 12.2 get_region_contour：crack 环 → 像素链
+
+`HRLToCont` 的输出不是边界像素集合，而是**有序像素链**：
+
+1. 按全局 `neighborhood`（默认 8）把 region 拆成 8 连通分量；
+2. 每个分量在 bbox 外扩 1 的位图上，从**第一个 run 最右像素的左上角**
+   出发向东，沿 crak 环顺时针行走（区域始终在行进方向右侧）；
+3. 每经过一条单位 crack 边，记录其右侧前景像素；与上一条边记录相同
+   则跳过（连续去重）；
+4. 起点规则：`get_region_contour` 的起点是第一条边右侧的像素。
+   crack 顶点本身的顺序由“右侧像素必须前景、左侧像素必须背景”唯一
+   确定；在**鞍点**（两个对角前景）有两条候选边，取右侧像素不同于
+   上一条边的那个（切到对角分量）；
+5. 单像素分量的退化轮廓是**两个相同点** `(r,c),(r,c)`；
+6. 孔洞不计（`get_region_contour` 只给外轮廓）；孔内孤岛作为独立
+   8 连通分量单独给链。
+
+`gen_contour_region_xld('center')` 使用同一条链，坐标换成
+`(x=col, y=row)`；单像素分量的 XLD 退化为一个点
+`(col-0.5, row-0.5)`（HALCON 20.11 探针行为）。
+
+`'border'` / `'border_holes'` 的 crack 顶点多边形由 `HContourToBorder`
+（RVA 0x2D02A20）从同一条像素链转换：
+
+1. 由 `HCCFromCont` 求相邻像素的方向码（0=E,1=NE,2=N,3=NW,4=W,
+   5=SW,6=S,7=SE；重复点也记 0）；
+2. 对每个链点，用 `(prev,cur)` 查 8×8 偏移表（RVA 0x3C61120，每项
+   最多 4 个 `(dRow,dCol)`，单位 0.5）生成 crack 顶点；
+3. 首点用链的**最后一条边**作为 prev；末尾重复第一个顶点；
+   单像素分量直接输出 1×1 方框的 5 个顶点；
+4. `border_holes`：先给外轮廓，再 `fill_up(region) \ region` 得到孔
+   区域，按 **8 连通**拆孔并递归生成孔轮廓（孔中岛递归）。
+
+探针验证：300 区域的 `border` 与 `border_holes` 均逐点一致
+（`border_table` 表由运行时 dump，见 `contour_border_table.h`）。
+`center_holes` 不是合法模式（HALCON 返回 1301）。
+
+验证：300 个区域（含 pixel/线/对角/方块/L/环/棋盘/孔内孤岛/圆/负坐标）
+的 `get_region_contour` **18 238 个点逐点一致**，XLD center/border/
+border_holes 同样逐点一致。
+
+### 12.3 生成算子
+
+- `gen_region_points`：CIP 用 `(int)(v+0.5)`（C 截断）取整，**不是**
+  round-half-away；负数半值 `-25.5 → -25`。逐点生成 1 像素 run，最后
+  按行排序并合并相邻/重叠 run。
+- `gen_region_line`：端点按 **round-half-away** 取整；同行为一条
+  `[min col, max col]` run；否则调用两次 `HRLInterpol`（a8=0/1）得到
+  每行左/右槽，合成 `[cb,ce]`。行主导时宽度 1，列主导时宽度可达 2。
+  400 组随机端点（含半值/非半值）与 HALCON 逐 run 一致。
+- `gen_region_polygon`：每个顶点先 round-half-away；对相邻顶点对调用
+  `HRLLine` 后全部求并。**不自动闭合**（首尾重复点由调用方给）。
+  150 组 2–8 顶点随机多边形逐 run 一致。
+
+### 12.4 clip_region / clip_region_rel
+
+- `clip_region(Row1,Column1,Row2,Column2)` = `region ∩ 矩形`；
+  `Row1>Row2` 或 `Column1>Column2` 直接返回空（不交换端点）。
+- `clip_region_rel(Top,Bottom,Left,Right)`：
+  `row1+Top .. row2-Bottom`、`col1+Left .. col2-Right`（相对
+  **自身 bbox**）；负边距向外扩张，再次与 region 求交。
+  300 区域 ×2 组随机边距逐 run 一致（CLIP 300 组也全过）。
+
+### 12.5 性能
+
+300 个大区域，best-of-5 × 3 轮交替（2026-11-15 优化后复测）：
+
+| 操作 | 本库 | HALCON 20.11 | 备注 |
+|---|---:|---:|---|
+| get_region_contour | 21–26 µs/区域 | 23–37 µs/区域 | **0.6–0.95×（已反超）**，64 项方向 LUT + east/west 整段走 |
+| clip_region（半 bbox） | 3.2 µs/区域 | 2.4 µs/区域 | 1.35× |
+| gen_region_points/line/polygon | 微秒级 | — | 未单独基准 |
+
+2026-11-15 分三轮优化 `get_region_contour`：
+1. “按 bbox 建位图”→“每行 run 下标区间 + 每步只查 A/B/C/D 四个邻域
+   像素”，160 → 64–129 µs；
+2. 方向判定压成 64 项 LUT（`d` × 4 邻域位），鞍点规则等价化成
+   “上一条边右侧像素（E→B、S→D、W→C、N→A）≠ 候选边右侧像素
+   （E→A、S→B、W→D、N→C）”；
+3. east/west 整段走（一次跨完一段水平裂缝；west 还必须被“本行左侧
+   最近前景 + 1”夹住）+ 全部分量直接追加到同一输出 vector 并按 bbox
+   周长预分配 → **21–26 µs，已快于 HALCON XL**。
+
+基准集 300 个形状与 HALCON `get_region_contour` 点数/行哈希/列哈希
+**301/301 全等**（`bench_cont_probe` vs `bench_cont_vision`，
+`diff_cont.py` 输出 `diffs 0`）。
+
+### 12.6 暂未实现
+
+- `gen_region_polygon_filled`（扫描线填充的边界取整规则尚需更多探针）；
+- `sort_region`、`rank_region`、`expand_region`、`interjacent`、
+  `partition_rectangle`、`select_shape_std`。

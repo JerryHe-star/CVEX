@@ -79,7 +79,10 @@ ClearNccModel(nccId);
 ### 测试界面（`MatchTool/`，MFC）
 
 `MatchTool/` 是带界面的测试工具（从 Fastest_Image_Pattern_Matching 搬来），
-**同一界面里用下拉框切换 `NCC` / `Shape (Linemod)` / `shapeMatch` / `nccMatch`**：
+**同一界面里用下拉框切换 `NCC (open source core)` / `Shape (Linemod)` /
+`shapeMatch` / `nccMatch (HALCON)`**；默认选中 **nccMatch (HALCON)**，
+打开界面就是按 HALCON `create_ncc_model` / `find_ncc_model` 复现的 NCC
+（算法说明见 `matching/NCCMATCH_ALGORITHM.md`）：
 载入模板与原图 → Learn → Execute，结果同时画在原图和表格里。切换算法只改执行
 路径，四套模型各自保留自己的句柄，不用重新建模。右侧 `Shape Model` 一列
 （层数/步长/对比度/抽稀/查找层数）只对两种 Shape 生效；`Min Reduce Area` /

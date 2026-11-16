@@ -7,7 +7,9 @@ add_executable(vision_tests
     deriv_cli.cpp
     morph_cli.cpp
     core_types_test.cpp
-    region_test.cpp)
+    region_test.cpp
+    region_ops2_test.cpp
+    region_contour_test.cpp)
 
 target_include_directories(vision_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(vision_tests PRIVATE vision_core)

@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -22,6 +23,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -1159,6 +1161,196 @@ void regionOpsProtoGoldenTest()
     check(threw, "region_ops.conn_invalid");
 }
 
+// contlength / 外轮廓像素 / distance_contour 的随机模糊回归。
+// golden 由 rea/_work/rt_probe/region_fuzz_probe.cpp 生成：
+//   - 2000 个固定种子随机区域（矩形并集、椭圆、噪声、游走、棋盘、
+//     斜台阶、环、孔内孤岛、线段、缺口条带；含负坐标与大坐标）；
+//   - CONT：HALCON contlength；
+//   - COUT：HALCON get_region_contour 去重像素集的 count + FNV-1a 哈希；
+//   - DIST：HALCON 轮廓点集上的 double 最近距离 sqrt(minSq)。
+void regionFuzzGoldenTest()
+{
+    const std::string path =
+        std::string(VISION_SOURCE_DIR) + "/tests/data/region_fuzz_golden.txt";
+    std::ifstream in(path);
+    if (!in)
+    {
+        check(false, "region_fuzz.golden", "cannot open " + path);
+        return;
+    }
+
+    std::vector<hv::Region> shapes;
+    std::vector<hv::Run> cur;
+    std::vector<std::pair<int, double>> conts;
+    struct CoutRec
+    {
+        int idx;
+        long long count;
+        unsigned long long hash;
+    };
+    std::vector<CoutRec> couts;
+    struct DistRec
+    {
+        int a, b;
+        double value;
+    };
+    std::vector<DistRec> dists;
+
+    auto flush = [&]() {
+        if (cur.empty())
+            return;
+        hv::Region r;
+        for (const hv::Run& run : cur)
+            r.addRun(run.row, run.cb, run.ce);
+        r.normalize();
+        shapes.push_back(std::move(r));
+        cur.clear();
+    };
+
+    std::string line;
+    while (std::getline(in, line))
+    {
+        if (line.rfind("SHAPE\t", 0) == 0)
+        {
+            flush();
+        }
+        else if (line.rfind("RUN\t", 0) == 0)
+        {
+            int row = 0, cb = 0, ce = 0;
+            if (std::sscanf(line.c_str() + 4, "%d\t%d\t%d", &row, &cb, &ce) ==
+                3)
+                cur.push_back(hv::Run{row, cb, ce});
+        }
+        else if (line.rfind("CONT\t", 0) == 0)
+        {
+            int idx = 0;
+            double v = 0.0;
+            if (std::sscanf(line.c_str() + 5, "%d\t%lf", &idx, &v) == 2)
+                conts.emplace_back(idx, v);
+        }
+        else if (line.rfind("COUT\t", 0) == 0)
+        {
+            int idx = 0;
+            long long count = 0;
+            unsigned long long hash = 0;
+            if (std::sscanf(line.c_str() + 5, "%d\t%lld\t%llu", &idx, &count,
+                            &hash) == 3)
+                couts.push_back(CoutRec{idx, count, hash});
+        }
+        else if (line.rfind("DIST\t", 0) == 0)
+        {
+            int a = 0, b = 0;
+            double v = 0.0;
+            if (std::sscanf(line.c_str() + 5, "%d\t%d\t%lf", &a, &b, &v) == 3)
+                dists.push_back(DistRec{a, b, v});
+        }
+    }
+    flush();
+
+    check(shapes.size() == 2000, "region_fuzz.shapes",
+          "expected 2000 shapes, got " + std::to_string(shapes.size()));
+    if (shapes.size() != 2000)
+        return;
+
+    auto fnvPoints = [](std::vector<cv::Point2i> pts) {
+        std::sort(pts.begin(), pts.end(),
+                  [](const cv::Point2i& a, const cv::Point2i& b) {
+                      return a.x != b.x ? a.x < b.x : a.y < b.y;
+                  });
+        pts.erase(std::unique(pts.begin(), pts.end(),
+                              [](const cv::Point2i& a, const cv::Point2i& b) {
+                                  return a.x == b.x && a.y == b.y;
+                              }),
+                  pts.end());
+        unsigned long long h = 1469598103934665603ull;
+        for (const cv::Point2i& p : pts)
+        {
+            h ^= uint32_t(p.x);
+            h *= 1099511628211ull;
+            h ^= uint32_t(p.y);
+            h *= 1099511628211ull;
+        }
+        return h;
+    };
+
+    int contFail = 0, coutFail = 0, distFail = 0;
+    for (const auto& c : conts)
+    {
+        if (c.first < 0 || c.first >= int(shapes.size()))
+        {
+            ++contFail;
+            continue;
+        }
+        const double got = hv::contLength(shapes[size_t(c.first)]);
+        const double tol = 1e-9 * std::max(1.0, std::fabs(c.second));
+        if (!(std::fabs(got - c.second) <= tol))
+        {
+            ++contFail;
+            if (contFail <= 10)
+                std::printf("  FUZZ CONT shape=%d got=%.17g want=%.17g\n",
+                            c.first, got, c.second);
+        }
+    }
+    for (const CoutRec& c : couts)
+    {
+        if (c.idx < 0 || c.idx >= int(shapes.size()))
+        {
+            ++coutFail;
+            continue;
+        }
+        const std::vector<cv::Point2i> pts =
+            hv::outerContourPixels(shapes[size_t(c.idx)]);
+        std::vector<cv::Point2i> uniq = pts;
+        std::sort(uniq.begin(), uniq.end(),
+                  [](const cv::Point2i& a, const cv::Point2i& b) {
+                      return a.x != b.x ? a.x < b.x : a.y < b.y;
+                  });
+        uniq.erase(std::unique(uniq.begin(), uniq.end(),
+                               [](const cv::Point2i& a, const cv::Point2i& b) {
+                                   return a.x == b.x && a.y == b.y;
+                               }),
+                   uniq.end());
+        const unsigned long long h = fnvPoints(pts);
+        if (long long(uniq.size()) != c.count || h != c.hash)
+        {
+            ++coutFail;
+            if (coutFail <= 10)
+                std::printf(
+                    "  FUZZ COUT shape=%d count=%lld/%lld hash=%llu/%llu\n",
+                    c.idx, (long long)uniq.size(), c.count, h, c.hash);
+        }
+    }
+    for (const DistRec& d : dists)
+    {
+        if (d.a < 0 || d.a >= int(shapes.size()) || d.b < 0 ||
+            d.b >= int(shapes.size()))
+        {
+            ++distFail;
+            continue;
+        }
+        const double got =
+            hv::distanceContour(shapes[size_t(d.a)], shapes[size_t(d.b)]);
+        const double tol = 1e-12 * std::max(1.0, std::fabs(d.value));
+        if (!(std::fabs(got - d.value) <= tol))
+        {
+            ++distFail;
+            if (distFail <= 10)
+                std::printf(
+                    "  FUZZ DIST a=%d b=%d got=%.17g want=%.17g\n", d.a, d.b,
+                    got, d.value);
+        }
+    }
+
+    std::printf("region fuzz golden: cont=%zu cout=%zu dist=%zu\n",
+                conts.size(), couts.size(), dists.size());
+    check(contFail == 0, "region_fuzz.contlength",
+          std::to_string(contFail) + " / " + std::to_string(conts.size()));
+    check(coutFail == 0, "region_fuzz.contour_pixels",
+          std::to_string(coutFail) + " / " + std::to_string(couts.size()));
+    check(distFail == 0, "region_fuzz.distance_contour",
+          std::to_string(distFail) + " / " + std::to_string(dists.size()));
+}
+
 } // namespace
 
 int runRegionCli(int argc, char** argv)
@@ -1421,6 +1613,9 @@ int runRegionCli(int argc, char** argv)
     rect2GoldenTest();
     selectShapeGoldenTest();
     regionOpsProtoGoldenTest();
+    regionFuzzGoldenTest();
+    gFails += regionOps2GoldenTest();
+    gFails += regionContourGoldenTest();
     goldenFeatureTest();
 
     if (gFails == 0)
