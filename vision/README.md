@@ -20,8 +20,9 @@
 
 ```text
 vision/
-├── CMakeLists.txt             # 顶层：OpenCV/FFTW 检测，加入 src 与 tests
+├── CMakeLists.txt             # 顶层：OpenCV/FFTW/MFC 检测，加入 src/tests/MatchTool
 ├── build.bat                  # VS2022 x64 + OpenCV 4.13，构建 vision_tests
+├── build_matching.bat         # 只构建匹配族（vision_matching + 三个对照程序）
 ├── run_examples.bat           # 每个分类跑一个示例（无需 HALCON）
 ├── README.md
 ├── src/                       # vision_core 静态库
@@ -52,6 +53,14 @@ vision/
 │       ├── select_shape.h/.cpp      # select_shape 特征筛选
 │       ├── select_shape_proto.h/.cpp# select_shape_proto 的 7 个关系特征
 │       └── shape_trans.h/.cpp       # shape_trans 的 9 种模式
+│       matching/              # HALCON 分类：Matching（vision_matching 库）
+│       ├── CMakeLists.txt     # add_library(vision_matching STATIC ...)
+│       ├── templateMask.h/.cpp      # 模板 domain 的 RLE
+│       ├── shapeMatch.h/.cpp        # create/find_shape_model（含 scale/aniso）
+│       ├── nccMatch.h/.cpp          # create/find_ncc_model
+│       └── planarDeformMatch.h/.cpp # create/find_planar_(un)calib_deformable_model
+├── MatchTool/                 # 只接线：GUI 源码在仓库根目录 MatchTool/
+│   └── CMakeLists.txt         # vision_legacy（旧引擎）+ match_tool（MFC 界面）
 ├── tests/                     # vision_tests 测试工程
 │   ├── CMakeLists.txt         # add_executable(vision_tests ...) + 链接 vision_core
 │   ├── test_main.cpp          # 子命令分发
@@ -63,6 +72,13 @@ vision/
 │   ├── region_test.cpp        # vision_tests region
 │   ├── region_ops2_test.cpp   # 集合/fill_up/boundary/skeleton/threshold
 │   ├── region_contour_test.cpp# 轮廓/生成/裁剪
+│   ├── matching/              # 匹配族的独立对照程序（原 matching/ 的三个）
+│   │   ├── CMakeLists.txt
+│   │   ├── matchTest.cpp      # matchTest --selftest / <tpl> <img>
+│   │   ├── planarDeformTest.cpp
+│   │   ├── morphTest.cpp      # morphTest --selftest
+│   │   ├── make_scale_test_images.py
+│   │   └── make_scale_rot_test_images.py
 │   └── data/
 │       ├── region_features_golden.txt # HALCON 20.11 特征真值
 │       ├── inner_circle_golden.txt    # HALCON 20.11 inner_circle 真值
@@ -74,15 +90,36 @@ vision/
 │       ├── region_fuzz_golden.txt     # 2000 区域 fuzz：CONT/COUT/DIST 真值
 │       ├── region_ops2_golden.txt     # 300 区域 × 6926 组新算子真值
 │       └── region_contour_golden.txt  # 300 区域轮廓 + 生成/裁剪 golden
+│       └── ops4_golden.txt            # edges_sub_pix / distance_transform /
+│                                       # gen_contours_skeleton_xld / estimate_noise
+│                                       # 的 HALCON 20.11 XL golden（§8）
 ├── doc/
 │   ├── hv_types.md            # Region / Image / XldCont / ImageTuple 使用说明
 │   ├── halcon_basic_types.md  # HImage/HRegion/HXLDCont 内部结构反编译
 │   ├── halcon_architecture.md # HALCON 整体分层/DB/HTuple/HHandle/算子分派
-│   └── halcon_region_features_shape_trans.md
-│                              # region_features / shape_trans 反编译
+│   ├── halcon_region_features_shape_trans.md
+│   │                          # region_features / shape_trans 反编译
+│   ├── halcon_edges_noise_dist_skeleton_trans.md
+│   │                          # edges_sub_pix / distance_transform /
+│   │                          # gen_contours_skeleton_xld / estimate_noise 反编译
+│   └── matching/              # 匹配族文档（自 matching/ 整理过来）
+│       ├── README.md          # 匹配族总览
+│       ├── HANDOVER.md        # 匹配族交接
+│       ├── SHAPEMATCH_ALGORITHM.md
+│       ├── NCCMATCH_ALGORITHM.md
+│       ├── HALCON_VS_OURS.md
+│       ├── HALCON_GAP_AND_SPEEDUP.md
+│       ├── HALCON_CANDIDATES_NMS.md
+│       └── todo.md
 ├── build/                     # CMake 生成（不提交）
 └── out/                       # 示例输出（不提交）
 ```
+
+`src/matching/` 的四个文件与 `matching/` 目录下的原文件**逐字节相同**
+（复制而非移动，原目录与其顶层 CMake 构建不受影响）；只有
+`src/matching/CMakeLists.txt`、`tests/matching/CMakeLists.txt` 是新增的接线。
+匹配族单独编成 `vision_matching` 静态库（依赖 OpenMP/AVX2，并 PUBLIC
+链接 `vision_core` 以复用 `regionMorphology` 的 IPThinning 复刻）。
 
 分类名采用 HALCON 源码树目录名（反编译树
 `rea/_work/halcon_decomp/final/source/hlib/<分类>/`），便于从算子名反查
@@ -99,10 +136,13 @@ vision/
 | 3D Reconstruction | `src/3d_reconstruction/dff_core.*` | `depth_from_focus`、`select_grayvalues_from_channels` | `3d_reconstruction/CIPDFF.c` |
 | Filters | `src/filter/deriv_core.*` | `derivate_gauss`、`derivate_vector_field` | `filter/CIPGauss.c` |
 | Morphology | `src/morphology/regionMorphology.*` | `erosion_circle`、`dilation_circle`、`opening_circle`、`closing_circle`、`erosion_rectangle1`、`dilation_rectangle1`、`opening_rectangle1`、`closing_rectangle1`、`thinning`（`skeleton` 内部算法） | `morphology/CIPGolay.c`、`CIPMorpho.c`、`HRLOpenClose.c`、`HRLMinkowski.c`、`HRLEroDilRect.c`、`CIPSkel.c` |
-| Region | `src/region/region_primitives.*`、`region_ops.*`、`fill_up.*`、`boundary.*`、`contour.*`、`skeleton.*`、`threshold.*`、`region_features.*`、`select_shape.*`、`select_shape_proto.*`、`shape_trans.*` | `region_features`（64 特征）、`select_shape`、`select_shape_proto`（7 个关系特征）、`connection`、`union1`、`union2`、`intersection`、`difference`、`symm_difference`、`complement`、`fill_up`、`fill_up_shape`、`boundary`、`get_region_contour`、`gen_contour_region_xld('center'/'border'/'border_holes')`、`gen_region_points/line/polygon`、`clip_region`、`clip_region_rel`、`skeleton`、`threshold`、`smallest_circle`、`inner_circle`、`smallest_rectangle2`、`inner_rectangle1`、`elliptic_axis`、`convex`、`shape_trans`、`gen_circle/gen_rectangle1/gen_rectangle2/gen_ellipse` | `region/CIPSelectReg.c`、`HRLClip.c`、`HRLConvex.c`、`CIPSet.c`、`CIPFillUp.c`、`HRLFillUp.c`、`CIPMorpho.c`、`HRLContour.c`、`HRLToCont.c`、`HRLSpire.c`、`HRLGen.c`、`CIPPolygon.c`、`CIPSkel.c`、`CIPThresh.c`、`HRLMorphShape.c`、`HRLDistance.c`、`HRLHull.c`、`HRLShape.c`、`CIPTransRegs.c` |
+| Region | `src/region/region_primitives.*`、`region_ops.*`、`fill_up.*`、`boundary.*`、`contour.*`、`skeleton.*`、`threshold.*`、`distance_transform.*`、`region_features.*`、`select_shape.*`、`select_shape_proto.*`、`shape_trans.*` | `region_features`（64 特征）、`select_shape`、`select_shape_proto`（7 个关系特征）、`connection`、`union1`、`union2`、`intersection`、`difference`、`symm_difference`、`complement`、`fill_up`、`fill_up_shape`、`boundary`、`get_region_contour`、`gen_contour_region_xld('center'/'border'/'border_holes')`、`gen_region_points/line/polygon`、`clip_region`、`clip_region_rel`、`skeleton`、`threshold`、`distance_transform`（city-block/chessboard/octagonal，输出 int4）、`smallest_circle`、`inner_circle`、`smallest_rectangle2`、`inner_rectangle1`、`elliptic_axis`、`convex`、`shape_trans`、`gen_circle/gen_rectangle1/gen_rectangle2/gen_ellipse` | `region/CIPSelectReg.c`、`HRLClip.c`、`HRLConvex.c`、`CIPSet.c`、`CIPFillUp.c`、`HRLFillUp.c`、`CIPMorpho.c`、`HRLContour.c`、`HRLToCont.c`、`HRLSpire.c`、`HRLGen.c`、`CIPPolygon.c`、`CIPSkel.c`、`CIPThresh.c`、`CIPDistTrans.c`、`HRLMorphShape.c`、`HRLDistance.c`、`HRLHull.c`、`HRLShape.c`、`CIPTransRegs.c` |
+| Matching | `src/matching/templateMask.*`、`shapeMatch.*`、`nccMatch.*`、`planarDeformMatch.*`（`vision_matching` 库） | `create_shape_model`/`find_shape_model`（含 `*_shape_model` 的 scale/aniso 变体）、`create_ncc_model`/`find_ncc_model`、`create_planar_(un)calib_deformable_model`/`find_planar_(un)calib_deformable_model` | `matching/` 下的算法文档（见 `doc/matching/`）；核心链：`filter/CIPEdgeSub.c`（边缘提取）、`region/CIPSkel.c`（IPThinning）、`matching/CIPMatch*.c` |
 
 > 独立参考工程 `photometric_stereo/`、`depth_from_focus/` 保持原样，
 > 本工程不修改它们。
+> `src/matching/` 与仓库根目录 `matching/` 下的文件逐字节相同（复制，
+> 原目录保持不动），只新增了两个 `CMakeLists.txt` 做接线。
 
 ---
 
@@ -131,12 +171,43 @@ cmake --build build --config Release --target vision_tests
 生成物：
 
 - `build\lib\Release\vision_core.lib`
+- `build\lib\Release\vision_matching.lib`（匹配族，链接 `vision_core`）
 - `build\bin\Release\vision_tests.exe`
+- `build\bin\Release\matchTest.exe` / `planarDeformTest.exe` / `morphTest.exe`
 
-用 VS 打开 `build/vision.sln`，解决方案里只有 `vision_core` 与
-`vision_tests` 两个工程；`vision_tests` 依赖并链接 `vision_core`。
+用 VS 打开 `build/vision.sln`，解决方案里有 `vision_core`、`vision_matching`、
+`vision_tests` 与 `tests/matching` 下的三个对照程序；`vision_tests` 只链接
+`vision_core`（不拖入匹配库），三个匹配程序链接 `vision_matching`。
 `build.bat` 会把 `opencv_world4130.dll`（以及找到时的 `fftw3f.dll`）
-复制到 exe 旁边。
+复制到 exe 旁边（新目标也走同一个 `vision_copy_runtime_dlls`）。
+
+只构建匹配族：
+
+```bat
+cmake --build build --config Release --target vision_matching
+cmake --build build --config Release --target matchTest planarDeformTest morphTest
+```
+
+### 3.1 MatchTool（MFC 界面，从 vision 构建）
+
+`match_tool` 是仓库根目录 `MatchTool/` 的 MFC 对话框界面，也在 vision 的
+CMake 里编（源码不复制，只在 `MatchTool/CMakeLists.txt` 里接线）：
+
+```bat
+rem 仓库根目录的 build_matchtool.bat：自动挑装了 MFC 的工具集，
+rem 然后 cmake -S vision -B vision\build-mfc --target match_tool
+D:\Repos\ThirdParty\shape_based_matching\build_matchtool.bat
+```
+
+- 生成物 `vision\build-mfc\bin\Release\match_tool.exe`（连同
+  `opencv_world4130.dll` / `fftw3f.dll` / `mfc140*.dll` 一起拷好）；
+- 界面里的匹配族来自 `vision/src/matching/`（`vision_matching`），
+  `MatchToolDlg.h` 的 include 已指向这一份；旧引擎（`shape_model*` /
+  `line2Dup` / `ncc/*`）由 `vision_legacy` 从仓库根目录源码编出，只给 GUI 用；
+- 需要 MFC 组件。本机 VS2022 Community 没有 atlmfc，VS18
+  （`Visual Studio 18 2026` 生成器 + VS 自带的 CMake 4.2）有，脚本会自动选；
+  用默认的 `build.bat`（VS2022）配置时只会打印「跳过 match_tool」，不影响
+  `vision_core` / `vision_tests`。
 
 ---
 
@@ -155,7 +226,7 @@ vision_tests <command> [options]
 | `deriv` | Filters | `derivate_gauss`、`derivate_vector_field` |
 | `morph` | Morphology | 8 个形态学算子 + `thinning` |
 | `types` | 基础类型 | `hv::Region / Image / XldCont / ImageTuple` 自检 |
-| `region` | Region | `region_features`（64 特征 ×37 区域全部 1e-6 内对拍）+ `select_shape`（38 区域 ×226 组参数）+ `inner_circle`（260 区域）+ `convex`（260 区域）+ `gen_rectangle2`（408 组参数）+ `select_shape_proto`（18 形状 ×7 pattern ×7 特征 = 882 值 / 210 组筛选）+ `connection`/`union1`/`union2`（36/7/3 组逐 run）+ `contlength`（18 形状）+ 2000 区域随机 fuzz（CONT/COUT/DIST）+ 300 区域 ×6926 组 `intersection`/`difference`/`symm_difference`/`complement`/`fill_up`/`fill_up_shape`/`boundary`/`skeleton`/`threshold` 真值 + 300 区域 `get_region_contour`/`gen_contour_region_xld('center'/'border'/'border_holes')` 逐点 + 2110 组生成/裁剪 golden + `shape_trans` 与各几何原语 |
+| `region` | Region | `region_features`（64 特征 ×37 区域全部 1e-6 内对拍）+ `select_shape`（38 区域 ×226 组参数）+ `inner_circle`（260 区域）+ `convex`（260 区域）+ `gen_rectangle2`（408 组参数）+ `select_shape_proto`（18 形状 ×7 pattern ×7 特征 = 882 值 / 210 组筛选）+ `connection`/`union1`/`union2`（36/7/3 组逐 run）+ `contlength`（18 形状）+ 2000 区域随机 fuzz（CONT/COUT/DIST）+ 300 区域 ×6926 组 `intersection`/`difference`/`symm_difference`/`complement`/`fill_up`/`fill_up_shape`/`boundary`/`skeleton`/`threshold` 真值 + 300 区域 `get_region_contour`/`gen_contour_region_xld('center'/'border'/'border_holes')` 逐点 + 2110 组生成/裁剪 golden + `distance_transform`（3 metric × 2 `Foreground`，24×16 区域 2304 个值 + 9×9 单种子表）+ `shape_trans` 与各几何原语 |
 | `selftest` | — | 等价于 `morph --selftest` |
 
 `run_examples.bat` 会依次跑四个分类的示例（使用本机 HALCON 20.11 示例图，
@@ -233,7 +304,33 @@ build\bin\Release\vision_tests.exe morph --mask mask.png --op thinning --out-mas
 - `--out-runs` 输出 `row cb ce` 文本（闭区间），可直接与 HALCON 的
   `get_region_runs` 逐行对比。
 
-### 4.5 CTest
+### 4.5 matching（Matching）
+
+三个独立程序（命令行接口与仓库根目录的原工程一致）：
+
+```bat
+rem 合成图自检（不需要外部图片）：shape / NCC 各一组用例
+build\bin\Release\matchTest.exe --selftest
+
+rem 真实图片：模板 + 搜索图（后续参数见 --help 前的 usage）
+build\bin\Release\matchTest.exe tpl.png img.png
+
+rem region 形态学对照（只需 vision_core）
+build\bin\Release\morphTest.exe --selftest
+
+rem 平面可变形匹配：模板/掩膜 + 一组图
+build\bin\Release\planarDeformTest.exe --templ T --mask M --dir D --glob PREFIX
+```
+
+- `matchTest --selftest` 覆盖：polarity 三种 metric、金字塔层、亚像素、
+  NCC 360° 环绕、mask（RLE 序列化、紧凑系数）等；
+- 生成测试图的脚本在 `tests/matching/make_scale_test_images.py`、
+  `make_scale_rot_test_images.py`；
+- 匹配族的算法说明/与 HALCON 的差异见 `doc/matching/`（`README.md`、
+  `SHAPEMATCH_ALGORITHM.md`、`NCCMATCH_ALGORITHM.md`、`HALCON_VS_OURS.md`
+  等），性能与差距分析见 `doc/matching/HALCON_GAP_AND_SPEEDUP.md`。
+
+### 4.6 CTest
 
 ```bat
 ctest --test-dir build -C Release
@@ -289,30 +386,36 @@ convex 与 gen_rectangle2 的 HALCON golden 对拍）。
   性能（本机 300 个大区域 / 11.1M 像素、Release x64、best-of-5 × 3 轮
   VISION/HALCON 交替；HALCON 20.11 标准版，`HALCON_SINGLE_THREAD=1`
   口径；机器负载会让单次结果波动 2–4×。完整表格见
-  `HANDOVER.md` §2.3）：64 特征一次扫描约 0.32 s（HALCON 3.2 s，约 10×
+  `HANDOVER.md` §2.3）：64 特征一次扫描约 0.26 s（HALCON 3.2 s，约 12×
   更快），小区域约 24.8 µs/区域（HALCON 31.4）；roundness/dist、连通拓扑、
   circularity、orientation 已改为 run 级/端点算法，`regionFeatures` 在
   一次调用内复用原语结果。`contlength` 已改为“按 8 连通分量分别填孔 +
   网格顶点计数”的 O(runs) 算法（与 HRLToCont/HContLength 逐值一致，
-  含孔内孤岛），从 73 ms 降到约 9.5 ms（HALCON 6.4 ms）。集合算子
-  （300 区域）：connection 3.2 µs/区域（HALCON 2.0）、union1 1.9
-  （HALCON 1.0）、union2 2.9（HALCON 5.3，**本库更快**）；差距主要来自
-  HALCON 标准版用 6 字节 int16 游程，而本库按 HALCON XL 语义用 12 字节
-  int32 游程（见 doc §10.4）。
+  含孔内孤岛）；2026-11-17 再改为**翻转流**（每游程 2 个状态翻转、
+  段内批量计数）并跳过无孔情形的填孔，9.5 → **4.4 ms**（HALCON 6.4 ms，
+  已反超）。`roundness`/`dist_mean` 按 `HRLContDist` 去掉 `hypot`
+  并成段累加，10.4 µs（HALCON XL 12.9）；`convexity` 的凸包栅格化
+  改流式逐行归并，7.1 µs（HALCON XL 5.6）；`genRectangle2` 同款改造后
+  `rectangularity` 11.0–11.7 µs（HALCON XL 11.5，**追平**）。集合算子
+  （300 区域）：connection 3.2 µs/区域（HALCON 2.0）、union1 **1.19**
+  （HALCON 1.0，本轮乒乓缓冲按线程复用）、union2 2.9（HALCON 5.3，
+  **本库更快**）；`difference`/`intersect` 删掉冗余 `normalize()`，
+  `symm_difference` 改单遍按行 XOR（见 doc §10.4）。
   select_shape_proto 的 covers/fits 与 HALCON 同量级（67.9/44.6 µs vs
   49.6/39.9 µs），distance_dilate 用游程 Chebyshev 距离代替迭代膨胀
   （17.5 µs vs 11.5 µs）。
-  新增算子（同一 300 区域基准）：intersection 3.3 µs/区域（HALCON 2.6）、
-  difference 4.1（HALCON 2.8）、symm_difference 10.2（HALCON 5.2）、
-  fill_up 8.8（HALCON 8.3，持平）、fill_up_shape(area) 9.5（HALCON 11.4，
-  更快）、boundary inner 3.1（HALCON 6.2，**更快**）、outer 4.9（6.9，
+  新增算子（同一 300 区域基准）：intersection **2.2** µs/区域（HALCON 2.7）、
+  difference **2.6**（HALCON 2.9）、symm_difference **6.2**（HALCON 5.4）、
+  fill_up 9.2（HALCON 8.3，持平）、fill_up_shape(area) 9.5（HALCON 11.4，
+  更快）、boundary inner 3.1（HALCON 6.0，**更快**）、outer 4.8（6.6，
   **更快**）、
-  inner_filled 112（99.5）、skeleton 357–372（272–274，本轮 int32 偏移候选 +
-  分支树判定）、inner_radius 497（445，本轮腐蚀缓冲复用）、
+  inner_filled 112（99.5）、skeleton 374（277，int32 偏移候选 +
+  分支树判定）、inner_radius 495（451，腐蚀缓冲复用）、
+  contlength 14.9（19.3，翻转流）、compactness 15.2（19.8）、
+  roundness 10.4（12.8）、convexity 7.3（5.6，流式栅格化）、
   get_region_contour 21–26（HALCON XL 24–37，**更快**）、
-  threshold 4 MP 6.1–7.0 ms
-  （HALCON XL 4.1–6.7 ms，约 1.0–1.4×；按 `IPBRLThresh` 反编译改成
-  “SSE 掩码 + 每行位图 + 64 位 bsf 配对”，同进程比旧路径快 25%）。
+  threshold 4 MP **3.66–3.72 ms**（HALCON XL 3.45–3.48，**1.06×**；
+  在 `IPBRLThresh` 位图结构上再做翻转位提取 + `tzcnt` + 行缓冲）。
 - `fill_up` / `fill_up_shape` / `boundary` / `skeleton` / `threshold` /
   `intersection` / `difference` / `symm_difference` / `complement`：
   300 区域 ×6926 组 HALCON 20.11 golden 全部一致

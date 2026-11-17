@@ -310,6 +310,54 @@ SBM_EXPORTS std::vector<Match> FindAnisoShapeModelCoarse(const cv::Mat& image,
 /// 调试用：把某一层的模型点写成 "row col dRow dCol" 文本
 SBM_EXPORTS void DumpModelPoints(const ShapeModel& model, int level, const std::string& path);
 
+// --------------------------------------------------------- estimate_noise
+// 对应 HALCON 20.11 的 estimate_noise(Image : : Method, Percent : Sigma)：
+//   'foerstner'      mode 0，梯度平方阈值不动点（最准，create 的首选）
+//   'immerkaer'      mode 1，Immerkær 掩膜（最快）
+//   'least_squares'  mode 2，最均匀的 Percent% 像素上 3x3 平面拟合残差
+//   'mean'           mode 3，最均匀的 Percent% 像素上均值滤波差分
+// 方法编号与 Percent 校验（1 < Percent <= 50，否则 1302）来自反编译
+// CIPNoise.c: IPEstimateNoise / sub_181114CA0 的算子包装。
+//
+// 当前只逐值验证并实现了 mode 0/1（25 个模板与 HALCON 误差 <1e-4）；
+// mode 2/3 返回 NoiseStatus::UnsupportedMethod，不给出未验证的数值。
+enum class NoiseMethod
+{
+    Foerstner = 0,      ///< 'foerstner'
+    Immerkaer = 1,      ///< 'immerkaer'
+    LeastSquares = 2,   ///< 'least_squares'（尚未移植）
+    Mean = 3            ///< 'mean'（尚未移植）
+};
+
+enum class NoiseStatus
+{
+    Ok = 0,               ///< 估计成功，sigma 有效
+    InvalidMethod,        ///< 方法名非法（HALCON 1301）
+    InvalidPercent,       ///< 要求 1 < percent <= 50（HALCON 1302）
+    UnsupportedMethod,    ///< 'least_squares'/'mean' 尚未移植
+    EstimateFailed        ///< 均匀区域不足/不收敛（HALCON 3175）
+};
+
+struct NoiseEstimate
+{
+    NoiseStatus status = NoiseStatus::EstimateFailed;
+    NoiseMethod method = NoiseMethod::Foerstner;
+    double percent = 20.0;   ///< 采用/校验的 Percent（HALCON 默认 20）
+    double sigma = 0.0;      ///< Sigma；仅 status == Ok 时有效
+
+    bool ok() const { return status == NoiseStatus::Ok; }
+};
+
+/// Percent 默认值 20（HALCON 文档）；对 mode 0/1 不参与计算。
+SBM_EXPORTS NoiseEstimate EstimateNoise(const cv::Mat& image,
+                                        NoiseMethod method = NoiseMethod::Foerstner,
+                                        double percent = 20.0);
+
+/// 方法名重载：'foerstner' | 'immerkaer' | 'least_squares' | 'mean'。
+SBM_EXPORTS NoiseEstimate EstimateNoise(const cv::Mat& image,
+                                        const std::string& method,
+                                        double percent = 20.0);
+
 } // namespace shapeMatch
 } // namespace match
 

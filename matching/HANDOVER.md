@@ -297,6 +297,50 @@ PE 备忘：样本 `test2\halcon.dll` 的 `.text` 文件偏移 = RVA − 0xC00
   下一步：复刻“按层边距的画布 + int16 A/B 系数基 + 查找侧 k 插值”，
   不再继续调图像旋转本身。
 
+### 4.4 2026-11-17 结构重构与 `estimate_noise` 接口
+
+**行为不变的重构（已用 221 套件逐案例 A/B，全部指标相同）**
+
+- 噪声：`estimateNoiseHalcon` 拆成 `buildNoiseContext`（直方图选带 +
+  3×3 腐蚀，[shapeMatch.cpp:570-639](shapeMatch.cpp#L570-L639)）、
+  `immerkaerNoise`（[641-660](shapeMatch.cpp#L641-L660)）、
+  `foerstnerNoise`（[662-731](shapeMatch.cpp#L662-L731)）；内部组合保持
+  “Foerstner 优先，失败/σ0==0 用 Immerkær”不变。25 模板 auto MinContrast
+  仍 25/25 逐值一致。
+- 公开 API `EstimateNoise(image, method, percent)`（[8425-8465](shapeMatch.cpp#L8425-L8465)，
+  声明在 `shapeMatch.h`）。Percent 语义【文档 + 反编译】：默认 20，
+  包装校验 `1 < Percent <= 50`（1302）；mode 0/1 不读 Percent，mode 2/3
+  用它选最均匀的 Percent% 像素。当前只交付 mode 0/1（25 模板 <1e-4）；
+  `'least_squares'`/`'mean'` 返回 `UnsupportedMethod`，不输出未验证数值。
+- 距离变换抽成 `upsampleLevelMaskCenters` / `buildLevelDistanceMap` /
+  `meanDistanceAt`（[3624-3664](shapeMatch.cpp#L3624-L3664)）。OpenCV
+  `DIST_L2,3` 仍是近似 chamfer，权重未与 HALCON 逐位校准（保持现状数值）。
+- 建模边缘链抽成 `preprocessXldSkeleton` / `emitContourPoints` /
+  `scorePointAt`（[2703-2856](shapeMatch.cpp#L2703-L2856)）；
+  `extractEdgesHalcon` 仍是内部建模链，**不是** `edges_sub_pix`。
+- 创建侧 `computeLevelRadii`（[3807-3852](shapeMatch.cpp#L3807-L3852)）；
+  查找侧 `buildSearchPyramid`（[6626-6742](shapeMatch.cpp#L6626-L6742)）。
+  `createShapeModelImpl` / `findShapeModelImpl` 的完整状态机拆分**未做**：
+  跨段局部变量 40+，整体搬迁风险高于收益；后续若做，先引入
+  `CreateState/FindState` 并保证 221 逐案例 A/B 为 0 差异。
+- 删除死代码：`extractEdges`、`gradientSubpixel`、`thinEdgeMask`
+  （全仓库无调用点，构建 + selftest 验证）。
+- `reduceHalfHalcon` SIMD 化为逐位精确路径（见 4.1 金字塔条），
+  `SBM_NO_REDUCE_SIMD=1` 仅供 A/B。
+
+**语义修正（有反编译证据）**
+
+- MinContrast 钳位：`if (contrastGiven || minContrastAuto) minContrast =
+  min(minContrast, contrastLow)`（`IPFinishShapeModelSub.clean.c`
+  EstimateMinContrast；IPMatchShape.c:35972 之后）。旧实现只在 auto 分支
+  钳位，已修正（[4043-4053](shapeMatch.cpp#L4043-L4053)）；auto 时原
+  `ep.low*0.25` 兜底不可达，已删除。221 逐案例结果不变（现有案例没有
+  命中该组合）。
+
+**当前回归基线（2026-11-17，`run_suite_auto.py`）**：cases 221，
+ok/warn/fail **169/20/32**，matched **463**，accurate **425**，
+recall 85.11%、precision 87.36%、meanpos 0.23px。
+
 ---
 
 ## 5. 经验与坑（最重要的一节）

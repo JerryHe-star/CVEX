@@ -135,6 +135,8 @@ std::vector<Pt> hull(std::vector<Pt> pts)
     // 天然满足。这样可以用“y 为主序”的单调链，省掉 std::sort（在 300 区域
     // 基准上凸包从 17 µs 降到 5 µs；顶点集与 x 主序版本逐点相同）。
     // 与 x 主序镜像：共线时 pop 的条件变成 cross >= 0。
+    // 注意：这里用下标写预分配缓冲（vector(2n) 的零初始化是顺序写，很快），
+    // reserve + push_back 反而因逐元素容量检查更慢（实测 rect2_len1 6.4→6.9）。
     std::vector<Pt> h(2 * pts.size());
     size_t k = 0;
     for (size_t i = 0; i < pts.size(); ++i)
@@ -297,18 +299,34 @@ void interpolSlots(int32_t r1, int32_t c1, int32_t r2, int32_t c2, bool right,
     }
 
     // 列主导：按列生成 Bresenham 点，再按行取最左/最右列。
+    // 行号单调（step=±1），故边扫边归并每行的 min/max，无需按行
+    // 分配的 lo/hi 数组（原实现对每条边两次堆分配）。
     int32_t col = dc > 0 ? c1 : c2;
     int32_t row = dc > 0 ? r1 : r2;
     const int32_t step = dc > 0 ? 1 : -1;
     const bool strict = dc <= 0; // dc<0 时 err>0 才换行
     int32_t err = 2 * dr - dca;
     const int32_t delta = 2 * (dr - dca);
-    std::vector<int32_t> lo(size_t(dr + 1), std::numeric_limits<int32_t>::max());
-    std::vector<int32_t> hi(size_t(dr + 1), std::numeric_limits<int32_t>::min());
+    const size_t start = out.size();
+
+    int32_t curRow = row;
+    int32_t mn = col;
+    int32_t mx = col;
     auto emit = [&](int32_t y, int32_t c) {
-        const size_t i = size_t(y - r1);
-        lo[i] = std::min(lo[i], c);
-        hi[i] = std::max(hi[i], c);
+        if (y != curRow)
+        {
+            out.emplace_back(curRow, right ? mx : mn);
+            curRow = y;
+            mn = c;
+            mx = c;
+        }
+        else
+        {
+            if (c < mn)
+                mn = c;
+            if (c > mx)
+                mx = c;
+        }
     };
     auto stepCond = [&](int32_t e) { return strict ? (e > 0) : (e >= 0); };
 
@@ -341,15 +359,11 @@ void interpolSlots(int32_t r1, int32_t c1, int32_t r2, int32_t c2, bool right,
     }
     if (i < ncol)
         emit(row, col);
+    out.emplace_back(curRow, right ? mx : mn);
 
-    for (int32_t y = r1; y <= r2; ++y)
-    {
-        const size_t k = size_t(y - r1);
-        const int32_t v = right ? hi[k] : lo[k];
-        if (v != std::numeric_limits<int32_t>::max() &&
-            v != std::numeric_limits<int32_t>::min())
-            out.emplace_back(y, v);
-    }
+    // dc<0 时沿列从右往左走，行号递减；翻转子区间得到行升序。
+    if (dc < 0)
+        std::reverse(out.begin() + std::ptrdiff_t(start), out.end());
 }
 
 // HConvexHull（RVA 0x27FBAA0）的顶点：左端点下凸包 + 底点 + 右端点上凸包。
@@ -357,37 +371,29 @@ void interpolSlots(int32_t r1, int32_t c1, int32_t r2, int32_t c2, bool right,
 std::vector<std::pair<int32_t, int32_t>> convexHullVertices(const Region& region)
 {
     const std::vector<Run>& runs = region.runs();
-    std::vector<int32_t> pr, pc;
-    pr.reserve(runs.size() + 2);
-    pc.reserve(runs.size() + 2);
+    // 单个 vector 同时承载 (row,col)，省掉 pr/pc/out 三次分配。
+    std::vector<std::pair<int32_t, int32_t>> h;
+    h.reserve(runs.size() + 2);
     auto slope = [](int32_t dy, int32_t dx) -> int64_t {
         if (dx == 0)
             return 0;
         return (int64_t(dy) << 15) / dx;
     };
     auto addLower = [&](int32_t row, int32_t col) {
-        while (pr.size() >= 2)
+        while (h.size() >= 2)
         {
-            const int64_t s1 =
-                slope(pc[pc.size() - 1] - pc[pc.size() - 2],
-                      pr[pr.size() - 1] - pr[pr.size() - 2]);
-            const int64_t s2 = slope(col - pc.back(), row - pr.back());
+            const int64_t s1 = slope(h[h.size() - 1].second - h[h.size() - 2].second,
+                                     h[h.size() - 1].first - h[h.size() - 2].first);
+            const int64_t s2 = slope(col - h.back().second, row - h.back().first);
             if (s1 >= s2)
-            {
-                pr.pop_back();
-                pc.pop_back();
-            }
+                h.pop_back();
             else
-            {
                 break;
-            }
         }
-        pr.push_back(row);
-        pc.push_back(col);
+        h.emplace_back(row, col);
     };
 
-    pr.push_back(runs.front().row);
-    pc.push_back(runs.front().cb);
+    h.emplace_back(runs.front().row, runs.front().cb);
     int32_t lastRow = runs.front().row;
     for (size_t i = 1; i < runs.size(); ++i)
     {
@@ -400,52 +406,36 @@ std::vector<std::pair<int32_t, int32_t>> convexHullVertices(const Region& region
     }
 
     const Run& last = runs.back();
-    if (last.ce != pc.back())
-    {
-        pr.push_back(last.row);
-        pc.push_back(last.ce);
-    }
+    if (last.ce != h.back().second)
+        h.emplace_back(last.row, last.ce);
 
     // 上凸包：从倒数第二个 run 反向扫描，只处理 row 严格变小的行。
-    const size_t base = pr.size();
+    const size_t base = h.size();
     int32_t v19 = last.row;
-    std::vector<std::pair<int32_t, int32_t>> out;
     for (size_t i = runs.size() - 1; i-- > 0;)
     {
         const Run& r = runs[i];
         if (r.row < v19)
         {
-            while (pr.size() > base)
+            while (h.size() > base)
             {
                 const int64_t s1 =
-                    slope(pc[pc.size() - 1] - pc[pc.size() - 2],
-                          pr[pr.size() - 1] - pr[pr.size() - 2]);
-                const int64_t s2 = slope(r.ce - pc.back(), r.row - pr.back());
+                    slope(h[h.size() - 1].second - h[h.size() - 2].second,
+                          h[h.size() - 1].first - h[h.size() - 2].first);
+                const int64_t s2 = slope(r.ce - h.back().second, r.row - h.back().first);
                 if (s1 >= s2)
-                {
-                    pr.pop_back();
-                    pc.pop_back();
-                }
+                    h.pop_back();
                 else
-                {
                     break;
-                }
             }
-            pr.push_back(r.row);
-            pc.push_back(r.ce);
+            h.emplace_back(r.row, r.ce);
             v19 = r.row;
         }
     }
 
-    if (!pc.empty() && pc.front() == pc.back())
-    {
-        pr.pop_back();
-        pc.pop_back();
-    }
-    out.reserve(pr.size());
-    for (size_t i = 0; i < pr.size(); ++i)
-        out.emplace_back(pr[i], pc[i]);
-    return out;
+    if (!h.empty() && h.front().second == h.back().second)
+        h.pop_back();
+    return h;
 }
 
 } // namespace
@@ -474,32 +464,26 @@ Region convexHullRegion(const Region& region)
     //   · 右链写 (row, ce)（上凸包边，a8=1，每行取末个槽）。
     // 相邻边共享顶点行：后一条边的首槽覆盖前一条边的末槽（反编译里
     // out.nruns += slots - 1 的语义），这决定了顶点行最终取哪条边的值。
+    // 直接写入 left/right（每条边先弹掉共享顶点），省掉中间 slots 与 insert。
     std::vector<std::pair<int32_t, int32_t>> left, right;
-    auto addSlots = [](std::vector<std::pair<int32_t, int32_t>>& dst,
-                       std::vector<std::pair<int32_t, int32_t>>& slots) {
-        if (slots.empty())
-            return;
-        if (dst.empty())
-        {
-            dst.swap(slots);
-            return;
-        }
-        dst.back() = slots.front(); // 共享顶点：覆盖
-        dst.insert(dst.end(), slots.begin() + 1, slots.end());
+    const size_t hcap = size_t(region.bbox().height()) + 2;
+    left.reserve(hcap);
+    right.reserve(hcap);
+    auto addEdge = [](std::vector<std::pair<int32_t, int32_t>>& dst,
+                      int32_t r1, int32_t c1, int32_t r2, int32_t c2,
+                      bool rightChain) {
+        if (!dst.empty())
+            dst.pop_back(); // 共享顶点：由本条边覆盖
+        interpolSlots(r1, c1, r2, c2, rightChain, dst);
     };
 
-    std::vector<std::pair<int32_t, int32_t>> slots;
     if (verts.size() == 2)
     {
         // count==2 走 HRLConvex 的单独分支：同一线段分别按 a8=0/1 写两遍。
-        slots.clear();
-        interpolSlots(verts[0].first, verts[0].second, verts[1].first,
-                      verts[1].second, false, slots);
-        addSlots(left, slots);
-        slots.clear();
-        interpolSlots(verts[0].first, verts[0].second, verts[1].first,
-                      verts[1].second, true, slots);
-        addSlots(right, slots);
+        addEdge(left, verts[0].first, verts[0].second, verts[1].first,
+                verts[1].second, false);
+        addEdge(right, verts[0].first, verts[0].second, verts[1].first,
+                verts[1].second, true);
     }
     else
     {
@@ -507,44 +491,36 @@ Region convexHullRegion(const Region& region)
         {
             if (verts[i + 1].first <= verts[i].first)
                 continue;
-            slots.clear();
-            interpolSlots(verts[i].first, verts[i].second,
-                          verts[i + 1].first, verts[i + 1].second, false,
-                          slots);
-            addSlots(left, slots);
+            addEdge(left, verts[i].first, verts[i].second, verts[i + 1].first,
+                    verts[i + 1].second, false);
         }
         if (verts.front().first != verts.back().first)
-        {
-            slots.clear();
-            interpolSlots(verts.front().first, verts.front().second,
-                          verts.back().first, verts.back().second, true,
-                          slots);
-            addSlots(right, slots);
-        }
+            addEdge(right, verts.front().first, verts.front().second,
+                    verts.back().first, verts.back().second, true);
         for (size_t j = verts.size() - 1; j > 0; --j)
         {
             if (verts[j - 1].first <= verts[j].first)
                 continue;
-            slots.clear();
-            interpolSlots(verts[j].first, verts[j].second,
-                          verts[j - 1].first, verts[j - 1].second, true,
-                          slots);
-            addSlots(right, slots);
+            addEdge(right, verts[j].first, verts[j].second, verts[j - 1].first,
+                    verts[j - 1].second, true);
         }
     }
 
-    Region out;
+    // 同一槽位被左右两链各写一次：row 由后写的右链决定。
+    // 两条链的行号严格递增（相邻边共享顶点已覆盖），故可直接构造
+    // 已归一化的 Region，跳过逐行 addRun 的检查与缓存失效。
+    std::vector<Run> hullRuns;
+    hullRuns.reserve(std::min(left.size(), right.size()));
     const size_t n = std::min(left.size(), right.size());
     for (size_t k = 0; k < n; ++k)
     {
-        // 同一槽位被左右两链各写一次：row 由后写的右链决定。
         const int32_t row = right[k].first;
         const int32_t cb = left[k].second;
         const int32_t ce = right[k].second;
         if (cb <= ce)
-            out.addRun(row, cb, ce);
+            hullRuns.emplace_back(row, cb, ce);
     }
-    return out;
+    return Region(std::move(hullRuns), true);
 }
 
 CircleParams smallestCircle(const Region& region)
@@ -705,7 +681,7 @@ Rect2Params smallestRectangle(const Region& region)
         const Pt& a = h[i];
         const Pt& b = h[(i + 1) % h.size()];
         double ux = b.x - a.x, uy = b.y - a.y;
-        const double len = std::hypot(ux, uy);
+        const double len = std::sqrt(ux * ux + uy * uy);
         if (len < kEps)
             continue;
         ux /= len;
@@ -1355,34 +1331,87 @@ TopologyInfo topology(const Region& region)
 // 孔洞里的孤岛也要单独计算（见公开的 contLength 包装）。
 namespace {
 
+/// 一行游程的“状态翻转”流：每个游程在 cb 处 0→1、在 ce+1 处 1→0。
+/// 两行翻转流归并、去重后，相邻翻转之间的列上两行状态都恒定，
+/// 于是逐列判定可压缩成「段内列数 × (a≠b)」一次累加，只需在
+/// 翻转列上做 2×2 顶点判定。
+struct ToggleStream
+{
+    const Run* runs;
+    size_t i;
+    size_t end;
+    int phase; // 0: cb（→1），1: ce+1（→0）
+
+    bool done() const { return i >= end; }
+
+    int64_t pos() const
+    {
+        return phase == 0 ? int64_t(runs[i].cb) : int64_t(runs[i].ce) + 1;
+    }
+
+    int nextState() const { return phase == 0 ? 1 : 0; }
+
+    void bump()
+    {
+        if (++phase == 2)
+        {
+            phase = 0;
+            ++i;
+        }
+    }
+};
+
+/// 网格顶点（列 s 与 s+1 之间）的轮廓长度贡献：4 个相邻像素里
+/// 2 个边相邻前景 → 1 个轴向步；3 个前景（凹角）→ 1 个对角步；
+/// 2 个对角前景 → 2 个对角步；0/1/4 个 → 0。
+inline void addCorner(int64_t& axis, int64_t& diag, int a0, int a1, int b0,
+                      int b1)
+{
+    const int n = a0 + a1 + b0 + b1;
+    if (n == 3)
+    {
+        diag += 1;
+        return;
+    }
+    if (n != 2)
+        return;
+    if ((a0 && a1) || (b0 && b1) || (a0 && b0) || (a1 && b1))
+        axis += 1;
+    else
+        diag += 2;
+}
+
 double contLengthComponent(const Region& region)
 {
     if (region.empty())
         return 0.0;
 
     int64_t axis = 0, diag = 0;
-    const Region filled = filledRegion(region);
-    const std::vector<Run>& runs = filled.runs();
-    const BBox bb = filled.bbox();
-    const RowIndex idx(filled);
 
-    auto contains = [&](size_t b, size_t e, int64_t c) {
-        size_t lo = b, hi = e;
-        while (lo < hi)
-        {
-            const size_t mid = (lo + hi) / 2;
-            if (int64_t(runs[mid].cb) <= c)
-                lo = mid + 1;
-            else
-                hi = mid;
-        }
-        if (lo == b)
-            return false;
-        return int64_t(runs[lo - 1].ce) >= c;
-    };
+    // 每行只有一个游程时不可能有孔（孔必然在某行内形成两段前景），
+    // 于是 filledRegion 是恒等变换，可以整段跳过（它要建背景游程 +
+    // 并查集 + 合并）。199/300 个基准形状含多游程行，其余走快路。
+    bool singleRunRows = true;
+    {
+        const std::vector<Run>& rr = region.runs();
+        for (size_t i = 1; i < rr.size(); ++i)
+            if (rr[i].row == rr[i - 1].row)
+            {
+                singleRunRows = false;
+                break;
+            }
+    }
+    Region filledStorage;
+    const Region* filled = &region;
+    if (!singleRunRows)
+    {
+        filledStorage = filledRegion(region);
+        filled = &filledStorage;
+    }
+    const std::vector<Run>& runs = filled->runs();
+    const BBox bb = filled->bbox();
+    const RowIndex idx(*filled);
 
-    std::vector<int64_t> ev;
-    ev.reserve(32);
     for (int64_t y = bb.row1 - 1; y <= bb.row2; ++y)
     {
         size_t x0, x1, y0, y1;
@@ -1390,42 +1419,59 @@ double contLengthComponent(const Region& region)
         const bool hy = idx.row(y + 1, y0, y1);
         if (!hx && !hy)
             continue;
-        ev.clear();
-        auto addEvents = [&](size_t b, size_t e) {
-            for (size_t k = b; k < e; ++k)
-            {
-                ev.push_back(int64_t(runs[k].cb) - 1);
-                ev.push_back(int64_t(runs[k].cb));
-                ev.push_back(int64_t(runs[k].ce));
-                ev.push_back(int64_t(runs[k].ce) + 1);
-            }
-        };
-        addEvents(x0, x1);
-        addEvents(y0, y1);
-        std::sort(ev.begin(), ev.end());
-        ev.erase(std::unique(ev.begin(), ev.end()), ev.end());
-        for (size_t i = 0; i < ev.size(); ++i)
+
+        ToggleStream ta{runs.data(), x0, x1, 0};
+        ToggleStream tb{runs.data(), y0, y1, 0};
+        int a = 0, b = 0;
+        int64_t p = 0;
+        bool first = true;
+
+        for (;;)
         {
-            const int64_t s = ev[i];
-            const int64_t e =
-                (i + 1 < ev.size()) ? ev[i + 1] - 1 : s;
-            if (e < s)
-                continue;
-            const bool tl = hx && contains(x0, x1, s);
-            const bool tr = hx && contains(x0, x1, s + 1);
-            const bool bl = hy && contains(y0, y1, s);
-            const bool br = hy && contains(y0, y1, s + 1);
-            const int n = int(tl) + int(tr) + int(bl) + int(br);
-            const int64_t len = e - s + 1;
-            if (n == 3)
-                diag += len;
-            else if (n == 2)
+            bool ok = false;
+            int64_t k = 0;
+            if (!ta.done())
             {
-                if ((tl && tr) || (bl && br) || (tl && bl) || (tr && br))
-                    axis += len;
-                else
-                    diag += 2 * len;
+                k = ta.pos();
+                ok = true;
             }
+            if (!tb.done())
+            {
+                const int64_t w = tb.pos();
+                if (!ok || w < k)
+                {
+                    k = w;
+                    ok = true;
+                }
+            }
+            if (!ok)
+                break;
+
+            int a2 = a, b2 = b;
+            while (!ta.done() && ta.pos() == k)
+            {
+                a2 = ta.nextState();
+                ta.bump();
+            }
+            while (!tb.done() && tb.pos() == k)
+            {
+                b2 = tb.nextState();
+                tb.bump();
+            }
+
+            // 段 [p, k-1] 内两行状态恒为 (a,b)：每个列顶点贡献
+            // 「恰好一行覆盖」的 1 个轴向步（k-1-p 个顶点）。
+            if (!first)
+            {
+                const int64_t cnt = k - 1 - p;
+                if (cnt > 0 && a != b)
+                    axis += cnt;
+            }
+            addCorner(axis, diag, a, a2, b, b2);
+            a = a2;
+            b = b2;
+            p = k;
+            first = false;
         }
     }
 
@@ -1552,7 +1598,8 @@ Region differenceRegionPlain(const Region& a, const Region& b)
     const auto& ra = a.runs();
     const auto& rb = b.runs();
     Region out;
-    out.reserve(ra.size());
+    // A\B 最多 nA+nB 段（与 HRLSymmDifference 的临时 RL 容量一致）。
+    out.reserve(ra.size() + rb.size());
     size_t j = 0;
     for (size_t i = 0; i < ra.size(); ++i)
     {
@@ -1586,8 +1633,97 @@ Region differenceRegionPlain(const Region& a, const Region& b)
         if (cur <= end)
             out.addRun(A.row, cur, end);
     }
-    out.normalize();
+    // 输出天然按 (row,cb) 升序、同行已由 addRun 合并，无需 normalize()
+    // （它会再 sort + 整表拷贝一次）。
     return out;
+}
+
+// a △ b 的单遍按行 XOR（两输入均非补集）：逐行扫两边的边界翻转，
+// 只在 (a xor b) 的 0→1 / 1→0 处开合游程。与 (A\B) ∪ (B\A) 的
+// 像素集合完全等价，但只需一次输出分配、不回写中间 Region；
+// HALCON 的 HRLSymmDifference 走两个临时 RL 再合并。
+Region symmDifferencePlain(const Region& a, const Region& b)
+{
+    const auto& ra = a.runs();
+    const auto& rb = b.runs();
+    std::vector<Run> out;
+    out.reserve(ra.size() + rb.size());
+    size_t i = 0, j = 0;
+    constexpr int32_t kMax = std::numeric_limits<int32_t>::max();
+    while (i < ra.size() || j < rb.size())
+    {
+        int32_t row;
+        if (i >= ra.size())
+            row = rb[j].row;
+        else if (j >= rb.size())
+            row = ra[i].row;
+        else
+            row = std::min(ra[i].row, rb[j].row);
+
+        const size_t aj = [&] {
+            size_t k = i;
+            while (k < ra.size() && ra[k].row == row)
+                ++k;
+            return k;
+        }();
+        const size_t bj = [&] {
+            size_t k = j;
+            while (k < rb.size() && rb[k].row == row)
+                ++k;
+            return k;
+        }();
+
+        size_t p = i, q = j;
+        bool inA = false, inB = false, open = false;
+        int32_t start = 0;
+        while (p < aj || q < bj)
+        {
+            int32_t pos = kMax;
+            if (p < aj)
+                pos = std::min(pos, inA ? ra[p].ce + 1 : ra[p].cb);
+            if (q < bj)
+                pos = std::min(pos, inB ? rb[q].ce + 1 : rb[q].cb);
+
+            if (p < aj && (inA ? ra[p].ce + 1 : ra[p].cb) == pos)
+            {
+                if (inA)
+                {
+                    inA = false;
+                    ++p;
+                }
+                else
+                    inA = true;
+            }
+            if (q < bj && (inB ? rb[q].ce + 1 : rb[q].cb) == pos)
+            {
+                if (inB)
+                {
+                    inB = false;
+                    ++q;
+                }
+                else
+                    inB = true;
+            }
+
+            const bool cur = inA != inB;
+            if (cur && !open)
+            {
+                start = pos;
+                open = true;
+            }
+            else if (!cur && open)
+            {
+                out.emplace_back(row, start, pos - 1);
+                open = false;
+            }
+        }
+        if (open)
+            out.emplace_back(row, start, kMax);
+
+        i = aj;
+        j = bj;
+    }
+    return Region(std::move(out), true);
 }
 
 } // namespace
@@ -1630,7 +1766,7 @@ Region intersectRegionPlain(const Region& a, const Region& b)
         i = iEnd;
         j = jEnd;
     }
-    out.normalize();
+    // 同上：行升序、同行为升序且不相邻（输入游程互不相邻），免 normalize()。
     return out;
 }
 
@@ -1655,7 +1791,10 @@ Region differenceRegion(const Region& a, const Region& b)
 
 Region symmDifferenceRegion(const Region& a, const Region& b)
 {
-    // HRLSymmDifference = (A \ B) ∪ (B \ A)，中间结果保留补集标志。
+    // 非补集：单遍按行 XOR（结果与 (A\B) ∪ (B\A) 等价）。
+    if (!a.isComplement() && !b.isComplement())
+        return symmDifferencePlain(a, b);
+    // 补集：HRLSymmDifference = (A \ B) ∪ (B \ A)，中间结果保留补集标志。
     return unionRegion(differenceRegion(a, b), differenceRegion(b, a));
 }
 
@@ -1797,8 +1936,42 @@ Region unionRegions(const std::vector<Region>& regions)
             if (!r.empty())
                 return r;
 
-    std::unique_ptr<PackedRun[]> bufA(new PackedRun[total]);
-    std::unique_ptr<PackedRun[]> bufB(new PackedRun[total]);
+    // 两块乒乓缓冲。HALCON 的 HXAllocRLNumTmp 从临时 RL 池取内存，重复
+    // 调用不会再为 2×total×12 B 的大块反复触发缺页；这里同样按线程复用
+    // （基准 300 区域 48 997 游程时，0.55 ms 里约 0.25 ms 是这部分）。
+    // 只对不超过 kUnionCacheRuns 的规模保留缓存，避免长期占住大内存。
+    constexpr size_t kUnionCacheRuns = size_t(1) << 20; // 1M 游程 = 12 MB/块
+    struct Scratch
+    {
+        std::unique_ptr<PackedRun[]> a, b;
+        size_t capA = 0, capB = 0;
+    };
+    PackedRun* bufA = nullptr;
+    PackedRun* bufB = nullptr;
+    std::unique_ptr<PackedRun[]> ownA, ownB;
+    if (total <= kUnionCacheRuns)
+    {
+        static thread_local Scratch scratch;
+        if (scratch.capA < total)
+        {
+            scratch.a.reset(new PackedRun[total]);
+            scratch.capA = total;
+        }
+        if (scratch.capB < total)
+        {
+            scratch.b.reset(new PackedRun[total]);
+            scratch.capB = total;
+        }
+        bufA = scratch.a.get();
+        bufB = scratch.b.get();
+    }
+    else
+    {
+        ownA.reset(new PackedRun[total]);
+        ownB.reset(new PackedRun[total]);
+        bufA = ownA.get();
+        bufB = ownB.get();
+    }
     std::vector<Span> cur;
     cur.reserve(live);
     size_t pos = 0;
@@ -1818,8 +1991,8 @@ Region unionRegions(const std::vector<Region>& regions)
     bool inA = true;
     while (cur.size() > 1)
     {
-        const PackedRun* src = inA ? bufA.get() : bufB.get();
-        PackedRun* dst = inA ? bufB.get() : bufA.get();
+        const PackedRun* src = inA ? bufA : bufB;
+        PackedRun* dst = inA ? bufB : bufA;
         std::vector<Span> next;
         next.reserve((cur.size() + 1) / 2);
         size_t outPos = 0;
@@ -1861,7 +2034,7 @@ Region unionRegions(const std::vector<Region>& regions)
         cur.swap(next);
         inA = !inA;
     }
-    const PackedRun* src = inA ? bufA.get() : bufB.get();
+    const PackedRun* src = inA ? bufA : bufB;
     std::vector<Run> out(cur[0].n);
     for (size_t k = 0; k < cur[0].n; ++k)
     {
@@ -2634,13 +2807,27 @@ RoundnessInfo roundnessInfo(const Region& region)
 
     double sum = 0.0, sum2 = 0.0;
     int64_t count = 0;
-    auto addPixel = [&](int32_t row, int32_t c) {
-        const double dx = std::trunc(ac.col - double(c));
+    // HRLContDist（RVA 0x2857DA0）逐轮廓像素累加 Σd、Σd²：
+    //   dx = trunc(centroidCol - c)，dy = trunc(centroidRow - row)（整数），
+    //   d = sqrt(dx² + dy²)。同一行 dy 恒定，且列每 +1 时 dx 恰好 -1，
+    //   因此按列区间成批累加（省掉逐像素 trunc 与 hypot，和 HALCON 同构）。
+    auto addRange = [&](int32_t row, int32_t c0, int32_t c1) {
+        if (c0 > c1)
+            return;
         const double dy = std::trunc(ac.row - double(row));
-        const double d = std::hypot(dx, dy);
-        sum += d;
-        sum2 += d * d;
-        ++count;
+        const double dy2 = dy * dy;
+        double x = ac.col - double(c0);
+        const int64_t n = int64_t(c1) - int64_t(c0) + 1;
+        for (int64_t k = 0; k < n; ++k, x -= 1.0)
+        {
+            // dx = trunc(centroidCol - c)：跨过 0 时 trunc 不是恒定 -1
+            // （trunc(0.5)=0、trunc(-0.5)=0），故按列递推 double 再截断。
+            const double ddx = std::trunc(x);
+            const double d2 = ddx * ddx + dy2;
+            sum += std::sqrt(d2);
+            sum2 += d2;
+        }
+        count += n;
     };
 
     std::vector<std::pair<int32_t, int32_t>> both; // 上下同时覆盖的列区间
@@ -2690,31 +2877,30 @@ RoundnessInfo roundnessInfo(const Region& region)
             }
         }
 
-        addPixel(r.row, r.cb);
-        int32_t cur = r.cb + 1;
-        int32_t last = r.cb;
-        for (const auto& iv : both)
+        // 游程两端永远是边界像素（左右邻列是背景）；中间列只有在
+        // 「上下邻行同时覆盖」时才不是边界。
+        addRange(r.row, r.cb, r.cb);
+        if (r.ce > r.cb)
         {
-            if (iv.second < cur)
-                continue;
-            if (iv.first > cur)
+            const int32_t end = r.ce - 1;
+            int32_t cur = r.cb + 1;
+            for (const auto& iv : both)
             {
-                for (int32_t c = cur; c < iv.first; ++c)
-                    addPixel(r.row, c);
-                last = iv.first - 1;
+                if (iv.second < cur)
+                    continue;
+                if (iv.first > end)
+                    break;
+                const int32_t lo = std::max(iv.first, cur);
+                if (lo > cur)
+                    addRange(r.row, cur, lo - 1);
+                cur = std::max(cur, iv.second + 1);
+                if (cur > end)
+                    break;
             }
-            cur = std::max(cur, iv.second + 1);
-            if (cur > r.ce)
-                break;
+            if (cur <= end)
+                addRange(r.row, cur, end);
+            addRange(r.row, r.ce, r.ce);
         }
-        if (cur <= r.ce)
-        {
-            for (int32_t c = cur; c <= r.ce; ++c)
-                addPixel(r.row, c);
-            last = r.ce;
-        }
-        if (last != r.ce)
-            addPixel(r.row, r.ce);
     }
 
     const double F = double(count);
@@ -2950,7 +3136,6 @@ Region genRectangle2(double row, double col, double phi, double len1,
     // 角度先归一到 [0,π)；phi>=π/2 时减 π/2 并交换两条半边长。四角用
     // round-half-away 取整后，用 HRLInterpol（a8=0/1）对两条折线做
     // 逐行槽填充，相邻边共享顶点槽（后边首槽覆盖前边末槽）。
-    Region out;
     double l1 = std::fabs(len1);
     double l2 = std::fabs(len2);
     while (phi < 0.0)
@@ -2976,41 +3161,39 @@ Region genRectangle2(double row, double col, double phi, double len1,
     const auto c3 = corner(-1, 1);
     const auto c4 = corner(1, 1);
 
-    std::vector<std::pair<int32_t, int32_t>> left, right, slots;
-    auto addSlots = [](std::vector<std::pair<int32_t, int32_t>>& dst,
-                       std::vector<std::pair<int32_t, int32_t>>& s) {
-        if (s.empty())
-            return;
-        if (dst.empty())
-        {
-            dst.swap(s);
-            return;
-        }
-        dst.back() = s.front(); // 共享顶点：覆盖
-        dst.insert(dst.end(), s.begin() + 1, s.end());
+    // 与 convexHullRegion 相同的写法：槽直接写入左/右链（每条边先弹掉
+    // 共享顶点），最后用 Region(runs, assumeNormalized=true) 直接构造。
+    std::vector<std::pair<int32_t, int32_t>> left, right;
+    const int32_t rLo = std::min(std::min(c1.first, c2.first),
+                                 std::min(c3.first, c4.first));
+    const int32_t rHi = std::max(std::max(c1.first, c2.first),
+                                 std::max(c3.first, c4.first));
+    const size_t hcap = size_t(std::max(0, rHi - rLo)) + 2;
+    left.reserve(hcap);
+    right.reserve(hcap);
+    auto addEdge = [](std::vector<std::pair<int32_t, int32_t>>& dst, int32_t r1,
+                      int32_t c1s, int32_t r2, int32_t c2s, bool rightChain) {
+        if (!dst.empty())
+            dst.pop_back(); // 共享顶点：由本条边覆盖
+        interpolSlots(r1, c1s, r2, c2s, rightChain, dst);
     };
-    slots.clear();
-    interpolSlots(c1.first, c1.second, c2.first, c2.second, false, slots);
-    addSlots(left, slots);
-    slots.clear();
-    interpolSlots(c2.first, c2.second, c3.first, c3.second, false, slots);
-    addSlots(left, slots);
-    slots.clear();
-    interpolSlots(c1.first, c1.second, c4.first, c4.second, true, slots);
-    addSlots(right, slots);
-    slots.clear();
-    interpolSlots(c4.first, c4.second, c3.first, c3.second, true, slots);
-    addSlots(right, slots);
+    addEdge(left, c1.first, c1.second, c2.first, c2.second, false);
+    addEdge(left, c2.first, c2.second, c3.first, c3.second, false);
+    addEdge(right, c1.first, c1.second, c4.first, c4.second, true);
+    addEdge(right, c4.first, c4.second, c3.first, c3.second, true);
 
+    std::vector<Run> runs;
     const size_t n = std::min(left.size(), right.size());
+    runs.reserve(n);
     for (size_t k = 0; k < n; ++k)
     {
-        const int32_t r = right[k].first;
+        const int32_t rr = right[k].first;
         const int32_t cb = left[k].second;
         const int32_t ce = right[k].second;
         if (cb <= ce)
-            out.addRun(r, cb, ce);
+            runs.emplace_back(rr, cb, ce);
     }
+    Region out(std::move(runs), true);
     out.setConvexPrimitive(true);
     return out;
 }

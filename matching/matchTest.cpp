@@ -102,6 +102,44 @@ void selfTest()
     std::fprintf(stderr, "selftest: start\n");
     std::printf("== 合成图自检 ==\n");
 
+    // --- estimate_noise 公开接口（HALCON estimate_noise 的参数语义）
+    {
+        std::printf("== estimate_noise ==\n");
+        cv::Mat noise(64, 64, CV_32F);
+        cv::RNG rng(12345);
+        rng.fill(noise, cv::RNG::NORMAL, 0.0, 5.0);
+        cv::Mat noisy;
+        noise.convertTo(noisy, CV_8U, 1.0, 128.0);
+
+        const match::shapeMatch::NoiseEstimate i0 = match::shapeMatch::EstimateNoise(
+            noisy, match::shapeMatch::NoiseMethod::Immerkaer);
+        const match::shapeMatch::NoiseEstimate f0 = match::shapeMatch::EstimateNoise(
+            noisy, std::string("foerstner"));
+        std::printf("      immerkaer sigma=%.4f  foerstner sigma=%.4f\n", i0.sigma,
+                    f0.sigma);
+        check(i0.status == match::shapeMatch::NoiseStatus::Ok, "immerkaer 状态 Ok");
+        check(f0.status == match::shapeMatch::NoiseStatus::Ok, "foerstner 状态 Ok");
+        check(i0.sigma > 2.0 && i0.sigma < 12.0, "immerkaer sigma 在 [2,12]（真值 5）");
+        check(f0.sigma > 0.0 && f0.sigma < 12.0, "foerstner sigma 在 (0,12]");
+
+        check(match::shapeMatch::EstimateNoise(noisy, std::string("mean")).status ==
+                  match::shapeMatch::NoiseStatus::UnsupportedMethod,
+              "mean 未移植 -> UnsupportedMethod");
+        check(match::shapeMatch::EstimateNoise(noisy, std::string("bogus")).status ==
+                  match::shapeMatch::NoiseStatus::InvalidMethod,
+              "非法方法名 -> InvalidMethod");
+        check(match::shapeMatch::EstimateNoise(noisy, std::string("foerstner"), 0.5).status ==
+                  match::shapeMatch::NoiseStatus::InvalidPercent,
+              "Percent<=1 -> InvalidPercent");
+        check(match::shapeMatch::EstimateNoise(noisy, std::string("foerstner"), 50.0).status ==
+                  match::shapeMatch::NoiseStatus::Ok,
+              "Percent=50 合法");
+        cv::Mat constant(32, 32, CV_8U, cv::Scalar(7));
+        check(match::shapeMatch::EstimateNoise(constant, std::string("foerstner")).status ==
+                  match::shapeMatch::NoiseStatus::EstimateFailed,
+              "常量图（非空直方图 <3 bin）-> EstimateFailed");
+    }
+
     struct Case
     {
         const char* kind;

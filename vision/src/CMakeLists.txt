@@ -22,6 +22,7 @@ add_library(vision_core STATIC
     region/contour.cpp
     region/skeleton.cpp
     region/threshold.cpp
+    region/distance_transform.cpp
     region/shape_trans.cpp
     region/region_features.cpp
     region/select_shape.cpp
@@ -45,3 +46,7 @@ if(VISION_FFTW_FOUND)
     target_link_libraries(vision_core PRIVATE ${FFTW3F_LIB})
     target_compile_definitions(vision_core PRIVATE PS_USE_FFTW)
 endif()
+
+# matching/：HALCON 模板匹配族（shape / NCC / planar deformable），
+# 单独成 vision_matching 库并链接 vision_core（需要 regionMorphology 的 IPThinning）。
+add_subdirectory(matching)

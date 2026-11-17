@@ -69,6 +69,29 @@ endfunction()
 add_subdirectory(src)
 add_subdirectory(tests)
 
+# ---------------------------------------------------------------- MFC 测试界面
+# MatchTool 的源码在仓库根目录 MatchTool/，这里只把 match_tool 目标接进 vision
+# 的构建树（见 MatchTool/CMakeLists.txt）。需要 MFC 组件；当前工具集没有就跳过。
+# 注意：VS2022 Community 默认不带 MFC，VS18 带 —— build_matchtool.bat 会自动挑。
+option(VISION_BUILD_MATCH_TOOL "Build the MFC MatchTool GUI (needs the MFC component)" ON)
+
+if(MSVC AND WIN32 AND VISION_BUILD_MATCH_TOOL)
+    get_filename_component(_msvc_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    get_filename_component(_msvc_bin "${_msvc_bin}" DIRECTORY)
+    get_filename_component(_msvc_bin "${_msvc_bin}" DIRECTORY)
+    get_filename_component(_msvc_root "${_msvc_bin}" DIRECTORY)
+    file(GLOB _mfc_libs "${_msvc_root}/atlmfc/lib/x64/mfc*.lib")
+    if(_mfc_libs)
+        add_subdirectory(MatchTool)
+    else()
+        message(STATUS "跳过 match_tool：当前工具集没有 MFC（${_msvc_root}/atlmfc）")
+        message(STATUS "  需要的话在 Visual Studio 安装程序里勾选「C++ MFC 生成工具」，")
+        message(STATUS "  或改用装了 MFC 的工具集（本机 VS2022 Community 没有，VS18 有）")
+    endif()
+elseif(MSVC AND WIN32)
+    message(STATUS "VISION_BUILD_MATCH_TOOL=OFF：不构建 MFC 界面")
+endif()
+
 enable_testing()
 add_test(NAME morphology_selftest COMMAND vision_tests morph --selftest)
 add_test(NAME core_types_selftest COMMAND vision_tests types)

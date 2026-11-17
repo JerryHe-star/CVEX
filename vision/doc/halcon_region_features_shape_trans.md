@@ -859,6 +859,55 @@ region 为每行 `[cb, ce]`。
 `shape_trans('convex')` 的逐 run 输出，本实现 **260/260 逐 run 完全
 一致**；数据在 `tests/data/convex_golden.txt`。
 
+`HRLConvexity`（0x28630A0）= `HRLCopy` → `HRLConvex` → 取凸包 region 的
+面积 → `min(1, area/hullArea)`（region 对象会缓存 `convexity`，但基准
+每轮重建 region，等价于每次重算）。语义本库早已逐 run 一致，2026-11-17
+只做常数优化：
+
+- `interpolSlots` 的列主导分支原来为**每条边**分配 `lo`/`hi` 两个
+  按行数组（`dr+1` 个 int32）→ 改为流式逐行 min/max 归并，段末
+  `emplace_back(row, right?mx:mn)`；`dc<0` 时行号递减，翻转子区间。
+- 槽直接写入左/右链（`pop_back()` 覆盖共享顶点后追加），删掉中间
+  `slots` 缓冲与 `insert`；`left`/`right` 按 bbox 高 + 2 预留。
+- `convexHullVertices` 的 `pr`/`pc`/`out` 三个 vector 合并为一个
+  `vector<pair<int32_t,int32_t>>`。
+- 输出用 `Region(std::move(runs), assumeNormalized=true)` 构造，
+  跳过逐行 `addRun` 的合并判定与缓存失效（左右链行号严格递增）。
+
+**10.4 → 7.1 µs/区域**（HALCON XL 5.6，1.28×）；`convex` golden 260/260、
+37 golden 形状 2368/2368 特征仍在 1e-6 内。
+
+### 7.6b roundness / dist_mean / dist_deviation：HRLContDist
+
+`HRLContDist`（0x2857D60）按 CPU 分派到 `sub_182857DA0` / `sub_182858140`。
+反编译的算法（`sub_182857DA0`）：
+
+1. `HRLContour2` 把 region 转成**轮廓像素 region**（RL 表示）；
+2. 对轮廓 region 的每个 run 的每一列（即每个轮廓像素）：
+   `dy = trunc(centroid_row - row)`、`dx = trunc(centroid_col - col)`
+   （都是整数），累加 `Σ d`、`Σ d²`，`d = sqrt(dx² + dy²)`；
+3. `dist_mean = Σd / F`，`dist_deviation = sqrt(Σd²/F − mean²)`，
+   `roundness = 1 − dev/mean`（`num_sides = 1.4111·(mean/dev)^0.4724`）。
+
+关键点：**HALCON 没有用 `hypot`**，而是整数平方和再一次 `sqrtsd`。
+本库原来逐像素 `std::hypot`（libm 的防溢出实现，比 `sqrt` 慢一个量级），
+且每像素两次 `trunc`。改为：
+
+- 同一行的 `dy` 只算一次；列按区间成批处理（轮廓像素在 run 内成段）；
+- 每像素只做一次 `trunc(ac.col − c)` 与一次 `sqrt(dx²+dy²)`，`Σd²`
+  直接累加整数平方和（与 HALCON 同构，精度反而更好）；
+- 轮廓像素集合的判定不变：游程两端必是边界，中间列仅在“上下邻行
+  同时覆盖”时才不是边界。
+
+注意 `trunc(cx − c)` 在跨过 0 时**不是恒定 −1**（`trunc(0.5)=0`、
+`trunc(−0.5)=0`），不能简单用整数递减（本轮踩过：1×10 长条的
+`dist_mean` 从 2 变 2.4）。
+
+**21.5 → 10.4 µs/区域**（HALCON XL 12.9，**0.81×**）。37 golden 形状
+64 特征里 `dist_mean`/`dist_deviation`/`roundness`/`num_sides`
+全部进入 1e-6（改前 128 项超差，改用 `sqrt` 后 exact 从 2240/2368
+升到 2368/2368）。
+
 ### 7.7 rectangularity：HRLRectangle2 与 HRLInterpol 的精确复刻
 
 `HRLRectangularity` 的分支见 §7.2；其中 `HRLRectangle2`
@@ -879,6 +928,15 @@ region 为每行 `[cb, ce]`。
 > “y 主序”单调链、**去掉 `std::sort`**（300 个基准形状顶点集 0 差异）。
 > 凸包 17.6 → 5.7 µs，`rect2_len1` 18.4 → 6.6 µs、`max_diameter`
 > 17.3 → 5.5 µs。
+>
+> 2026-11-17 补充：`genRectangle2` 原来每条边经中间 `slots` 向量
+> `insert` 进左/右链，再逐行 `addRun` 组装。改成与 `convexHullRegion`
+> 相同的写法（`pop_back()` 覆盖共享顶点 + 直接追加、`Region(runs,
+> assumeNormalized=true)` 直接构造）。`rectangularity` 每次要调 1–6 次
+> `genRectangle2`，**15.6 → 11.0–11.7 µs**（HALCON XL 11.5，1.01×）。
+> 也试过把 `hull()` 的 `vector<Pt>(2n)` 换成 `reserve + push_back`
+> （省掉 2n 点零初始化），实测反而更慢（`rect2_len1` 6.4 → 6.9 µs，
+> 逐元素容量检查 > 顺序零写），已回退。
 
 与旧实现的差别：旧实现用“四角 + 连续扫描线 + 半边长 +0.5”，在旋转
 角度（如 11.25°）上与 HALCON 差 1–4 像素；新实现逐位一致。
@@ -934,9 +992,21 @@ region 为每行 `[cb, ce]`。
   线段/缺口条带，含负坐标与 ±1200 大坐标），**2000/2000 一致**；
 - 额外边界：两个孤立像素 = 2、2×2 方块 + 孤立像素 = 5、1×10 长条 = 18、
   3×3 挖心 = 8、对角两像素 = 2√2、棋盘 = 8√2、7×7 环 + 孔内孤岛 = 25。
-- 性能（300 个大 region / 11.1M 像素）：**73 ms → 10.8 ms**
-  （HALCON 7.66 ms；差异主要来自按分量拆分与逐分量填孔），同时把
-  `compactness` 和 5 特征扫描拉回 HALCON 同量级（11.0 vs 8.6 ms）。
+
+**性能（2026-11-17 重写）**：原实现按“每对相邻行的 4×N 个事件列”
+`std::sort` + `unique`，再对每个事件做 4 次二分查找；瓶颈是排序与
+二分（24.9 µs/区域，占 74%），其次是 `filledRegion`（8.8 µs）。
+现在：
+
+- **翻转流**：每个游程只贡献 2 个状态翻转（`cb`→1、`ce+1`→0），两条
+  行流归并去重后，在翻转列上做 2×2 顶点判定（`addCorner`）；两翻转
+  之间的整段两行状态恒定，按 `列数 × (a≠b)` 一次累加轴向步。
+- **无孔免填**：某行出现两段前景是孔的必要条件；每行只有一个游程时
+  `filledRegion` 是恒等变换，直接跳过（300 个基准里 101 个走快路）。
+- 8 连通分量拆分与孤立像素 +1 的语义完全不变。
+
+结果：**33.7 → 14.7 µs/区域**（HALCON XL 19.3，**0.76×**），300 个
+基准形状与改前**逐值 0 差异**，fuzz 2000/2000 仍一致。
 
 ---
 
@@ -1191,14 +1261,25 @@ vision 测试 `select_shape_proto.values` **882/882**、
 | 操作 | 优化前 | 现在 | HALCON 20.11（XL） |
 |---|---:|---:|---:|
 | connection（逐 region，8 连通） | 5.3 µs/区域 | **3.2 µs/区域** | 2.2 µs/区域 |
-| union1（300 个一起） | 8.7 µs/区域 | **1.3–2.1 µs/区域** | 1.0–1.3 µs/区域 |
-| union2（前后两半） | 10.3 µs/区域 | **2.7–3.3 µs/区域** | 4.8–5.0 µs/区域 |
-| contlength（含 fill） | 36 µs/区域 | **31–33 µs/区域** | 20–22 µs/区域 |
+| union1（300 个一起） | 8.7 µs/区域 | **1.19 µs/区域**（2026-11-17：缓冲复用） | 1.0 µs/区域 |
+| union2（前后两半） | 10.3 µs/区域 | **2.9–3.3 µs/区域** | 4.7–5.0 µs/区域 |
+| intersection / difference | — | **2.2 / 2.6 µs/区域** | 2.7 / 2.9 µs/区域 |
+| symm_difference | 10.2 µs/区域 | **6.2 µs/区域**（单遍按行 XOR） | 5.4 µs/区域 |
+| contlength（含 fill） | 36 µs/区域 | **14.9 µs/区域** | 19.3 µs/区域 |
 
 微基准（`rea/_work/rt_probe/merge_bench.cpp`）用与 `HRLMergePacked`
 相同的 POD 归并处理同样 48 997 个游程的锦标赛：**0.30 ms**，与
-HALCON union1 的 0.33 ms 基本一致；说明归并内核本身已无差距，
-剩余差异来自每 region 的 Region 对象管理与调用层次，而不是游程宽度。
+HALCON union1 的 0.33 ms 基本一致。这也解释了 `union1` 之前为何停在
+0.55 ms——差异就是每次重新分配两块 588 KB 缓冲的缺页（`merge_bench`
+的分配在计时之外）。改成按线程复用后实测 **0.357 ms**，与微基准吻合。
+
+补充（2026-11-17）：集合算子还有两处纯浪费被清掉——
+`differenceRegionPlain` / `intersectRegionPlain` 末尾的 `normalize()`
+（输出本就按 (row,cb) 升序、同行已合并，等于每次多一次 `std::sort`
++ 整表拷贝）；以及 `symm_difference` 的 `(A\B) ∪ (B\A)` 三遍结构，
+非补集输入改**单遍按行 XOR**（逐行扫两边边界翻转，在 `a xor b` 的
+0→1/1→0 处开合），补集输入仍走原分支以保持 HALCON 的补集公式。
+6926 组集合 golden 与 60 对补集结合律仍全部通过。
 
 ### 10.5 HALCON XL 对照（halconxl.dll）
 
@@ -1371,11 +1452,40 @@ byte `[100.9,100.1]` → `[100,100]`（截断后合法且选中 100）；real
 5. 行尾若仍有未闭合 run，用该行 `ce` 收口。
 
 本库落地为 SSE2 版（`mask16u`/`mask16s`：`min(lo,v)==lo && max(hi,v)==hi`
-取 16 位掩码，拼 64 位）+ 每行 64 位位图（2048 宽 256 B，常驻 L1）+
-`_BitScanForward64` 两两配对（跨字 carry），输出用
-`ceil(w/2)*h` 预分配 + `emplace_back`。
-**踩坑**：`_BitScanForward64` 对 0 的索引是未定义（MSVC 这里写成 1），
-全 1 的尾段必须显式 `len = 64 - s`，否则会多产一条 run。
+取 16 位掩码，拼 64 位）+ 每行 64 位位图（2048 宽 256 B，常驻 L1）。
+
+**run 提取（2026-11-17 按 AVX2 内核 `sub_1829C79A0` 的结构重写）**：
+反编译里的内层循环是
+
+```c
+v72 = ~w;                                  /* 背景掩码 */
+LABEL_41:
+  bsf(v77, v73);                           /* 起点 */
+  *cb = base + v77;
+  v72 = v72 >> v77 << v77;                 /* 背景位清到起点之后 */
+  if (!v72) { carry = 1; goto 下一字; }     /* 贯穿到字末 */
+  bsf(v78, v72);                           /* 终点 */
+  v73 = v73 >> v78 << v78;                 /* 前景位清到终点之后 */
+  *ce = base + v78 - 1;
+  ...
+```
+
+即用**前景/背景两个掩码**交替 bsf，而不是“bsf 起点 + 深移位求长度”。
+本库改用等价的**翻转位掩码** `t = w ^ (w << 1)`（bit i 表示 w[i]≠w[i-1]）：
+每个 run 一次循环迭代、成对取两次最低置位；字首 bit0 只在“跨字延续”
+时清掉，上一字的 run 在本字首结束则先落盘。最低置位用 `_tzcnt_u64`
+（编码为 `rep bsf`，无 BMI1 的老 CPU 退化为 `bsf`，非零输入结果相同）。
+行内先写进 `ceil(w/2)` 大小的本地缓冲（裸指针写，无容量检查），整行
+一次 `insert`——对应 HALCON 直接写预分配 RL 指针（`v75 += 6`）。
+实测 run 提取从 6.5 ns/run 降到 **4.2 ns/run**（924 507 条 run）。
+
+**踩坑**：
+1. 旧写法的 `_BitScanForward64` 对 0 的索引是未定义（MSVC 这里写成 1），
+   全 1 的尾段必须显式 `len = 64 - s`，否则会多产一条 run；
+2. 新写法“开启”只记 `openCb`、闭合时才 append，**字首闭合那条路径
+   必须显式落盘**，否则会改写上一条 run 的 `ce`（65×1 单行用例暴露，
+   行内自检 `fused threshold selfcheck bad=0/3584` 抓到）。
+
 int2/uint2/int4/real 仍走 `cv::inRange + Region::fromMask`。
 
 ### 11.7 验证与性能
@@ -1392,29 +1502,36 @@ int2/uint2/int4/real 仍走 `cv::inRange + Region::fromMask`。
 `vision_tests region` 的 `region_ops2.*` 全部通过（6926/6926 输出、
 6/6 错误分支；另含 tuple/补集满平面/invalid 参数等 API 断言）。
 
-性能（300 个大 region，best-of-5 × 3 轮交替，2026-11-15 复测；
-HALCON `thread_num=1`）：
+性能（300 个大 region，best-of-5 × 2–3 轮交替，2026-11-17 复测；
+HALCON `thread_num=1`；倍率按 XL）：
 
 | 操作 | 本库 | HALCON 20.11 | 备注 |
 |---|---:|---:|---|
-| intersection | 3.3 µs/区域 | 2.6 | int32 游程，1.27× |
-| difference | 4.1 | 2.8 | 1.47× |
-| symm_difference | 10.2 | 5.2 | 两次差 + 一次并，1.96× |
-| fill_up | 8.8 | 8.3 | 持平（1.06×） |
+| intersection | 2.2 µs/区域 | 2.7 | **0.81×**（去冗余 normalize） |
+| difference | 2.6 | 2.9 | **0.88×** |
+| symm_difference | 6.2 | 5.4 | **1.15×**（单遍按行 XOR） |
+| fill_up | 9.2 | 8.3 | 持平（1.11×） |
 | fill_up_shape(area) | 9.5 | 11.4 | 更快（0.83×） |
-| boundary inner | 3.1 | 6.2 | **更快（0.50×）** |
-| boundary outer | 4.9 | 6.9 | **更快（0.71×）** |
+| boundary inner | 3.1 | 6.0 | **更快（0.51×）** |
+| boundary outer | 4.8 | 6.6 | **更快（0.73×）** |
 | boundary inner_filled | 112 | 99.5 | 同量级（1.13×） |
-| skeleton | 357–372 | 272–274 | **1.3×**，int32 偏移候选 + 分支树判定（HALCON 同构） |
-| inner_circle（`inner_radius`） | 497 | 445 | **1.12×**，SE 行腐蚀/交复用三块缓冲 |
-| threshold 4 MP | 6.1–7.0 ms | 4.1–6.7 ms | **1.0–1.4×**：HALCON `IPBRLThresh` 的位图 + 64 位 bsf 结构 |
+| skeleton | 374 | 277 | **1.35×**，int32 偏移候选 + 分支树判定（HALCON 同构） |
+| inner_circle（`inner_radius`） | 495 | 451 | **1.10×**，SE 行腐蚀/交复用三块缓冲 |
+| contlength | 14.9 | 19.3 | **0.77×**，翻转流 + 无孔免填（§7.8） |
+| compactness | 15.2 | 19.8 | **0.77×**，同上 |
+| roundness / dist_mean | 10.4 | 12.9 | **0.81×**，去 `hypot` + 列区间累加（§7.6b） |
+| convexity | 7.1–7.3 | 5.6 | 1.28×，流式栅格化 + 单 vector 凸包（§7.6） |
+| rectangularity | 11.0–11.7 | 11.5 | **1.01×**，genRectangle2 去中间缓冲（§7.7） |
+| threshold 4 MP | 3.66–3.72 ms | 3.45–3.48 ms | **1.06×**：翻转位提取 + `tzcnt` + 行缓冲 |
 
-结论：集合/fill/boundary/`get_region_contour` 已与 HALCON 同量级或更快；
-`threshold` 按 `IPBRLThresh` 反编译重写后从 1.9× 降到 **1.0–1.4×**
-（同进程 A/B 比旧路径快 25%；XL 自身在 4.1–6.7 ms 间波动）；
-`skeleton` 从 3.1× 降到 **1.3×**（int32 偏移候选 + 分支树判定 + run 区间
+结论：集合/fill/boundary/`get_region_contour`/`threshold`/`rectangularity`
+已与 HALCON XL 同量级或更快。`threshold` 从 1.9× 一路降到 **1.06×**
+（`IPBRLThresh` 位图结构 → 翻转位提取 + `tzcnt` + 行缓冲）；
+`skeleton` 从 3.1× 降到 **1.35×**（int32 偏移候选 + 分支树判定 + run 区间
 候选）；`sub_1827DE540` 的 AVX2 只用于网格初始化，判定本身是标量，
-因此 skeleton 剩余 0.3× 差距主要在清理趟与每候选约 20 cycle 的标量判定。
+因此 skeleton 剩余差距主要在清理趟与每候选约 20 cycle 的标量判定。
+`union1` 从 1.9× 降到 **1.19×**：归并内核本来就与 HALCON 持平，
+差的是每次重新分配 2×total×12 B 缓冲的缺页（§10.4）。
 
 ---
 

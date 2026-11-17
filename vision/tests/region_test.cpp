@@ -4,6 +4,7 @@
 //   - L 形：rows 0..5 -> cols 0..10，rows 6..10 -> cols 0..5；
 //   - 全部在 clip_region=false 下测量。
 #include "region_features.h"
+#include "distance_transform.h"
 #include "region_ops.h"
 #include "region_primitives.h"
 #include "select_shape.h"
@@ -1353,6 +1354,155 @@ void regionFuzzGoldenTest()
 
 } // namespace
 
+// distance_transform 回归：golden 来自 HALCON 20.11 XL（tests/data/ops4_golden.txt）。
+//   · DT_RUN 段：24×16 游程区域，3 metric × 2 Foreground = 2304 个值；
+//   · 9×9 单像素种子：octagonal 的掩膜权重表（doc §2.3 的独立探针）；
+//   · fg + 全幅 region：图像外按背景算（DT_FULL 段 v(3,4)=4）。
+static void distanceTransformGoldenTest()
+{
+    const std::string path =
+        std::string(VISION_SOURCE_DIR) + "/tests/data/ops4_golden.txt";
+    std::ifstream in(path);
+    if (!in)
+    {
+        check(false, "distance_transform.golden", "cannot open " + path);
+        return;
+    }
+
+    hv::Region reg;
+    reg.addRun(0, 1, 6).addRun(5, 10, 18).addRun(6, 3, 7);
+
+    std::string line;
+    while (std::getline(in, line))
+    {
+        if (line.rfind("DT_RUN ", 0) != 0)
+            continue;
+        std::istringstream hs(line);
+        std::string tag, metric, fg;
+        hs >> tag >> metric >> fg;
+
+        std::vector<std::vector<int>> gold;
+        while (gold.size() < 16 && std::getline(in, line))
+        {
+            const size_t pos = line.find(':');
+            if (pos == std::string::npos)
+                break;
+            std::istringstream vs(line.substr(pos + 1));
+            std::vector<int> row;
+            int v = 0;
+            while (vs >> v)
+                row.push_back(v);
+            gold.push_back(row);
+        }
+        const std::string name = "distance_transform." + metric + "." + fg;
+        if (gold.size() != 16 || gold[0].size() != 24)
+        {
+            check(false, (name + ".parse").c_str());
+            continue;
+        }
+
+        int bad = 0;
+        std::string first;
+        try
+        {
+            const hv::Image img = hv::distanceTransform(reg, metric,
+                                                        fg == "fg", 24, 16);
+            if (img.type() != hv::PixelType::Int4 || img.width() != 24 ||
+                img.height() != 16)
+            {
+                check(false, (name + ".type").c_str());
+                continue;
+            }
+            for (int r = 0; r < 16; ++r)
+            {
+                for (int c = 0; c < 24; ++c)
+                {
+                    const int got = img.plane0().at<int32_t>(r, c);
+                    if (got != gold[r][c])
+                    {
+                        if (bad++ == 0)
+                            first = "(" + std::to_string(r) + "," +
+                                    std::to_string(c) + ") got " +
+                                    std::to_string(got) + " want " +
+                                    std::to_string(gold[r][c]);
+                    }
+                }
+            }
+        }
+        catch (const std::exception& e)
+        {
+            check(false, (name + ".throw").c_str(), e.what());
+            continue;
+        }
+        check(bad == 0, name.c_str(), first);
+    }
+
+    // 9×9 单像素种子：octagonal 的权重表（独立于上面的大区域）。
+    {
+        static const int kOct[9][9] = {
+            {6, 5, 4, 4, 4, 4, 4, 5, 6}, {5, 4, 4, 3, 3, 3, 4, 4, 5},
+            {4, 4, 3, 2, 2, 2, 3, 4, 4}, {4, 3, 2, 2, 1, 2, 2, 3, 4},
+            {4, 3, 2, 1, 0, 1, 2, 3, 4}, {4, 3, 2, 2, 1, 2, 2, 3, 4},
+            {4, 4, 3, 2, 2, 2, 3, 4, 4}, {5, 4, 4, 3, 3, 3, 4, 4, 5},
+            {6, 5, 4, 4, 4, 4, 4, 5, 6}};
+        hv::Region seed;
+        seed.addRun(4, 4, 4);
+        const hv::Image img =
+            hv::distanceTransform(seed, "octagonal", false, 9, 9);
+        int bad = 0;
+        std::string first;
+        for (int r = 0; r < 9; ++r)
+            for (int c = 0; c < 9; ++c)
+            {
+                const int got = img.plane0().at<int32_t>(r, c);
+                if (got != kOct[r][c] && bad++ == 0)
+                    first = "(" + std::to_string(r) + "," + std::to_string(c) +
+                            ") got " + std::to_string(got) + " want " +
+                            std::to_string(kOct[r][c]);
+            }
+        check(bad == 0, "distance_transform.octagonal.9x9", first);
+    }
+
+    // fg + 全幅 region：图像外按背景算（HALCON：8×8 全幅 region 的 (3,4)=4）。
+    {
+        hv::Region full;
+        full.addRun(0, 0, 7);
+        for (int r = 1; r < 8; ++r)
+            full.addRun(r, 0, 7);
+        const hv::Image img =
+            hv::distanceTransform(full, "city-block", true, 8, 8);
+        const int v00 = img.plane0().at<int32_t>(0, 0);
+        const int v34 = img.plane0().at<int32_t>(3, 4);
+        check(v00 == 1 && v34 == 4, "distance_transform.fg.full_image",
+              "got " + std::to_string(v00) + "," + std::to_string(v34));
+    }
+
+    // 错误路径：空 region → HALCON 4056；未知 metric → 1301。
+    {
+        bool threw = false;
+        try
+        {
+            hv::distanceTransform(hv::Region(), "city-block", false, 8, 8);
+        }
+        catch (const std::invalid_argument&)
+        {
+            threw = true;
+        }
+        check(threw, "distance_transform.empty_region");
+
+        threw = false;
+        try
+        {
+            hv::distanceTransform(reg, "manhattan", false, 24, 16);
+        }
+        catch (const std::invalid_argument&)
+        {
+            threw = true;
+        }
+        check(threw, "distance_transform.unknown_metric");
+    }
+}
+
 int runRegionCli(int argc, char** argv)
 {
     (void)argc;
@@ -1616,6 +1766,7 @@ int runRegionCli(int argc, char** argv)
     regionFuzzGoldenTest();
     gFails += regionOps2GoldenTest();
     gFails += regionContourGoldenTest();
+    distanceTransformGoldenTest();
     goldenFeatureTest();
 
     if (gFails == 0)

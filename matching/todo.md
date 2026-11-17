@@ -10,4 +10,4 @@
         }
 4. extractEdgesHalcon 是不是对应 halcon 的 edges_sub_pix (, Edges, 'canny', 1, 20, 40),为什么要两次，如果是 edges_sub_pix，仿照halcon 抽离成对外函数
 5. 里面用到了  distance_transform ，也是单独抽离
-6. createShapeModelImpl findShapeModelImpl 太长了，有些可以拆分成多个函数吧
+6. createShapeModelImpl findShapeModelImpl 太长了，有些可以拆分成多个函数，这样更加规范

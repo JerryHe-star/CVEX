@@ -14,15 +14,19 @@ using namespace std;
 // 四套算法都在 match 命名空间下：
 //   ncc/ncc_model.h       NCC（归一化互相关，来自 Fastest_Image_Pattern_Matching）
 //   shape_model.h         形状匹配（Linemod）
-//   matching/shapeMatch.h   create/find_shape_model 的复现（普通 / scaled / aniso）
-//   matching/nccMatch.h     create/find_ncc_model 的复现
+//   vision/src/matching/shapeMatch.h   create/find_shape_model 的复现（普通 / scaled / aniso）
+//   vision/src/matching/nccMatch.h     create/find_ncc_model 的复现
 // 界面用下拉框在四者之间切换，结果统一成 match::NccMatch 后走同一套显示逻辑。
+//
+// 匹配族的两份头文件指向 vision/src/matching/：界面从 vision 的构建树编译
+// （build_matchtool.bat → vision/build-mfc 的 match_tool 目标），用的是 vision
+// 里那一份源码；根目录 matching/ 只是历史副本，改算法请改 vision/src/matching/。
 #include "../ncc/ncc_types.h"
 #include "../ncc/ncc_geometry.h"
 #include "../ncc/ncc_model.h"
 #include "../shape_model.h"
-#include "../matching/shapeMatch.h"
-#include "../matching/nccMatch.h"
+#include "../vision/src/matching/shapeMatch.h"
+#include "../vision/src/matching/nccMatch.h"
 
 // CMatchToolDlg 對話方塊
 class CMatchToolDlg : public CDialogEx

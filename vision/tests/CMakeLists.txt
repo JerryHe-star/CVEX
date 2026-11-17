@@ -19,3 +19,6 @@ target_compile_definitions(vision_tests PRIVATE
 
 vision_apply_options(vision_tests)
 vision_copy_runtime_dlls(vision_tests)
+
+# matching/ 的独立对照程序（matchTest / planarDeformTest / morphTest）。
+add_subdirectory(matching)

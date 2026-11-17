@@ -106,36 +106,51 @@ out 尺寸 = floor(w/2) × floor(h/2)
 
 ### 2.4 边缘提取链（模型点与轮廓点）
 
-`extractEdgesHalcon`（[shapeMatch.cpp:2656](shapeMatch.cpp#L2656)）：
+`extractEdgesHalcon`（[shapeMatch.cpp:2857](shapeMatch.cpp#L2857)）内部已按
+HALCON 建模链命名拆成若干段；它**不是**公开算子 `edges_sub_pix`，而是
+`create_shape_model` 内部的 Sobel→阈值/NMS→细化→滞后→XLD 链：
 
 1. 阈值/NMS：`edgeMaskQuantized(gx,gy,mag,low,low,max(low,MinContrast))`
-   （[2132](shapeMatch.cpp#L2132)）。建模入口按 HALCON 钳位：`low==0 → 1`、
-   `high>=low`（[2699-2710](shapeMatch.cpp#L2699-L2710)）【反编译 IPMatchShape.c:31547-31558】。
+   （[2266](shapeMatch.cpp#L2266)）。建模入口按 HALCON 钳位：`low==0 → 1`、
+   `high>=low`（[2899-2910](shapeMatch.cpp#L2899-L2910)）【反编译 IPMatchShape.c:31547-31558】。
 2. 图像域裁剪（alpha/ROI）在阈值/NMS 之后、细化之前。
-3. `IPThinning`（区域形态学细化，`regionMorphology::Thinning`）。
-4. 滞后：在细化轮廓内做 `high→low` 的 8 连通生长（[2530-2600](shapeMatch.cpp#L2530-L2600)）。
-5. 段过滤：8 连通段面积 `< min_size` 删除（[2630](shapeMatch.cpp#L2630)）。
+3. `IPThinning`（区域形态学细化，`thinMaskDispatch` [2553](shapeMatch.cpp#L2553)）。
+4. 滞后：在细化轮廓内做 `high→low` 的 8 连通生长（`thinHysteresis`
+   [2572](shapeMatch.cpp#L2572)）。
+5. 段过滤：8 连通段面积 `< min_size` 删除（`filterSmallSegments`
+   [2672](shapeMatch.cpp#L2672)）。
 6. 两条输出：
    - `contourPoints`：**细化前**边缘区域的逐像素亚像素点表（stage-2 用，
-     `|gr·t|≤0.8 && |gc·t|≤0.8`，记录 `x=row-refRow-gr·t`），
+     `|gr·t|≤0.8 && |gc·t|≤0.8`，记录 `x=row-refRow-gr·t`），由
+     `emitContourPoints` [2788-2834](shapeMatch.cpp#L2788-L2834) 生成，
      对应 HALCON `level+0x48`【反编译 31795-31840】；
-   - `points`：细化后的 XLD 链采样点（评分点表）。
+   - `points`：细化后的 XLD 链采样点（评分点表），每个像素由
+     `scorePointAt` [2835-2856](shapeMatch.cpp#L2835-L2856) 做亚像素修正，
+     XLD 预处理在 `preprocessXldSkeleton` [2703-2787](shapeMatch.cpp#L2703-L2787)。
+
+两次调用建模链（[4070-4116](shapeMatch.cpp#L4070-L4116)）对应 HALCON 的
+“先估参数、再正式提取”：第一遍在 `Contrast='auto'` 时估 `min_size` 并取
+未钳位阈值的 L0 细化区域（面积定 stride、半径与 0.85 自检区域）；第二遍
+把阈值 0→1、`high>=low` 钳位后生成评分点与 `contourPoints`。
 
 ### 2.5 auto 参数
 
 | 参数 | 语义 | 代码/证据 |
 |---|---|---|
 | Contrast | `auto` 走 F 曲线 + 直方图两次候选扫描（`acEstimate`）；单值元组 → `lo=hi=v`；`[lo,hi]` 分别使用；第三项是 `min_size` | [925-2289](shapeMatch.cpp#L925-L2289)（`acEstimate` [1554](shapeMatch.cpp#L1554)） |
-| MinContrast | `<0`=auto：`round(2.5·σ)`，σ 由 `IPEstimateNoise`（Foerstner→Immerkær）得到，并钳到 `contrastLow`；详见 2.5.1 | [3918-3925](shapeMatch.cpp#L3918-L3925)、[478-629](shapeMatch.cpp#L478-L629) |
+| MinContrast | `<0`=auto：`round(2.5·σ)`，σ 由 `IPEstimateNoise`（Foerstner→Immerkær）得到；反编译语义：`contrastGiven || minContrastAuto` 时再钳到 `contrastLow`（显式 Contrast 也钳，显式 MinContrast + auto Contrast 不钳）。详见 2.5.1 | [3964-4053](shapeMatch.cpp#L3964-L4053)、[742-769](shapeMatch.cpp#L742-L769) |
 | min_size | 显式值直接用；auto 在 L0 细化区域上取 3% 面积分位；逐层 `>>l` | [3985-4010](shapeMatch.cpp#L3985-L4010) |
 | Optimization | `auto` 按 L0 细化面积分档 stride：≤1400→1、≤2100→2、≤2800→3、否则 4 | [4048-4064](shapeMatch.cpp#L4048-L4064)【反编译 IPMatchShape.c:36829-36848】 |
 | NumLevels | `IPEstimateShapeModelLevels` 的距离变换判据（`estimateHalconLevelsImage`） | [3633](shapeMatch.cpp#L3633)、[4145-4166](shapeMatch.cpp#L4145-L4166) |
 
 #### 2.5.1 `MinContrast='auto'` 与 `estimateNoiseHalcon`
 
-`estimateNoiseHalcon`（[478-629](shapeMatch.cpp#L478-L629)）复刻 HALCON
-`IPEstimateNoise`，在**模板 bbox/ROI** 的 8 位灰度图上估计噪声；调用点
-[3918-3925](shapeMatch.cpp#L3918-L3925)：
+`estimateNoiseHalcon`（[742-769](shapeMatch.cpp#L742-L769)）复刻 HALCON
+`IPEstimateNoise`，内部拆成 `buildNoiseContext`（公共前置，[570-639](shapeMatch.cpp#L570-L639)）、
+`immerkaerNoise`（mode 1，[641-660](shapeMatch.cpp#L641-L660)）、
+`foerstnerNoise`（mode 0，[662-731](shapeMatch.cpp#L662-L731)）。
+它在**模板 bbox/ROI** 的 8 位灰度图上估计噪声；调用点
+[3964-3971](shapeMatch.cpp#L3964-L3971)：
 
 ```cpp
 const HalconNoiseEstimate ne = estimateNoiseHalcon(gray(roi));
@@ -143,7 +158,7 @@ const double noise = ne.ok ? ne.sigma : -1.0;
 autoMinContrastValue = std::round(2.5 * std::max(noise, 1.0));
 ```
 
-输出结构 `HalconNoiseEstimate`（[470-476](shapeMatch.cpp#L470-L476)）：
+输出结构 `HalconNoiseEstimate`（[734-740](shapeMatch.cpp#L734-L740)）：
 
 | 字段 | 含义 |
 |---|---|
@@ -154,22 +169,22 @@ autoMinContrastValue = std::round(2.5 * std::max(noise, 1.0));
 
 处理流程：
 
-1. **直方图选带**（[485-513](shapeMatch.cpp#L485-L513)）：统计 256 bin 灰度
+1. **直方图选带**（[580-609](shapeMatch.cpp#L580-L609)）：统计 256 bin 灰度
    直方图，首/末非空 bin 记为 `f/l`；区间内非空 bin 少于 3 个直接失败。若
    端部 bin 数超过相邻 bin 的 2 倍（或相邻为空），则 `lo=f+1`、`hi=l-1`；
    **只有两端都内移**时才按 `[lo,hi]` 阈值化，否则用整幅区域。
-2. **区域 + 腐蚀**（[515-538](shapeMatch.cpp#L515-L538)）：按上述阈值生成
+2. **区域 + 腐蚀**（[610-640](shapeMatch.cpp#L610-L640)）：按上述阈值生成
    0/255 掩膜，做 3×3 腐蚀（边界补 0）；腐蚀后像素数 `< 50` 失败。该区域
    `R` 是后续所有统计的支撑域。
-3. **Immerkær**（[540-555](shapeMatch.cpp#L540-L555)）：只在 `R` 上累加
+3. **Immerkær**（[641-660](shapeMatch.cpp#L641-L660)）：只在 `R` 上累加
    3×3 拉普拉斯响应绝对值，得到 `σ1`。
-4. **Foerstner**（[557-616](shapeMatch.cpp#L557-L616)）：在 `R` 上对梯度平方
+4. **Foerstner**（[662-731](shapeMatch.cpp#L662-L731)）：在 `R` 上对梯度平方
    做阈值不动点迭代，得到 `σ0`。
-5. **输出选择**（[618-628](shapeMatch.cpp#L618-L628)）：`σ0 != 0` 时
+5. **输出选择**（[748-766](shapeMatch.cpp#L748-L766)）：`σ0 != 0` 时
    `sigma=σ0`，否则回退到 Immerkær；`ok` 只表示公共前置成功，mode 0 失败
    不会把 `ok` 置 false。
 
-**Foerstner 的不动点迭代**（[557-616](shapeMatch.cpp#L557-L616)）：
+**Foerstner 的不动点迭代**（[662-731](shapeMatch.cpp#L662-L731)）：
 
 这里的“平坦区域”不是空间连通区域，也不会“处理完一个区域再处理下一个”。
 区域 `R` 固定不变；每轮只是按新阈值 `tau` 从同一批像素里重新选低梯度集合：
@@ -195,6 +210,30 @@ sigma0 = 0.5·sqrt(tau)
 - 系数 `2.39221119` 按截断卡方分布标定：对加性白噪声，`gx`、`gy` 的方差
   都是 `2σ²`，所以 `E[g²]=4σ²`；该系数使固定点落在 `tau≈4σ²`，从而
   `σ0=0.5√tau≈σ`。
+
+**MinContrast 的钳位（反编译确证）**：`EstimateMinContrast` 末尾为
+`if (contrastGiven || minContrastAuto) minContrast = min(minContrast, contrastLow);`
+（`IPFinishShapeModelSub.clean.c`；IPMatchShape.c:35972 之后）。因此显式
+Contrast + 显式 MinContrast 也会钳位；只有 `Contrast='auto'` 且 MinContrast
+为字面值时不钳。旧实现只钳 auto 分支，2026-11-17 按证据修正
+（[4043-4053](shapeMatch.cpp#L4043-L4053)）。
+
+#### 2.5.2 公开的 `estimate_noise(Image,Method,Percent:Sigma)`
+
+`shapeMatch.h` 暴露 `NoiseMethod` / `NoiseStatus` / `NoiseEstimate` 和
+`EstimateNoise(image, method, percent)`（实现
+[8425-8465](shapeMatch.cpp#L8425-L8465)）。
+
+- Method 整数映射（反编译 CIPNoise.c 的算子包装）：`'foerstner'=0`、
+  `'immerkaer'=1`、`'least_squares'=2`、`'mean'=3`。
+- Percent：文档为“所用图像点的百分比”，默认 20；包装里校验
+  `1 < Percent <= 50`（否则错误 1302；`sub_181114CA0` / `0x181115501`）。
+  mode 0/1 完全不读 Percent（文档也明示结果与 Percent 无关）；mode 2/3
+  才用它选“最均匀的 Percent% 像素”
+  （`sub_181119E20`/`sub_181119480`：IPEdges → HPercentRange → 阈值区域）。
+- 当前只交付 mode 0/1（25 个模板与 HALCON 误差 <1e-4）；mode 2/3 返回
+  `UnsupportedMethod`，不给出未验证数值。
+- 状态码：非法方法 1301、非法 Percent 1302、均匀区域不足/不收敛 3175。
 
 ### 2.6 XLD 链分解与点表
 
@@ -225,18 +264,26 @@ p.row = row + 0.5 - uy·t
 p.col = col + 0.5 - ux·t
 ```
 
-（a15 约定，[2720-2800](shapeMatch.cpp#L2720-L2800)）。梯度方向取该点的单位梯度，
+（a15 约定，[2835-2856](shapeMatch.cpp#L2835-L2856)）。梯度方向取该点的单位梯度，
 与亚像素位置一起进入 `ModelPoint`。
+
+**是的，模板点是亚像素的**：细化只决定“哪些像素”，随后 `scorePointAt`
+（评分点）和 `emitContourPoints`（stage-2 轮廓点）都会调用
+`gradientSubpixelRaw`（[2521](shapeMatch.cpp#L2521)，HALCON
+`sub_1823D9000`）求 `t`，再按 `row+0.5−uy·t` 输出。旧的
+`gradientSubpixel`（3×3 二次拟合）、`thinEdgeMask`（Zhang-Suen）和
+`extractEdges` 已确认无调用点并在 2026-11-17 删除；`thinMaskDispatch`
+（`regionMorphology::Thinning`）是唯一在用的细化入口。
 
 ### 2.8 层数裁剪
 
 - auto 层数由距离变换判据决定后，若某层点数过少会被裁掉。
 - 当前保留一条历史经验：顶层点数 `<8` 时砍掉该层（HALCON 的截断阈值是 4，
-  本实现用 8，属于已知的非 HALCON 项，[4168-4174](shapeMatch.cpp#L4168-L4174)）。
+  本实现用 8，属于已知的非 HALCON 项，[4216-4222](shapeMatch.cpp#L4216-L4222)）。
 
 ### 2.9 auto 步长与 0.85 自检
 
-每层区域半径（[4185-4235](shapeMatch.cpp#L4185-L4235)）：
+每层区域半径（`computeLevelRadii`，[3807-3852](shapeMatch.cpp#L3807-L3852)）：
 
 ```
 R_l       = max sqrt(dr²+dc²)   （该层细化区域像素到取整层中心）
@@ -253,7 +300,7 @@ anisoRowStep_l= √2/rowR_l,  anisoColStep_l = √2/colR_l
 
 【反编译 `sub_1823E4620` 36245-36350 + 探针 `dump_auto_steps`】
 
-**0.85 自检**（`sub_1823E7D60`，[4250-4620](shapeMatch.cpp#L4250-L4620)）：
+**0.85 自检**（`sub_1823E7D60`，[4258-4740](shapeMatch.cpp#L4258-L4740)）：
 对每层按名义位姿 ±半步生成视图（角度偏移 `step0/2`、逐层 ×2、上限 π/16），
 把该层图做 `IPBImageTransform`（角度轴：双线性；尺度轴：抗混叠
 `n=trunc(1/s+0.995)` 的 n×n 子样本取整平均），在变换图上重走
@@ -270,61 +317,63 @@ Sobel→阈值/NMS→细化→滞后，取同像素单位梯度的带符号 cos 
 ### 2.10 离散化与网格对齐
 
 - 第 0 层角度：`halconAngleLevel0` 做“起点按步长对齐 + 近整圈提升”
-  （[3543](shapeMatch.cpp#L3543)、[4722-4728](shapeMatch.cpp#L4722-L4728)）：
+  （[3502](shapeMatch.cpp#L3502)、[4731-4737](shapeMatch.cpp#L4731-L4737)）：
   对齐后补一个采样点，若 extent 越过 `float(2π)` 就转整圈
   （`n=round(2π/step)`、`step=2π/n`、用原始起点重新对齐）。
 - 上层角度：`min(π/16, 2·prevStep)`，非整圈 `n=round(extent/step)+1`、
-  整圈 `n=round(2π/step)`；`n=max(n,2)`（[4755-4785](shapeMatch.cpp#L4755-L4785)）。
+  整圈 `n=round(2π/step)`；`n=max(n,2)`（[4770-4800](shapeMatch.cpp#L4770-L4800)）。
 - 尺度/aniso：`n=max(2, round(range/step)+1)`，`stepEff=range/(n-1)`；
-  `alignScaleRangeToOne` 让 1.0 落在网格上（[3487-3540](shapeMatch.cpp#L3487-L3540)）。
+  `alignScaleRangeToOne` 让 1.0 落在网格上（[3455-3478](shapeMatch.cpp#L3455-L3478)）。
 - 最粗层退化：半边已超过整个范围时该维 `n=1`。
 
 ### 2.11 模型内容与序列化
 
 - `ShapeModel` 保存层点表、stage-2 轮廓点、每层网格、auto 使用的
   Contrast/MinContrast/min_size、角度/尺度范围与步长。
-- `save/load`（[8227-8320](shapeMatch.cpp#L8227-L8320)）用于跨进程复用；
+- `save/load`（[8285-8410](shapeMatch.cpp#L8285-L8410)）用于跨进程复用；
   模型文件格式版本变化会给出明确错误。
 
 ### 2.12 createShapeModel 逐层执行顺序
 
 这一节把 2.1–2.11 串成实际执行顺序，入口
-`createShapeModelImpl`（[3808-4808](shapeMatch.cpp#L3808-L4808)）。
+`createShapeModelImpl`（[3854-4819](shapeMatch.cpp#L3854-L4819)）。
 
 #### 循环前（全局只做一次）
 
 1. 灰度化、ROI（默认整幅）、mask；模型原点为
-   `origin=(roi.x+(w-1)/2, roi.y+(h-1)/2)`（[3810-3845](shapeMatch.cpp#L3810-L3845)）。
+   `origin=(roi.x+(w-1)/2, roi.y+(h-1)/2)`（[3885-3893](shapeMatch.cpp#L3885-L3893)）。
 2. 按 `scaleKind` 确定尺度范围；层数先按 `floor(log2(maxExtent))-2`
-   计算，用户给了 `NumLevels` 就取较小值（[3876-3882](shapeMatch.cpp#L3876-L3882)）。
-3. `buildPyramid` 建 2×2 均值金字塔（[3890](shapeMatch.cpp#L3890)）；逐层
-   mask 用 `downsampleMaskCoverage` 降采样（[3927-3933](shapeMatch.cpp#L3927-L3933)）。
+   计算，用户给了 `NumLevels` 就取较小值（[3925-3933](shapeMatch.cpp#L3925-L3933)）。
+3. `buildPyramid` 建 2×2 均值金字塔（[3936](shapeMatch.cpp#L3936)）；逐层
+   mask 用 `downsampleMaskCoverage` 降采样（[3978-3979](shapeMatch.cpp#L3978-L3979)）。
 4. auto `MinContrast`：`estimateNoiseHalcon(gray(roi))`，再算
-   `round(2.5·max(σ,1))`（[3918-3925](shapeMatch.cpp#L3918-L3925)，详见 2.5.1）。
+   `round(2.5·max(σ,1))`；之后按 `contrastGiven || minContrastAuto` 钳到
+   `contrastLow`（[3964-4053](shapeMatch.cpp#L3964-L4053)，详见 2.5.1）。
 5. 初始化 `cell`（auto Optimization 先按 1）、`modelLevels/levelEps/levelThin`；
    auto Contrast 只在第一次进层时由 `acEstimate` 计算一次，所有层复用
-   （[3975-3996](shapeMatch.cpp#L3975-L3996)）。
+   （[4027-4040](shapeMatch.cpp#L4027-L4040)）。
 
-#### 每层循环（`l=0..levels-1`，[3956-4142](shapeMatch.cpp#L3956-L4142)）
+#### 每层循环（`l=0..levels-1`，[4002-4214](shapeMatch.cpp#L4002-L4214)）
 
 1. 取该层金字塔图 `pyr[l]`，计算 Sobel 梯度 `gx/gy/mag`。
 2. 组装该层 `EdgeParams`：
    - `Contrast`：显式 low/high，或全局 auto 值；
-   - `MinContrast`：显式值，或 auto 值再钳到 `ep.low`；
+   - `MinContrast`：显式值，或 auto 值；`contrastGiven || minContrastAuto`
+     时再钳到 `ep.low`；
    - `minSize`：显式值，或 L0 自动估计后逐层右移 `minSize >> l`。
 3. **第一遍 `extractEdgesHalcon`（不钳位）**：只为拿该层细化区域
    `levelThin[l]` 和面积 `thinArea`。L0 用面积决定 auto stride：
    `≤1400→1`、`≤2100→2`、`≤2800→3`、否则 `4`
-   （[4043-4061](shapeMatch.cpp#L4043-L4061)）。
+   （[4070-4106](shapeMatch.cpp#L4070-L4106)）。
 4. **第二遍 `extractEdgesHalcon`（钳位）**：生成评分点 `pts` 和 stage-2
-   轮廓点 `contourPts`；提取链见 2.4（[4065-4068](shapeMatch.cpp#L4065-L4068)）。
+   轮廓点 `contourPts`；提取链见 2.4（[4116](shapeMatch.cpp#L4116)）。
 5. 点先按 `/2^l` 换回原图坐标，过滤 ROI 与该层 mask；再减去该层参考原点
    `(origin+0.5)/2^l-0.5`，写入
-   `modelLevels[l].points/contourPoints`（[4079-4101](shapeMatch.cpp#L4079-L4101)、[4139-4141](shapeMatch.cpp#L4139-L4141)）。
+   `modelLevels[l].points/contourPoints`（[4129-4152](shapeMatch.cpp#L4129-L4152)、[4189-4191](shapeMatch.cpp#L4189-L4191)）。
 6. L0 额外用 `levelThin[0]` 算 `maxRadius/regionRowR/regionColR`，供 auto
-   步长使用（[4107-4138](shapeMatch.cpp#L4107-L4138)）。
+   步长使用（[4155-4187](shapeMatch.cpp#L4155-L4187)）。
 
-#### 循环结束（[4144-4805](shapeMatch.cpp#L4144-L4805)）
+#### 循环结束（[4216-4820](shapeMatch.cpp#L4216-L4820)）
 
 1. `estimateHalconLevelsImage` 按距离变换收窄层数；顶层点数 `<8` 的层砍掉
    （[4144-4172](shapeMatch.cpp#L4144-L4172)）。
@@ -360,13 +409,15 @@ Sobel→阈值/NMS→细化→滞后，取同像素单位梯度的带符号 cos 
 
 ### 3.2 搜索图金字塔、梯度与位置范围
 
+整段已抽成 `buildSearchPyramid`（[6626-6742](shapeMatch.cpp#L6626-L6742)），
+返回 `SearchPyramid{pyr,gx,gy,pad,stride,rows,cols,rLo/rHi/cLo/cHi}`：
+
 - `buildPyramid`（2×2 均值）+ 顶层按 `floor(w/2^l)` 尺寸；搜索图小于 8×8 的层直接截断。
 - 每层 `sobelPadded(pyr[l], 16, gx, gy)`：梯度平面带 16px replicate padding，
-  评分时用 `rowP+pad` 访问（[6820-6880](shapeMatch.cpp#L6820-L6880)）。
+  评分时用 `rowP+pad` 访问。
 - 梯度平面用 `thread_local` 复用，省 50–70MB 的分配/触页。
 - 有效位置范围：默认 `border_shape_models=false`，用该层模型点包围盒
-  （按请求最小尺度放宽）限制原点范围，模型放不下的位置不扫
-  （[6880-6925](shapeMatch.cpp#L6880-L6925)）。
+  （按请求最小尺度放宽）限制原点范围，模型放不下的位置不扫。
 
 ### 3.3 视角（view）生成
 
@@ -574,25 +625,33 @@ s_l = MinScore · (0.9 + 0.1·Greediness)^l      （l 为 0-based 层号）
 
 | 功能 | 位置 |
 |---|---|
-| 灰度化 | [245-364](shapeMatch.cpp#L245-L364) |
-| 金字塔 | [371-404](shapeMatch.cpp#L371-L404) |
-| 噪声估计 | [470-629](shapeMatch.cpp#L470-L629) |
-| 梯度/Sobel | [652-900](shapeMatch.cpp#L652-L900) |
-| auto Contrast | [925-2289](shapeMatch.cpp#L925-L2289) |
-| 阈值/NMS/细化/滞后/段过滤 | [2132-2656](shapeMatch.cpp#L2132-L2656) |
-| XLD 链与点表 | [2656-3330](shapeMatch.cpp#L2656-L3330) |
-| 模型创建主流程 | [3808-4808](shapeMatch.cpp#L3808-L4808)、逐层顺序见 2.12 |
-| auto 步长与 0.85 自检 | [4187-4250](shapeMatch.cpp#L4187-L4250)、[4272-4702](shapeMatch.cpp#L4272-L4702) |
-| 离散化/网格对齐 | [3487-3560](shapeMatch.cpp#L3487-L3560)、[4700-4810](shapeMatch.cpp#L4700-L4810) |
-| 视角生成 | [5214-5283](shapeMatch.cpp#L5214-L5283) |
-| BCC40 细化 | [7370-7665](shapeMatch.cpp#L7370-L7665) |
-| 配额 | [5104-5160](shapeMatch.cpp#L5104-L5160) |
-| 打分核 | [5963-6100](shapeMatch.cpp#L5963-L6100) |
-| 第一级亚像素 | [7820-7990](shapeMatch.cpp#L7820-L7990) |
-| 第二级亚像素 | [5725-5960](shapeMatch.cpp#L5725-L5960)、[7980-8055](shapeMatch.cpp#L7980-L8055) |
-| 结果 NMS | [6420-6600](shapeMatch.cpp#L6420-L6600)、[8090-8140](shapeMatch.cpp#L8090-L8140) |
-| 查找主流程 | [6603-8150](shapeMatch.cpp#L6603-L8150) |
-| 序列化 | [8227-8349](shapeMatch.cpp#L8227-L8349) |
+| 灰度化 | [339-364](shapeMatch.cpp#L339-L364) |
+| 金字塔 `buildPyramid` | [470-503](shapeMatch.cpp#L470-L503) |
+| 噪声公共前置/两方法 | [561-731](shapeMatch.cpp#L561-L731) |
+| 噪声内部组合 `estimateNoiseHalcon` | [734-769](shapeMatch.cpp#L734-L769) |
+| 公开 `estimate_noise` | [8425-8465](shapeMatch.cpp#L8425-L8465) |
+| 梯度/Sobel | [786-1050](shapeMatch.cpp#L786-L1050) |
+| auto Contrast | [1688-2289](shapeMatch.cpp#L1688-L2289) |
+| 阈值/NMS | [2266](shapeMatch.cpp#L2266) |
+| 细化/滞后/段过滤 | [2553](shapeMatch.cpp#L2553)、[2572](shapeMatch.cpp#L2572)、[2672](shapeMatch.cpp#L2672) |
+| XLD 预处理/轮廓点/评分点/提取主链 | [2703-2856](shapeMatch.cpp#L2703-L2856)、[2857-3120](shapeMatch.cpp#L2857-L3120) |
+| 距离变换 helpers | [3624-3664](shapeMatch.cpp#L3624-L3664) |
+| auto levels | [3666-3805](shapeMatch.cpp#L3666-L3805) |
+| 每层半径 `computeLevelRadii` | [3807-3852](shapeMatch.cpp#L3807-L3852) |
+| 模型创建主流程 | [3854-4819](shapeMatch.cpp#L3854-L4819)、逐层顺序见 2.12 |
+| auto 步长与 0.85 自检 | [4258-4740](shapeMatch.cpp#L4258-L4740) |
+| 离散化/网格对齐 | [3481](shapeMatch.cpp#L3481)、[4731](shapeMatch.cpp#L4731) |
+| 视角生成 | [5225-5290](shapeMatch.cpp#L5225-L5290) |
+| 搜索金字塔 `buildSearchPyramid` | [6626-6742](shapeMatch.cpp#L6626-L6742) |
+| 查找主流程 | [6744-8260](shapeMatch.cpp#L6744-L8260) |
+| 顶层扫描 / 候选 NMS | [7072](shapeMatch.cpp#L7072)、[7289](shapeMatch.cpp#L7289) |
+| BCC40 细化 | [7441](shapeMatch.cpp#L7441) |
+| 配额 | [4999](shapeMatch.cpp#L4999)、[7402](shapeMatch.cpp#L7402) |
+| 打分核 | [5974](shapeMatch.cpp#L5974) |
+| 第一级亚像素 | [7821](shapeMatch.cpp#L7821) |
+| 第二级亚像素 | [5546-5960](shapeMatch.cpp#L5546-L5960)、[8073](shapeMatch.cpp#L8073) |
+| 结果 NMS | [8162](shapeMatch.cpp#L8162) |
+| 序列化 | [8275-8420](shapeMatch.cpp#L8275-L8420) |
 
 更细的历史记录与证据链见 `HALCON_GAP_AND_SPEEDUP.md`、`HANDOVER.md` 与
 `HALCON_VS_OURS.md`。

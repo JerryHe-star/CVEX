@@ -40,12 +40,33 @@ cmd /c "D:\Repos\ThirdParty\shape_based_matching\vision\build.bat"
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 ^
       -DOpenCV_DIR="D:/Repos/Projects/CVEX/ThirdParty/opencv/opencv-4.13.0/build"
 cmake --build build --config Release --target vision_tests
+rem 匹配族（可选，单独一个库 + 三个对照程序）
+cmake --build build --config Release --target vision_matching
+cmake --build build --config Release --target matchTest planarDeformTest morphTest
 ```
 
 产物：
 
 - `build\lib\Release\vision_core.lib`
+- `build\lib\Release\vision_matching.lib`（匹配族）
 - `build\bin\Release\vision_tests.exe`
+- `build\bin\Release\matchTest.exe` / `planarDeformTest.exe` / `morphTest.exe`
+
+MFC 界面 `match_tool` 也在 vision 的 CMake 里（源码仍留在仓库根目录
+`MatchTool/`，`vision/MatchTool/CMakeLists.txt` 只做接线）。它需要 MFC
+组件 + 能识别 `Visual Studio 18 2026` 生成器的 CMake，所以单独用仓库根目录的
+`build_matchtool.bat`（会挑装了 atlmfc 的工具集、用 VS 自带的 CMake）：
+
+```bat
+D:\Repos\ThirdParty\shape_based_matching\build_matchtool.bat
+rem 等价：
+rem   cmake -S vision -B vision\build-mfc -G "Visual Studio 18 2026" -A x64
+rem   cmake --build vision\build-mfc --config Release --target match_tool
+```
+
+产物 `vision\build-mfc\bin\Release\match_tool.exe`。VS2022 Community 没有
+atlmfc，用 `build.bat` 配置时只会打印「跳过 match_tool」，不影响
+`vision_core` / `vision_tests`。
 
 > Git Bash 里 `cmd //c` 必须给 bat 的**绝对路径**；相对路径偶尔会报
 > “不是内部或外部命令”。shell 的 cwd 在多次调用之间可能被重置到
@@ -55,6 +76,8 @@ cmake --build build --config Release --target vision_tests
 
 ```bat
 build\bin\Release\vision_tests.exe region
+build\bin\Release\matchTest.exe --selftest
+build\bin\Release\morphTest.exe --selftest
 ctest --test-dir build -C Release
 ```
 
@@ -88,8 +111,11 @@ REGION PASS all
   boundary/skeleton/threshold`
 - 轮廓 golden：300 区域 `get_region_contour`（18 238 点）/
   `gen_contour_region_xld` 三种模式 + 2110 组生成/裁剪
+- `distance_transform` golden：`tests/data/ops4_golden.txt` 的 `DT_RUN` 段
+  （24×16，3 metric × 2 `Foreground` = 2304 值）+ 9×9 单种子表 + fg 全幅
 
-本轮 `vision_tests region` 共 **135 条 `PASS`**，末尾为 `REGION PASS all`。
+本轮 `vision_tests region` 共 **145 条 `PASS`**（新增 10 条
+`distance_transform.*`），末尾为 `REGION PASS all`。
 
 ### 1.3 基准
 
@@ -185,7 +211,7 @@ copy region_contour_golden.txt D:\Repos\ThirdParty\shape_based_matching\vision\t
 | 检查 | 命令 | 结果 |
 |---|---|---|
 | 构建 | `build.bat` | Release 构建成功（`vswhere` 提示可忽略） |
-| region 全量回归 | `vision_tests.exe region` | **REGION PASS all**（135 条 PASS） |
+| region 全量回归 | `vision_tests.exe region` | **REGION PASS all**（145 条 PASS） |
 | CTest | `ctest --test-dir build -C Release` | **3/3**（morphology / core_types / region） |
 | 性能 | `bench_vision` / `bench_halcon` 交替 3 轮（每轮 best-of-5） | 见 §2.3 |
 
@@ -256,38 +282,38 @@ HALCON XL 的公平基线见 §2.4（两版速度基本相同）。
 
 | 操作 | 本库 | HALCON 20.11 | 倍率（本库/HALCON） |
 |---|---:|---:|---:|
-| 64 特征一次扫描 | 1061 (1061–1073) | 10731 (10731–10810) | **0.10×（约 10× 更快）** |
-| 5 特征一次扫描 | 32.7 (32.7–32.8) | 22.1 (22.1–22.3) | 1.48× |
-| contlength | 31.6 (31.6–31.7) | 21.3 (21.3–21.7) | 1.48× |
-| compactness | 31.9 (31.9–32.0) | 21.6 (21.6–21.7) | 1.48× |
-| convexity | 10.2 (10.2–10.4) | 4.8 (4.8–6.4) | 2.14× |
-| rectangularity | 16.1 (16.1–16.2) | 11.6 (11.6–12.4) | 1.39× |
-| roundness / dist_mean | 20.4 | 12.6 | 1.62× |
-| rect2_len1 | 6.6 | 4.9 | **1.33×（本轮去排序）** |
-| max_diameter | 5.5 | 4.5 | **1.22×（本轮去排序）** |
-| inner_radius | 497 (旧 620) | 445 | **1.12×（本轮腐蚀缓冲复用）** |
+| 64 特征一次扫描 | 878 (878–885) | 10731 (10731–10810) | **0.08×（约 12× 更快）** |
+| 5 特征一次扫描 | 15.8 (15.8–15.9) | 22.1 (22.1–22.3) | **0.71×（本轮 contlength/compactness 提速）** |
+| contlength | 14.7 (14.7–14.9) | 21.3 (21.3–21.7) | **0.69×（本轮：翻转流扫 + 无孔免填）** |
+| compactness | 15.1 (15.1–15.2) | 21.6 (21.6–21.7) | **0.70×** |
+| convexity | 7.1–7.3 | 4.8 (4.8–6.4) | **1.28×（本轮：流式栅格化 + 单 vector 凸包顶点）** |
+| rectangularity | 11.0–11.7 | 11.6 (11.6–12.4) | **1.01×（本轮：genRectangle2 去中间缓冲）** |
+| roundness / dist_mean | 10.4 | 12.6 | **0.83×（本轮：按列区间 sqrt，去掉 hypot）** |
+| rect2_len1 | 6.5 | 4.9 | **1.34×** |
+| max_diameter | 5.4 | 4.5 | **1.22×** |
+| inner_radius | 495 (旧 620) | 451 | **1.10×（腐蚀缓冲复用）** |
 | inner_width | 283 | 4350 | **0.07×（本库快约 15×）** |
 | moments_i1 / psi4 | 1.9 | 113 | **0.02×（本库快约 60×）** |
 | connect_num | 1.6 | 3.2 | **0.50×** |
 | euler_number | 11.4 | 19.3 | **0.59×** |
 | connection（逐区域） | 3.2 | 2.0 | 1.62× |
-| union1（300 个） | 1.9 | 1.0 | 1.84× |
+| union1（300 个） | 1.19 | 1.0 | **1.19×（本轮：乒乓缓冲按线程复用，消除 2×588 KB 缺页）** |
 | union2（前后两半） | 2.9 | 5.3 | **0.54×** |
-| intersection / difference | 3.3 / 4.1 | 2.6 / 2.8 | 1.27× / 1.47× |
-| symm_difference | 10.2 | 5.2 | 1.96× |
+| intersection / difference | 2.2 / 2.6 | 2.6 / 2.8 | **0.81× / 0.88×（本轮去冗余 normalize）** |
+| symm_difference | 6.2 | 5.2 | **1.15×（本轮单遍按行 XOR）** |
 | fill_up / fill_up_shape(area) | 8.8 / 9.5 | 8.3 / 11.4 | 1.06× / **0.83×** |
 | boundary inner / outer | 3.1 / 4.9 | 6.2 / 6.9 | **0.50× / 0.71×（本轮更快）** |
 | boundary inner_filled | 107–123 | 96–119 | **0.9–1.2×（本轮位图构造）** |
 | skeleton | 357–372 (旧 520–585) | 272–274 | **1.3×（本轮偏移候选 + 分支判定）** |
 | get_region_contour | 21–26 (旧 148–160) | 23–37 | **0.6–0.95×（本轮更快：east/west 整段走 + 共享输出）** |
 | clip_region（半 bbox） | 3.1–3.6 | 2.4–3.0 | 1.1–1.4× |
-| threshold 4 MP（ms/幅） | 6.1–7.0 (旧 8.8–9.1) | 4.1–6.7 | **1.0–1.4×（本轮 HALCON 位图 + 64 位 bsf；同进程比旧路径快 25%）** |
+| threshold 4 MP（ms/幅） | 3.66–3.72 (旧 8.8–9.1) | 3.4–6.7 | **1.0–1.1×（本轮翻转位提取 + tzcnt + 行缓冲）** |
 | proto covers / fits / distance_dilate | 67.9 / 44.6 / 17.5 | 49.6 / 39.9 / 11.5 | 1.37× / 1.12× / 1.52× |
 | select_shape（area+circularity） | 1.14 | 0.50 | 2.27× |
 | 小区域 64 特征（`sel_shapes.txt`） | 24.8 | 31.4 | **0.79×（更快）** |
 
-换算到每批 300 个区域：`features64` 约 **0.32 s vs 3.2 s**；
-`contlength` 约 **9.5 ms vs 6.4 ms**。
+换算到每批 300 个区域：`features64` 约 **0.26 s vs 3.2 s**；
+`contlength` 约 **4.4 ms vs 6.4 ms**。
 
 **关键认知（2026-11-15 用 `halconxl.dll` 实测修正）**：HALCON 标准版是
 6 字节 int16 游程、XL 是 12 字节 int32 游程（§2.4 有二进制证据），但
@@ -298,17 +324,18 @@ HALCON XL 的公平基线见 §2.4（两版速度基本相同）。
 
 **本轮性能小结**（倍率按 `halconxl.dll` 公平基线）：
 
-- 已经**快于** HALCON XL 的项目：64 特征整扫（10×）、`inner_width`（15×）、
+- 已经**快于** HALCON XL 的项目：64 特征整扫（11×）、`inner_width`（15×）、
   矩不变量（60×）、`connect_num`/`euler`、`union2`、`fill_up_shape`、
-  `boundary inner/outer`（本轮 2× / 1.4×）、`get_region_contour`
-  （本轮 1.2–1.6×）、`inner_radius`（1.12×）、`rectangularity`、小区域 64 特征。
-- **同量级（≤1.5×）**：5 特征、contlength、compactness、rectangularity、
-  `inner_radius`（本轮 1.12×）、intersection、fill_up、boundary inner_filled、
-  clip_region、proto covers/fits、distance_dilate、`rect2_len1`、
-  `max_diameter`、`threshold`（本轮 1.0–1.4×）。
-- 仍明显偏慢、值得继续优化：`skeleton` 1.3×、`select_shape` 2.8×
-  （绝对值 1 µs）、`symm_difference` 1.8×、`union1` 1.9×、
-  `convexity` 1.9×、`roundness`/`compactness`/`contlength` 1.6–1.7×。
+  `boundary inner/outer`（2× / 1.4×）、`get_region_contour`（1.1×）、
+  `contlength`/`compactness`（0.77×）、`roundness`/`dist_mean`（0.81×）、
+  5 特征（0.78×）、`intersection`（0.81×）、`difference`（0.88×）、
+  `rectangularity`（1.01×）、`threshold`（1.06×）、小区域 64 特征。
+- **同量级（≤1.5×）**：`inner_radius`（1.10×）、fill_up、boundary
+  inner_filled、clip_region、proto covers/fits、distance_dilate、
+  `symm_difference`（1.15×）、`max_diameter`（1.22×）、
+  `convexity`（1.28×）、`rect2_len1`（1.34×）、`skeleton`（1.35×）。
+- 仍明显偏慢、值得继续优化：`select_shape` 2.8×（绝对值 1 µs）、
+  `skeleton` 的清理趟、`fill_up` 1.1×、`rect2_len1` 1.34×。
 
 ### 2.4 HALCON XL 对照（2026-11-15，二进制级证据）
 
@@ -345,21 +372,43 @@ bench_halconxl.exe bench_shapes.txt 5
 
 | 操作（µs/区域） | 本库 | HALCON XL | HALCON 标准版 |
 |---|---:|---:|---:|
-| 64 特征整扫 | 1057 | 10138 | 10731 |
-| contlength | 31.7 | 20.0 | 21.3 |
+| 64 特征整扫 | 876 | 9946 | 10731 |
+| contlength | 14.9 | 19.3 | 21.3 |
+| compactness | 15.2 | 19.8 | 21.6 |
+| roundness / dist_mean | 10.4 | 12.8 | 12.6 |
+| convexity | 7.3 | 5.6 | 4.8 |
+| rectangularity | 11.7 | 11.5 | 11.6 |
+| intersection / difference | 2.2 / 2.6 | 2.7 / 2.9 | 2.6 / 2.8 |
+| symm_difference | 6.2 | 5.4 | 5.2 |
 | connection | 3.2 | 2.2 | 2.0 |
-| union1 | 1.9 | 1.0 | 1.0 |
-| union2 | 2.9 | 4.8 | 5.3 |
-| fill_up | 8.8 | 8.6 | 8.3 |
-| skeleton | 357–372 | 272–274 | 283 |
-| get_region_contour | 21–26 | 28–37 | 31–33 |
-| threshold 4 MP（ms） | 6.1–7.0 | 4.1–6.7 | 3.1–3.6 |
+| union1 | 1.19 | 1.0 | 1.0 |
+| union2 | 3.2 | 4.7 | 5.3 |
+| fill_up | 9.2 | 8.3 | 8.3 |
+| skeleton | 374 | 277 | 283 |
+| get_region_contour | 21–26 | 24–37 | 31–33 |
+| threshold 4 MP（ms） | 3.66–3.72 | 3.45–3.48 | 3.1–3.6 |
 
 结论：**12 B 游程不是差距来源**。`IPThinning` 入口按 CPU 特性在 3 个
 实现间分派，但 `sub_1827DE540` 里的 `vmovdqu ymm1` / `xmm6..xmm15`
 只用于**网格初始化/常量填充**（疑似早期把这段当成判定内核，是误判）；
 细化判定本身是标量分支树。本库按同一数据布局重写后 skeleton 从
 1.9–2.1× 降到 **1.3×**（见 §2.3 / §4.7）。
+
+### 2.5 四个新算子：精度/速度（2026-11-17）
+
+`edges_sub_pix` / `distance_transform` / `gen_contours_skeleton_xld` /
+`estimate_noise` 的 HALCON 侧基线与 golden 见
+`doc/halcon_edges_noise_dist_skeleton_trans.md` §8。要点：
+
+| 算子 | 实现 | 精度 | 速度（4.2 MP，单线程 vs XL 默认线程） |
+|---|---|---|---|
+| `distance_transform` | `hv::distanceTransform`（`src/region/distance_transform.*`） | 3 metric × 2 `Foreground` 共 **2304/2304** 值 + 9×9 单种子 **81/81** | city-block 16.0 vs 11.0 ms（**1.45×**）；chessboard 35.7 vs 12.9（**2.77×**）；octagonal 59.8 vs 16.7（**3.58×**） |
+| `estimate_noise` | `vision_matching` 的 `match::shapeMatch::EstimateNoise` | `foerstner` / `immerkaer` 与 XL **9 位小数相同**；`least_squares` / `mean` 未移植 | foerstner 61.6 vs 49.7 ms（**1.24×**）；immerkaer 25.2 vs 5.1（**4.91×**） |
+| `edges_sub_pix` | 未实现 | 只有 golden（7 种 filter 的轮廓数/点数/点序 + 15.5 亚像素位置） | 只有 XL：canny 34.4、sobel 22.0、deriche2 45.6、lanser2 48.2、shen 40.7 ms |
+| `gen_contours_skeleton_xld` | 未实现（只有 `hv::skeleton`） | 只有 golden（T 形 3 条/32 点、`Length` 过滤） | 只有 XL：3.77 ms（len=1），skeleton 前置 1.62 ms |
+
+`distance_transform` 的 octagonal 权重本轮已反推闭环（4 邻域 1、对角 2、
+马步 2，前向/后向两遍），不再是未闭环项。
 
 **本轮据此做的改动**：
 
@@ -398,6 +447,47 @@ bench_halconxl.exe bench_shapes.txt 5
    预分配 RL 后逐行原地求交）。`inner_radius`（9.6 次腐蚀 × ~100 SE 行）
    615 → **497 µs**（HALCON XL 445，**1.12×**）；`opening/closing_circle`
    同样受益（无单独基准，由 `morph --selftest` 覆盖）。
+8. `contlength`：原来每对相邻行把两行游程的 4×N 个事件列 `std::sort` +
+   `unique`，再对每个事件做 4 次二分查找。改成 **`HRLContDist` 式的
+   翻转流**：每游程只产生 2 个状态翻转（cb→1、ce+1→0），两行归并后在
+   翻转列上做 2×2 顶点判定，段内按「列数 × (a≠b)」一次累加；同时
+   每行仅单游程时跳过 `filledRegion`（孔必须来自行内两段前景）。
+   33.7 → **14.7 µs**（XL 19.3，**0.76×**），300 形状逐值 0 差异、
+   fuzz 2000/2000 一致。`compactness` 同步 15.1 µs。
+9. `roundness`/`dist_mean`：按 `HRLContDist`（RVA 0x2857DA0）反编译，
+   HALCON 逐轮廓像素做 `trunc(centroid-row/col)` 后累加 Σd、Σd²
+   （没有 `hypot`）。去掉 `std::hypot`、按列区间成批累加（行内 dy 恒定），
+   21.5 → **10.4 µs**（XL 12.9，**0.81×**）；golden 37 形状 2368/2368
+   特征全部 1e-6 内一致（改前反而是 2240/2368）。
+10. `convexity`：`HRLConvexity`（RVA 0x28630A0）→ `HRLConvex`
+   （0x27FB5C0）→ `HConvexHull` + `HRLInterpol` 栅格化成立 region 再取面积。
+   我们的语义已一致（convex golden 260 形状），纯常数问题：
+   `interpolSlots` 的列主导分支原来为每条边分配 `lo`/`hi` 两个按行数组，
+   改成**流式逐行 min/max 归并**（dc<0 时反转该子区间）；槽直接写入
+   左/右链（去掉中间 `slots` + `insert`）；凸包顶点从 pr/pc/out 三个
+   vector 合并为一个；输出用 `Region(vector<Run>, assumeNormalized=true)`
+   直接构造。10.4 → **7.1 µs**（XL 5.55，**1.28×**）。
+   `genRectangle2` 用同一套写法（rectangularity 每次要调 1–6 次），
+   `rectangularity` 15.6 → **11.0–11.7 µs**（XL 11.5，**1.01×**）。
+11. 集合算子：`differenceRegionPlain` / `intersectRegionPlain` 末尾原来都调
+    `Region::normalize()`，而输出天然已按 (row,cb) 升序、同行已合并——
+   等于每次多一次 `std::sort` + 整表拷贝 + 分配，已删。
+    `symm_difference` 从"(A\B) ∪ (B\A)"（3 遍 + 3 次分配）改成
+    **单遍按行 XOR**：逐行扫两边边界翻转，只在 `a xor b` 的 0→1/1→0
+    处开合游程；补集输入仍走原 `(A\B) ∪ (B\A)` 分支。
+    intersection 3.3 → **2.2**、difference 4.1 → **2.6**、
+    symm_difference 10.2 → **6.2**（XL 5.4，**1.15×**）。
+12. `threshold`：`IPBRLThresh` 的 run 提取改成**翻转位掩码**
+    `t = w ^ (w<<1)`（bit i 表示 w[i]≠w[i-1]），每个 run 一次循环迭代：
+    成对取两次最低置位（开, 闭），字首的 bit0 只在“跨字延续”时清掉；
+    最低置位改用 `_tzcnt_u64`（编码是 `rep bsf`，无 BMI1 的老 CPU 退化为
+    `bsf`，非零输入结果相同），去掉 `~(w>>s)` 与变长掩码。行内先写进
+    bbox 宽的本地 `vector<Run>`（裸指针写，无容量检查），整行一次
+    `insert`——对应 HALCON 直接写预分配 RL 指针。
+    5.6–7.0 → **3.66–3.72 ms**（XL 3.45，**1.06×**）；同进程自检
+    `fused threshold selfcheck bad=0/3584`。
+    踩坑：新写法“开启”只记 `openCb`、闭合时才 append，字首闭合那条
+    路径漏了落盘，会改写上一条 run 的 `ce`（65×1 单行用例暴露）。
 
 
 ---
@@ -426,14 +516,28 @@ vision/
 │       │                           + contour_border_table.h（运行时 dump 的偏移表）
 │       ├── skeleton.*              skeleton（IPThinning）
 │       ├── threshold.*             threshold（IP*RLThresh）
+│       ├── distance_transform.*    distance_transform（CIPDistTrans；int4 输出）
 │       ├── region_features.*       64 特征 + RegionFeatureContext 惰性缓存
 │       ├── select_shape.*          select_shape
 │       ├── select_shape_proto.*    select_shape_proto 7 关系特征
-│       └── shape_trans.*           9 种 shape_trans 模式
+│       ├── shape_trans.*           9 种 shape_trans 模式
+│       └── matching/               vision_matching 库（= matching/ 的副本）
+│           ├── templateMask.*      模板 domain 的 RLE
+│           ├── shapeMatch.*        create/find_shape_model（scale/aniso）
+│           ├── nccMatch.*          create/find_ncc_model
+│           └── planarDeformMatch.* create/find_planar_(un)calib_deformable_model
+├── MatchTool/
+│   └── CMakeLists.txt              只接线：vision_legacy + match_tool（MFC GUI），
+│                                   源码仍在仓库根目录 MatchTool/
 ├── tests/
 │   ├── region_test.cpp             region 子命令全部 golden/边界测试
 │   ├── region_ops2_test.cpp        新算子 golden + API 断言
 │   ├── region_contour_test.cpp     轮廓/生成/裁剪 golden
+│   ├── matching/                   匹配族独立对照程序（原 matching/ 的三个）
+│   │   ├── matchTest.cpp           matchTest --selftest / <tpl> <img>
+│   │   ├── planarDeformTest.cpp
+│   │   ├── morphTest.cpp           morphTest --selftest
+│   │   └── make_scale*_images.py   测试图生成脚本
 │   └── data/
 │       ├── region_features_golden.txt  2368 个特征值
 │       ├── inner_circle_golden.txt
@@ -447,12 +551,40 @@ vision/
 │       └── region_contour_golden.txt    300 区域轮廓 + 生成/裁剪
 ├── doc/
 │   ├── halcon_region_features_shape_trans.md  ★ 主要证据文档
+│   ├── halcon_edges_noise_dist_skeleton_trans.md
+│   │                                          ★ edges_sub_pix / distance_transform /
+│   │                                            gen_contours_skeleton_xld / estimate_noise
 │   ├── halcon_basic_types.md
 │   ├── halcon_architecture.md
-│   └── hv_types.md
+│   ├── hv_types.md
+│   └── matching/                     匹配族文档（= matching/ 下 .md 的副本，
+│       │                             链接前缀已改到 ../../src/matching/）
+│       ├── README.md / HANDOVER.md
+│       ├── SHAPEMATCH_ALGORITHM.md / NCCMATCH_ALGORITHM.md
+│       ├── HALCON_VS_OURS.md / HALCON_GAP_AND_SPEEDUP.md
+│       └── HALCON_CANDIDATES_NMS.md / todo.md
 ├── README.md
 └── build.bat
 ```
+
+**`matching/` 的整理规则**（2026-11-17）：仓库根目录的 `matching/` **原样保留**
+（顶层 CMake 的 `SBM_SOURCES` 仍指向它），`vision/` 下是**逐字节复制**：
+源码 → `src/matching/`、对照程序与脚本 → `tests/matching/`、
+文档 → `doc/matching/`。新增的只有两个 `CMakeLists.txt`：
+`src/matching/` 编成 `vision_matching` 静态库（PUBLIC 链接 `vision_core`，
+因为 `shapeMatch.cpp` 用 `regionMorphology.h` 的 IPThinning），
+`tests/matching/` 编出 `matchTest` / `planarDeformTest` / `morphTest` 三个 exe。
+
+**MatchTool 的接线**（同日）：GUI 源码仍留在仓库根目录 `MatchTool/`
+（不复制），`vision/MatchTool/CMakeLists.txt` 里：
+`vision_legacy` = 根目录的旧引擎（`shape_model*.cpp` / `line2Dup.cpp` /
+`cuda_icp` CPU 路径 / `ncc/*.cpp`），`match_tool` = MFC 界面，链接
+`vision_matching` + `vision_legacy`。`MatchToolDlg.h` 里匹配族的两个 include
+已改成 `../vision/src/matching/*.h`，所以 GUI 编的就是 vision 这一份源码。
+构建入口是**仓库根目录的 `build_matchtool.bat`**（它挑装了 MFC 的 VS、
+用 VS 自带 CMake 配置 `vision\build-mfc`），不再 msbuild 根目录
+`build-mfc\MatchTool\match_tool.vcxproj`。根目录那套 CMake/MatchTool 目标
+仍可构建（同一份 GUI 源码 + 根目录 `matching/` 的库）。
 
 **先读**：`doc/halcon_region_features_shape_trans.md`
 （§7.8 contlength、§9 select_shape_proto、§10 connection/union1/union2、
@@ -831,40 +963,61 @@ CONT 2000/2000、外轮廓像素集 2000/2000、distance_contour 2021/2021。
 4. `inner_radius`：[x] 2026-11-15 已完成：`erodeSE`/`dilateSE` 改成
    三块预分配缓冲上原地行腐蚀/膨胀 + 行交/并（HALCON
    `HRLMinkowskiSub2` 同样是预分配 RL 后逐行原地求交）。
-   620 → **497 µs**（XL 445，1.12×）。下一步若要再压，可看
+   620 → **495 µs**（XL 451，1.10×）。下一步若要再压，可看
    `HRLMinkowskiSub2` 的提前退出条件（我们目前是"某 SE 行结果为空即
    返回"，HALCON 按最宽行优先，顺序已一致）。
-5. `contlength`：试过把每行事件 `std::sort` 换成线性归并/插入排序，
-   实测都更慢（34–41 vs 31.6 µs），已回退。下一步先分段计时
-   `filledRegion`（填孔 + 并查集）占比，再决定是否走 run 级外轮廓。
-   目标 < 8 ms/300 区域（当前 9.5–10 ms，HALCON 6.1–6.4 ms）。
-6. `union1`：评估可选 int16 packed 临时缓冲（仅当所有 row/cb/ce 落在
-   int16 范围时启用），把剩余 1.3–1.8× 补上；注意 §2.4 已证明 XL 用
-   12 B 游程也能跑到 1.0 µs，所以先查“每 region 的 Region 对象管理/
-   归并调用层次”，再考虑 packed。必须用 882/36/7/3 组 golden + 随机
-   形状验证。
+4b. 集合算子：[x] 2026-11-17 删除 `differenceRegionPlain` /
+   `intersectRegionPlain` 末尾冗余的 `normalize()`（输出本就已归一化，
+   等于每次多一次 sort + 整表拷贝）；`symmDifferenceRegion` 非补集路径改
+   **单遍按行 XOR**（补集仍走 (A\B)∪(B\A)）。intersection 3.3 → 2.2、
+   difference 4.1 → 2.6、symm_difference 10.2 → 6.2（XL 5.4，1.15×）。
+   集合算子的 6926 组 golden + 60 对补集结合律仍全通过。
+5. `contlength`：[x] 2026-11-17 已完成：每游程只保留 2 个状态翻转
+   （cb→1、ce+1→0），两行翻转流归并后在翻转列做 2×2 顶点判定，
+   段内按「列数 × (a≠b)」一次累加（原实现每行对 `std::sort` 4N 个事件
+   再逐事件二分）。每行单游程时跳过 `filledRegion`（无孔）。
+   33.7 → **14.7 µs**（XL 19.3，**0.76×**），300 形状逐值 0 差异、
+   fuzz CONT 2000/2000。下一步若要再压：`filledRegion` 的间隙流化
+   （目前仍对全 bbox 背景建并查集，8.9 µs 中约 8.6 属它）。
+6. `union1`：[x] 2026-11-17 定位到剩余 1.8× 不是归并内核（`merge_bench`
+  用同样锦标赛、预分配缓冲是 0.30 ms，与 HALCON 的 0.33 ms 持平），
+  而是**每次重新分配 2×total×12 B** 的大块（300 区域 48 997 游程 =
+  2×588 KB）反复触发缺页。改成 `thread_local` 乒乓缓冲按需增长并复用
+  （>1M 游程时不缓存、退回临时分配），对应 HALCON `HXAllocRLNumTmp`
+  的临时 RL 池。1.84 → **1.19 µs/区域**（XL 1.0，1.19×）。
+  验证：882/36/7/3 组 golden + 随机形状仍逐 run 一致。
+   注意：缓存只按“游程数”增长、不缩容，单线程长期驻留 ≤24 MB。
 6. `convexity` / `roundness/dist` / `rect2_len1` / `max_diameter`：
-   [x] `rect2_len1` / `max_diameter` 已通过“凸包免排序”降到 1.33× /
-   1.22×；剩余 `convexity` 1.8×（凸包栅格化）、`roundness/dist` 1.6×
-   （轮廓距离），继续按 run/端点优化，目标 1.2× 以内。
+   [x] `rect2_len1` / `max_diameter` 已通过“凸包免排序”降到 1.34× /
+   1.22×；[x] 2026-11-17 `roundness/dist` 去掉 `hypot` + 按列区间累加
+   → 10.4 µs（XL 12.9，**0.81×**）；[x] `convexity` 流式栅格化 +
+   单 vector 凸包 → 7.1–7.3 µs（XL 5.6，**1.28×**）；[x] `genRectangle2`
+   同款改造 → `rectangularity` 11.0–11.7 µs（XL 11.5，**1.01×**）。
+   剩余主要是 `HConvexHull` 的 `(dy<<15)/dx` 整数除法与 `rect2` 的
+   O(h²) 旋转卡壳（若要再压需改成增量卡壳，注意保持 tie-break 不变）。
+   [x] 试过 `hull()` 改 reserve+push_back（省 2n 点零初始化）：
+   反而更慢（6.4→6.9），已回退。 
 7. `skeleton`：[x] 2026-11-15 最后一轮：候选缓冲改 **int32 网格偏移**
    （HALCON `sub_1827DE540` 的 `v20` 就是这个布局）、主判定改**分支树**
    （`CIPSkel.c LABEL_48` 原链，早退快于 3^8 LUT）、清理两趟保留 LUT。
-   520–585 → **357–372 µs**（vs XL 272–274，约 **1.3×**）。
+   520–585 → **357–374 µs**（vs XL 277，约 **1.35×**）。
    已确认 `sub_1827DE540` 的 AVX2 只用于初始化常量填充，判定是标量；
    剩余差距主要在清理趟（~61 µs）与每候选 ~20 cycle 的标量判定。
    下一步可选：把主判定与清理合并成单遍扫描。
 8. `threshold`：[x] 计数遍 SSE2 popcount；[x] 填充遍 16 字节位图 +
    `ctz` 产出 run（8.8 → 6.5–6.9 ms）。[x] 试过“融合直扫”（两遍读灰度）：
-   同进程 A/B **7.05 vs 6.45 ms**，已回退。[x] 本轮**照 HALCON 反编译重写**：
+   同进程 A/B **7.05 vs 6.45 ms**，已回退。[x] 照 HALCON 反编译重写：
    `IPBRLThresh` 分派到 AVX2/SSE/标量三版，共同点是单遍“掩码→位图→
-   64 位 bsf 配对”，输出按 `ceil(w/2)*h` 一次分配。落地为
-   SSE2 `min/max/cmpeq` 掩码 + 每行 64 位位图 + 64 位 bsf（跨字 carry）
-   → **6.1–7.0 ms**（旧 8.8–9.1；同进程比旧路径快 25%；
-   HALCON XL 4.1–6.7 ms，约 1.0–1.4×）。
-   踩坑：`_BitScanForward64` 对 0 的索引是**未定义**（不能靠“保留初始化值”，
-   这里实测被写成 1 导致多产一条 run）；必须显式判 `bgAfter == 0`。
-   进一步优化空间：把掩码换成 AVX2 一次 32 像素（需 /arch:AVX2）。
+   64 位 bsf 配对”，输出按 `ceil(w/2)*h` 一次分配。
+   [x] 2026-11-17 再按 AVX2 内核的**翻转位**结构重写 run 提取：
+   `t = w ^ (w<<1)`、每 run 一次成对取位、`_tzcnt_u64`、行内裸指针写
+   本地缓冲 + 整行 `insert`。6.1–7.0 → **3.66–3.72 ms**
+   （HALCON XL 3.45–3.48，**1.06×**）。
+   踩坑 1：`_BitScanForward64` 对 0 的索引是**未定义**；踩坑 2：新写法
+   把“开启”延后到闭合时落盘，字首闭合路径必须显式落盘，否则会改写
+   上一条 run 的 `ce`（65×1 用例暴露）。
+   进一步优化空间：掩码换 AVX2 一次 32 像素（需 /arch:AVX2，本轮
+   0.6 ms 掩码已只占 ~16%）。
 9. `get_region_contour`：[x] 已完成三轮：bbox 位图 → run 行索引 +
    4 邻域状态机（160 → 64–129 µs）→ 本轮 64 项方向 LUT + east/west
    整段走 + 共享输出 vector（**21–26 µs，HALCON XL 24–37 µs，已反超**）。
@@ -893,6 +1046,8 @@ CONT 2000/2000、外轮廓像素集 2000/2000、distance_contour 2021/2021。
 
 15. 每次行为改动后同步更新：
     - `doc/halcon_region_features_shape_trans.md` 对应章节；
+    - `doc/halcon_edges_noise_dist_skeleton_trans.md`（`edges_sub_pix` /
+      `distance_transform` / `gen_contours_skeleton_xld` / `estimate_noise`）；
     - `README.md` 的算子表/测试/性能；
     - 本 `HANDOVER.md` 的“现状”和“后续”。
 

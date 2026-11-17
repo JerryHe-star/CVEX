@@ -11,9 +11,27 @@
 #include <limits>
 #include <stdexcept>
 
+#if defined(_M_X64) || defined(__SSE2__)
+#include <immintrin.h>
+#endif
+
 namespace hv {
 
 namespace {
+
+/// 最低置位下标（t 必须非零）。
+/// `_tzcnt_u64` 的编码是 `rep bsf`：在没有 BMI1 的老 CPU 上退化为 `bsf`，
+/// 对非零输入两者结果完全相同，因此可以无条件使用（比 bsf 少约 2 cycle）。
+inline int lowestBit(uint64_t t)
+{
+#if defined(_M_X64) || defined(__SSE2__)
+    return int(_tzcnt_u64(t));
+#else
+    unsigned long s = 0;
+    _BitScanForward64(&s, t);
+    return int(s);
+#endif
+}
 
 // HALCON 的双精度边界转换：NaN 在 MSVC 下转成 INT_MIN，从而落进
 // “Min<0”错误分支（与探针 byte[nan,nan] → 3100 一致）。
@@ -164,15 +182,11 @@ Region thresholdRuns(const cv::Mat& mat, int lo, int hi)
 
     std::vector<Run> out;
     out.reserve(cap);
-    // 注意：reserve 后不能写 data() 再 resize（resize 会默认构造并覆盖
-    // 成 ce=-1）；统一 emplace_back + 写字段。
-    const auto openRun = [&out](int row, int cb) {
-        out.emplace_back();
-        Run& q = out.back();
-        q.row = row;
-        q.cb = cb;
-    };
-    const auto closeRun = [&out](int ce) { out.back().ce = ce; };
+    // 每行最多 ceil(width/2) 条 run。行内先写到本地缓冲（raw 指针写入，
+    // 无容量检查），整行再一次 insert——对应 HALCON 直接写预分配 RL
+    // 指针的做法（3 次存储 + 指针自增），避免逐 run 的 vector 记账。
+    std::vector<Run> rowRuns(std::max<size_t>(1, (size_t(width) + 1) / 2));
+    size_t nRuns = 0;
 
     const auto inRange1 = [lo, hi](int v) -> bool {
         return IsUnsigned ? (unsigned(v - lo) <= unsigned(hi - lo))
@@ -192,6 +206,7 @@ Region thresholdRuns(const cv::Mat& mat, int lo, int hi)
     for (int r = 0; r < height; ++r)
     {
         const uint8_t* p = base + size_t(r) * stride;
+        nRuns = 0;
         // ---- 阶段 1：本行 64 位前景掩码
         size_t wn = 0;
         int c = 0;
@@ -219,43 +234,77 @@ Region thresholdRuns(const cv::Mat& mat, int lo, int hi)
             rowMask[wn++] = m;
         }
 
-        // ---- 阶段 2：位图 → run（每 64 位 2 次 bsf 配对，跨字用 carry）
+        // ---- 阶段 2：位图 → run
+        // 用翻转位掩码 t = w ^ (w<<1)：bit i 表示 w[i] 与 w[i-1] 不同，
+        // 于是每次翻转开启/关闭一条 run，每个 run 只需 2 次 bsf +
+        // 2 次 t &= t-1，不再做 ~(w>>s)、变长掩码和 openCb 状态机。
+        // 字首的 bit0 是“与上一字的延续”时清掉；上一字的 run 在本字首
+        // 结束（w bit0 = 0）则先闭合。
+        bool open = false;
         int openCb = -1;
+        Run* dst = rowRuns.data();
         for (size_t k = 0; k < wn; ++k)
         {
             const int baseC = int(k) * 64;
             const uint64_t w = rowMask[k];
-            if (openCb >= 0 && !(w & 1u))
+            uint64_t t = w ^ (w << 1);
+            if (open)
             {
-                closeRun(baseC - 1);
-                openCb = -1;
-            }
-            uint64_t rem = w;
-            while (rem)
-            {
-                unsigned long s = 0;
-                _BitScanForward64(&s, rem);
-                const uint64_t bgAfter = ~(rem >> s);
-                unsigned long len = 0;
-                if (bgAfter == 0)
-                    len = 64 - s; // 全 1：延伸到字末（bsf(0) 索引未定义）
-                else
-                    _BitScanForward64(&len, bgAfter);
-                const int start = baseC + int(s);
-                if (openCb < 0)
+                if (!(w & 1u))
                 {
-                    openCb = start;
-                    openRun(r, start);
+                    // 上一字的 run 在本字首结束。
+                    dst->row = r;
+                    dst->cb = openCb;
+                    dst->ce = baseC - 1;
+                    ++dst;
+                    open = false;
                 }
-                if (s + len >= 64)
-                    break; // 贯穿到字末：留到下一字闭合
-                closeRun(start + int(len) - 1);
-                openCb = -1;
-                rem &= ~(((uint64_t(1) << (s + len)) - 1));
+                else
+                {
+                    // 整字延续：bit0 不是翻转；t 的第一个翻转是本 run 的结束。
+                    t &= ~uint64_t(1);
+                    if (t)
+                    {
+                        const int e = lowestBit(t);
+                        t &= t - 1;
+                        dst->row = r;
+                        dst->cb = openCb;
+                        dst->ce = baseC + e - 1;
+                        ++dst;
+                        open = false;
+                    }
+                }
+            }
+            // 此时状态已闭合：t 里的翻转成对出现（开, 闭）。
+            // 末尾剩单个翻转 = 跨字延续的 run。
+            while (t)
+            {
+                const int s0 = lowestBit(t);
+                t &= t - 1;
+                if (!t)
+                {
+                    openCb = baseC + s0;
+                    open = true;
+                    break;
+                }
+                const int s1 = lowestBit(t);
+                t &= t - 1;
+                dst->row = r;
+                dst->cb = baseC + s0;
+                dst->ce = baseC + s1 - 1;
+                ++dst;
             }
         }
-        if (openCb >= 0)
-            closeRun(width - 1);
+        if (open)
+        {
+            dst->row = r;
+            dst->cb = openCb;
+            dst->ce = width - 1;
+            ++dst;
+        }
+        nRuns = size_t(dst - rowRuns.data());
+        out.insert(out.end(), rowRuns.begin(),
+                   rowRuns.begin() + std::ptrdiff_t(nRuns));
     }
     return Region(std::move(out), true);
 }
