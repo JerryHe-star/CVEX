@@ -102,6 +102,9 @@ vision/
 │   ├── halcon_edges_noise_dist_skeleton_trans.md
 │   │                          # edges_sub_pix / distance_transform /
 │   │                          # gen_contours_skeleton_xld / estimate_noise 反编译
+│   ├── halcon_filters_golden.md
+│   │                          # binomial_filter / gauss_filter / smooth_image /
+│   │                          # dyn_threshold 的探针与 golden
 │   └── matching/              # 匹配族文档（自 matching/ 整理过来）
 │       ├── README.md          # 匹配族总览
 │       ├── HANDOVER.md        # 匹配族交接
@@ -115,11 +118,10 @@ vision/
 └── out/                       # 示例输出（不提交）
 ```
 
-`src/matching/` 的四个文件与 `matching/` 目录下的原文件**逐字节相同**
-（复制而非移动，原目录与其顶层 CMake 构建不受影响）；只有
-`src/matching/CMakeLists.txt`、`tests/matching/CMakeLists.txt` 是新增的接线。
-匹配族单独编成 `vision_matching` 静态库（依赖 OpenMP/AVX2，并 PUBLIC
-链接 `vision_core` 以复用 `regionMorphology` 的 IPThinning 复刻）。
+`src/matching/` 是匹配族的**唯一源码位置**（2026-11-17 起，仓库根目录的
+`matching/` 已删除）；`src/matching/CMakeLists.txt`、`tests/matching/CMakeLists.txt`
+是接线文件。匹配族单独编成 `vision_matching` 静态库（依赖 OpenMP/AVX2，并
+PUBLIC 链接 `vision_core` 以复用 `regionMorphology` 的 IPThinning 复刻）。
 
 分类名采用 HALCON 源码树目录名（反编译树
 `rea/_work/halcon_decomp/final/source/hlib/<分类>/`），便于从算子名反查
@@ -134,15 +136,13 @@ vision/
 |---|---|---|---|
 | 3D Reconstruction | `src/3d_reconstruction/ps_core.*` | `photometric_stereo` | `3d_reconstruction/CIPShapeFrom.c` |
 | 3D Reconstruction | `src/3d_reconstruction/dff_core.*` | `depth_from_focus`、`select_grayvalues_from_channels` | `3d_reconstruction/CIPDFF.c` |
-| Filters | `src/filter/deriv_core.*` | `derivate_gauss`、`derivate_vector_field` | `filter/CIPGauss.c` |
+| Filters | `src/filter/deriv_core.*`、`binomial_filter.*`、`gauss_filter.*`、`smooth_image.*`、`edges_sub_pix.*`、`lines_gauss.*` | `derivate_gauss`、`derivate_vector_field`、`binomial_filter`（正方形掩膜，byte）、`gauss_filter`（Size 3/5/7/9/11，byte）、`smooth_image`（gauss/deriche1/deriche2；deriche2 边界 2px 内近似）、`edges_sub_pix`（8 个 Filter 名；BLOB sobel 链分组未闭环）、`lines_gauss`（脊线+方向/响应/宽度属性；模型表修正未闭环） | `filter/CIPGauss.c`、`CIPBinomial.c`、`IPSmooth.c`、`CIPEdgeSub.c`、`CIPLinesGauss.c` |
 | Morphology | `src/morphology/regionMorphology.*` | `erosion_circle`、`dilation_circle`、`opening_circle`、`closing_circle`、`erosion_rectangle1`、`dilation_rectangle1`、`opening_rectangle1`、`closing_rectangle1`、`thinning`（`skeleton` 内部算法） | `morphology/CIPGolay.c`、`CIPMorpho.c`、`HRLOpenClose.c`、`HRLMinkowski.c`、`HRLEroDilRect.c`、`CIPSkel.c` |
-| Region | `src/region/region_primitives.*`、`region_ops.*`、`fill_up.*`、`boundary.*`、`contour.*`、`skeleton.*`、`threshold.*`、`distance_transform.*`、`region_features.*`、`select_shape.*`、`select_shape_proto.*`、`shape_trans.*` | `region_features`（64 特征）、`select_shape`、`select_shape_proto`（7 个关系特征）、`connection`、`union1`、`union2`、`intersection`、`difference`、`symm_difference`、`complement`、`fill_up`、`fill_up_shape`、`boundary`、`get_region_contour`、`gen_contour_region_xld('center'/'border'/'border_holes')`、`gen_region_points/line/polygon`、`clip_region`、`clip_region_rel`、`skeleton`、`threshold`、`distance_transform`（city-block/chessboard/octagonal，输出 int4）、`smallest_circle`、`inner_circle`、`smallest_rectangle2`、`inner_rectangle1`、`elliptic_axis`、`convex`、`shape_trans`、`gen_circle/gen_rectangle1/gen_rectangle2/gen_ellipse` | `region/CIPSelectReg.c`、`HRLClip.c`、`HRLConvex.c`、`CIPSet.c`、`CIPFillUp.c`、`HRLFillUp.c`、`CIPMorpho.c`、`HRLContour.c`、`HRLToCont.c`、`HRLSpire.c`、`HRLGen.c`、`CIPPolygon.c`、`CIPSkel.c`、`CIPThresh.c`、`CIPDistTrans.c`、`HRLMorphShape.c`、`HRLDistance.c`、`HRLHull.c`、`HRLShape.c`、`CIPTransRegs.c` |
-| Matching | `src/matching/templateMask.*`、`shapeMatch.*`、`nccMatch.*`、`planarDeformMatch.*`（`vision_matching` 库） | `create_shape_model`/`find_shape_model`（含 `*_shape_model` 的 scale/aniso 变体）、`create_ncc_model`/`find_ncc_model`、`create_planar_(un)calib_deformable_model`/`find_planar_(un)calib_deformable_model` | `matching/` 下的算法文档（见 `doc/matching/`）；核心链：`filter/CIPEdgeSub.c`（边缘提取）、`region/CIPSkel.c`（IPThinning）、`matching/CIPMatch*.c` |
+| Region | `src/region/region_primitives.*`、`region_ops.*`、`fill_up.*`、`boundary.*`、`contour.*`、`contour_skeleton.*`、`skeleton.*`、`threshold.*`、`threshold_sub_pix.*`、`local_extrema.*`、`distance_transform.*`、`dyn_threshold.*`、`region_features.*`、`select_shape.*`、`select_shape_proto.*`、`shape_trans.*` | `region_features`（64 特征）、`select_shape`、`select_shape_proto`（7 个关系特征）、`connection`、`union1`、`union2`、`intersection`、`difference`、`symm_difference`、`complement`、`fill_up`、`fill_up_shape`、`boundary`、`get_region_contour`、`gen_contour_region_xld('center'/'border'/'border_holes')`、`gen_contours_skeleton_xld`、`threshold_sub_pix`、`local_max_sub_pix`/`local_min_sub_pix`、`gen_region_points/line/polygon`、`clip_region`、`clip_region_rel`、`skeleton`、`threshold`、`distance_transform`（city-block/chessboard/octagonal，输出 int4）、`dyn_threshold`（light/dark/equal/not_equal）、`smallest_circle`、`inner_circle`、`smallest_rectangle2`、`inner_rectangle1`、`elliptic_axis`、`convex`、`shape_trans`、`gen_circle/gen_rectangle1/gen_rectangle2/gen_ellipse` | `region/CIPSelectReg.c`、`HRLClip.c`、`HRLConvex.c`、`CIPSet.c`、`CIPFillUp.c`、`HRLFillUp.c`、`CIPMorpho.c`、`HRLContour.c`、`HRLToCont.c`、`HRLSpire.c`、`HRLGen.c`、`CIPPolygon.c`、`CIPSkel.c`、`CIPThresh.c`、`CIPDistTrans.c`、`CIPZCSubPix.c`、`CIPLocMax.c`、`HRLMorphShape.c`、`HRLDistance.c`、`HRLHull.c`、`HRLShape.c`、`CIPTransRegs.c` |
+| Matching | `src/matching/templateMask.*`、`shapeMatch.*`、`nccMatch.*`、`planarDeformMatch.*`（`vision_matching` 库） | `create_shape_model`/`find_shape_model`（含 `*_shape_model` 的 scale/aniso 变体）、`create_ncc_model`/`find_ncc_model`、`create_planar_(un)calib_deformable_model`/`find_planar_(un)calib_deformable_model` | 算法文档见 `doc/matching/`；核心链：`filter/CIPEdgeSub.c`（边缘提取）、`region/CIPSkel.c`（IPThinning）、`matching/CIPMatch*.c` |
 
 > 独立参考工程 `photometric_stereo/`、`depth_from_focus/` 保持原样，
 > 本工程不修改它们。
-> `src/matching/` 与仓库根目录 `matching/` 下的文件逐字节相同（复制，
-> 原目录保持不动），只新增了两个 `CMakeLists.txt` 做接线。
 
 ---
 
@@ -194,9 +194,9 @@ cmake --build build --config Release --target matchTest planarDeformTest morphTe
 CMake 里编（源码不复制，只在 `MatchTool/CMakeLists.txt` 里接线）：
 
 ```bat
-rem 仓库根目录的 build_matchtool.bat：自动挑装了 MFC 的工具集，
+rem vision\build_matchtool.bat：自动挑装了 MFC 的工具集，
 rem 然后 cmake -S vision -B vision\build-mfc --target match_tool
-D:\Repos\ThirdParty\shape_based_matching\build_matchtool.bat
+D:\Repos\ThirdParty\shape_based_matching\vision\build_matchtool.bat
 ```
 
 - 生成物 `vision\build-mfc\bin\Release\match_tool.exe`（连同
@@ -311,6 +311,10 @@ build\bin\Release\vision_tests.exe morph --mask mask.png --op thinning --out-mas
 ```bat
 rem 合成图自检（不需要外部图片）：shape / NCC 各一组用例
 build\bin\Release\matchTest.exe --selftest
+
+rem auto-Contrast 回归锁（固定合成图的 low/high/min_size/min_contrast）
+build\bin\Release\matchTest.exe --ac-selftest
+rem 需要更新 golden 时：--ac-emit tests\data\auto_contrast_golden.txt
 
 rem 真实图片：模板 + 搜索图（后续参数见 --help 前的 usage）
 build\bin\Release\matchTest.exe tpl.png img.png

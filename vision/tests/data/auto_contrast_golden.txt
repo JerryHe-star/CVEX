@@ -1,0 +1,9 @@
+AC circle64#0 ok=1 low=3 high=4 minsize=4 mincontrast=3
+AC circle64#1 ok=1 low=10 high=11 minsize=4 mincontrast=10
+AC rect64#2 ok=1 low=3 high=4 minsize=4 mincontrast=3
+AC cross64#3 ok=1 low=3 high=4 minsize=4 mincontrast=3
+AC circle256#4 ok=1 low=3 high=4 minsize=4 mincontrast=3
+AC noise64#5 ok=1 low=69 high=104 minsize=4 mincontrast=69
+AC gradient64#6 ok=1 low=4 high=5 minsize=4 mincontrast=3
+AC noise256#7 ok=1 low=66 high=99 minsize=4 mincontrast=66
+AC constant32#8 ok=0 low=0 high=0 minsize=0 mincontrast=0

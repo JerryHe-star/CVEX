@@ -6,6 +6,10 @@
 #include <stdexcept>
 #include <vector>
 
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
+
 namespace hv {
 
 namespace {
@@ -13,6 +17,8 @@ namespace {
 // 不可达距离：比任何真实距离都大，又不会在 +1/+2 时溢出。
 constexpr int32_t kInf = 1 << 29;
 
+// 掩膜只保留“上一行/上两行”的邻居；同一行内的左右传播由第二段
+// running-min 扫描完成（步长恒为 1）。后向扫描把偏移取反。
 struct Step
 {
     int dr;
@@ -20,16 +26,73 @@ struct Step
     int32_t w;
 };
 
-// 前向掩膜（只含左上方向的邻居）；后向用取反的同一组。
-const Step kCityBlock[] = {{-1, 0, 1}, {0, -1, 1}, {-1, -1, 2}, {-1, 1, 2}};
-const Step kChessboard[] = {{-1, 0, 1}, {0, -1, 1}, {-1, -1, 1}, {-1, 1, 1}};
-const Step kOctagonal[] = {{-1, 0, 1},  {0, -1, 1},  {-1, -1, 2}, {-1, 1, 2},
-                           {-2, -1, 2}, {-2, 1, 2},  {-1, -2, 2}, {-1, 2, 2}};
+const Step kCityBlock[] = {{-1, 0, 1}};
+const Step kChessboard[] = {{-1, 0, 1}, {-1, -1, 1}, {-1, 1, 1}};
+const Step kOctagonal[] = {{-1, 0, 1},  {-1, -1, 2}, {-1, 1, 2},
+                           {-2, -1, 2}, {-2, 1, 2},  {-1, -2, 2},
+                           {-1, 2, 2}};
 
-int32_t lo(int32_t v, const int32_t* src, int32_t w)
+// 第一段：把“上一/两行”的邻居合并进来（可向量化）。
+// dir=+1 前向（dr/dc 按掩膜），dir=-1 后向（偏移取反）。
+void mergeAbove(int32_t* row, int c0, int c1, const Step* steps, int nsteps,
+                long stride, int dir)
 {
-    const int32_t t = *src + w;
-    return t < v ? t : v;
+    int c = c0;
+#if defined(__AVX2__)
+    const __m256i one = _mm256_set1_epi32(1);
+    for (; c + 8 <= c1; c += 8)
+    {
+        __m256i v = _mm256_loadu_si256((const __m256i*)(row + c));
+        for (int k = 0; k < nsteps; ++k)
+        {
+            const long off = dir * (long(steps[k].dr) * stride + steps[k].dc);
+            const __m256i* src = (const __m256i*)(row + c + off);
+            __m256i t = _mm256_loadu_si256(src);
+            const int32_t w = steps[k].w;
+            if (w == 1)
+                t = _mm256_add_epi32(t, one);
+            else
+                t = _mm256_add_epi32(t, _mm256_set1_epi32(w));
+            v = _mm256_min_epi32(v, t);
+        }
+        _mm256_storeu_si256((__m256i*)(row + c), v);
+    }
+#endif
+    for (; c < c1; ++c)
+    {
+        int32_t v = row[c];
+        for (int k = 0; k < nsteps; ++k)
+        {
+            const long off = dir * (long(steps[k].dr) * stride + steps[k].dc);
+            const int32_t t = row[c + off] + steps[k].w;
+            v = t < v ? t : v;
+        }
+        row[c] = v;
+    }
+}
+
+// 第二段：同一行内左右传播（d[c] = min(d[c], d[c-1]+1)），有循环依赖，
+// 只能顺序扫；每像素一次加法 + 一次比较。
+void propagateRow(int32_t* row, int c0, int c1, int dir)
+{
+    if (dir > 0)
+    {
+        for (int c = c0 + 1; c < c1; ++c)
+        {
+            const int32_t t = row[c - 1] + 1;
+            if (t < row[c])
+                row[c] = t;
+        }
+    }
+    else
+    {
+        for (int c = c1 - 2; c >= c0; --c)
+        {
+            const int32_t t = row[c + 1] + 1;
+            if (t < row[c])
+                row[c] = t;
+        }
+    }
 }
 
 } // namespace
@@ -73,100 +136,37 @@ Image distanceTransform(const Region& region, const std::string& metric,
         throw std::invalid_argument(
             "distance_transform: empty region (HALCON 4056)");
 
-    // 外面再包两圈：Foreground='true' 时图像外算背景（种子 0），
+    // 外面包两圈：Foreground='true' 时图像外算背景（种子 0），
     // 'false' 时图像外既不是 region 也不可达。2 圈是因为 octagonal 的
     // 马步掩膜要读 r-2/c-2。
     const int pad = 2;
-    const int stride = width + 2 * pad;
+    const long stride = width + 2 * pad;
     std::vector<int32_t> d(size_t(stride) * size_t(height + 2 * pad),
                            foreground ? 0 : kInf);
 
     const int32_t seed = foreground ? kInf : 0;
     for (const Run& r : clipped.runs())
     {
-        int32_t* row = d.data() + size_t(r.row + pad) * stride;
+        int32_t* row = d.data() + size_t(r.row + pad) * size_t(stride);
         std::fill(row + (r.cb + pad), row + (r.ce + pad + 1), seed);
     }
 
-    if (metric == "city-block")
-    {
-        // L1 可分离：先每行做两向 1D 距离，再每列做两向 1D 距离。
-        // 4 遍线性扫描，每像素 1 次加法 + 1 次比较（HALCON 的 AVX2 版
-        // 也是按行/列分离，见 HRLDistanceTransform 的 run 级实现）。
-        for (int r = pad; r < height + pad; ++r)
-        {
-            int32_t* row = d.data() + size_t(r) * stride;
-            for (int c = pad; c < width + pad; ++c)
-            {
-                const int32_t t = row[c - 1] + 1;
-                if (t < row[c])
-                    row[c] = t;
-            }
-            for (int c = width + pad - 1; c >= pad; --c)
-            {
-                const int32_t t = row[c + 1] + 1;
-                if (t < row[c])
-                    row[c] = t;
-            }
-        }
-        for (int r = pad; r < height + pad; ++r)
-        {
-            int32_t* row = d.data() + size_t(r) * stride;
-            const int32_t* up = row - stride;
-            for (int c = pad; c < width + pad; ++c)
-            {
-                const int32_t t = up[c] + 1;
-                if (t < row[c])
-                    row[c] = t;
-            }
-        }
-        for (int r = height + pad - 1; r >= pad; --r)
-        {
-            int32_t* row = d.data() + size_t(r) * stride;
-            const int32_t* dn = row + stride;
-            for (int c = pad; c < width + pad; ++c)
-            {
-                const int32_t t = dn[c] + 1;
-                if (t < row[c])
-                    row[c] = t;
-            }
-        }
-    }
-    else
-    {
-        // 前向：上、左、左上、右上（+ octagonal 的马步）。
-        for (int r = pad; r < height + pad; ++r)
-        {
-            int32_t* row = d.data() + size_t(r) * stride;
-            for (int c = pad; c < width + pad; ++c)
-            {
-                int32_t v = row[c];
-                if (v == 0)
-                    continue;
-                const int32_t* base = row + c;
-                for (int k = 0; k < nsteps; ++k)
-                    v = lo(v, base + steps[k].dr * stride + steps[k].dc,
-                           steps[k].w);
-                row[c] = v;
-            }
-        }
+    const int c0 = pad, c1 = width + pad;
+    const int r0 = pad, r1 = height + pad;
 
-        // 后向：下、右、右下、左下（掩膜取反）。
-        for (int r = height + pad - 1; r >= pad; --r)
-        {
-            int32_t* row = d.data() + size_t(r) * stride;
-            for (int c = width + pad - 1; c >= pad; --c)
-            {
-                int32_t v = row[c];
-                if (v == 0)
-                    continue;
-                const int32_t* base = row + c;
-                for (int k = 0; k < nsteps; ++k)
-                    v = lo(v, base - steps[k].dr * stride - steps[k].dc,
-                           steps[k].w);
-                row[c] = v;
-            }
-        }
+    // 前向：上/上两行 + 行内向右传播。
+    for (int r = r0; r < r1; ++r)
+    {
+        int32_t* row = d.data() + size_t(r) * size_t(stride);
+        mergeAbove(row, c0, c1, steps, nsteps, stride, +1);
+        propagateRow(row, c0, c1, +1);
+    }
+    // 后向：下/下两行 + 行内向左传播。
+    for (int r = r1 - 1; r >= r0; --r)
+    {
+        int32_t* row = d.data() + size_t(r) * size_t(stride);
+        mergeAbove(row, c0, c1, steps, nsteps, stride, -1);
+        propagateRow(row, c0, c1, -1);
     }
 
     Image out = Image::create(PixelType::Int4, width, height, false);

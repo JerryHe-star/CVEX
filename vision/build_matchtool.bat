@@ -5,22 +5,21 @@ title Build MatchTool (from vision)
 rem ============================================================
 rem  Double-click this file to build MatchTool (Release x64)
 rem  FROM THE VISION TREE:
-rem      cmake -S vision -B vision\build-mfc
-rem      cmake --build vision\build-mfc --target match_tool
+rem      cmake -S . -B build-mfc
+rem      cmake --build build-mfc --target match_tool
 rem
-rem  The GUI sources still live in .\MatchTool\, but the matching
-rem  family comes from vision\src\matching\ (vision_matching), and
-rem  the old engines (shape_model*/line2Dup/ncc) are built once as
-rem  vision_legacy by vision\MatchTool\CMakeLists.txt.
+rem  The GUI sources still live in ..\MatchTool\, the matching
+rem  family is vision\src\matching\ (vision_matching), and the old
+rem  engines (shape_model*/line2Dup/ncc) are built once as
+rem  vision_legacy by MatchTool\CMakeLists.txt.
 rem
 rem  Optional argument: nopause  (do not wait for a keypress)
 rem ============================================================
 
-rem Always work from the folder containing this script
+rem Always work from the folder containing this script (vision\)
 cd /d "%~dp0"
-set "REPO=%~dp0"
-set "VISION=%REPO%vision"
-set "BUILD=%VISION%\build-mfc"
+set "VISION=%~dp0"
+set "BUILD=%VISION%build-mfc"
 set "EXE=%BUILD%\bin\Release\match_tool.exe"
 set "OpenCV_DIR=D:/Repos/Projects/CVEX/ThirdParty/opencv/opencv-4.13.0/build"
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -119,7 +118,7 @@ echo.
 rem ---------- 2. Configure + build (vision tree) ----------
 echo [2/3] Configuring + building match_tool from vision, please wait ...
 echo.
-"!CMAKE!" -S "%VISION%" -B "%BUILD%" -G "!GEN!" -A x64 -DOpenCV_DIR="%OpenCV_DIR%" -DVISION_BUILD_MATCH_TOOL=ON
+"!CMAKE!" -S "%VISION%." -B "%BUILD%" -G "!GEN!" -A x64 -DOpenCV_DIR="%OpenCV_DIR%" -DVISION_BUILD_MATCH_TOOL=ON
 if errorlevel 1 goto :fail
 
 "!CMAKE!" --build "%BUILD%" --config Release --target match_tool -- /m

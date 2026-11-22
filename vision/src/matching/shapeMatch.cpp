@@ -60,6 +60,9 @@
 #include "shapeMatch.h"
 
 #include "regionMorphology.h"
+#include "contour_skeleton.h"
+#include "edge_mask_quantized.h"
+#include "smooth_image.h"
 
 #include <opencv2/imgproc.hpp>
 #include <opencv2/imgcodecs.hpp>
@@ -82,7 +85,9 @@
 #include <functional>
 #include <limits>
 #include <atomic>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -539,8 +544,10 @@ double estimateNoiseImmerkaer(const cv::Mat& gray)
 //    之后分别做 3x3 平面拟合残差 / 均值滤波差分）。
 //
 // 与 HALCON 20.11 的 estimate_noise('foerstner'/'immerkaer') 在 25 个模板上
-// 逐值一致（<1e-4）。mode 2/3 尚未逐值验证，公开接口返回 UnsupportedMethod，
-// 不提供猜测值；shape model 内部只用 mode 0/1。
+// 逐值一致（<1e-4）。mode 2/3 为近似实现：按 CIPNoise.c 的
+// IPEdges + HPercentRange + IPBRLThresh 选区；least_squares 在探针上
+// 误差 <2%，mean 的选区/均值滤波仍有偏差，作为近似值返回
+// （不再返回 UnsupportedMethod）。shape model 内部只用 mode 0/1。
 //
 // 公共前置（mode 0/1 都做）：
 //   1) 对输入区域做 256 bin 灰度直方图；首/末非空 bin 记为 f/l，
@@ -563,11 +570,14 @@ struct NoiseContext
     cv::Mat gray;           // 只引用（OpenCV 引用计数），不拷贝像素
     int w = 0, h = 0;
     std::vector<int> pix;   // 腐蚀后区域的线性下标（row-major）
+    struct Span { int row, x0, x1; };   // 同一行内连续的一段（含两端）
+    std::vector<Span> spans;            // immerkaer 的 SIMD 扫描用
     bool ok = false;
 };
 
 /// 公共前置 1)~3)：直方图选带 -> 阈值化 -> 3x3 腐蚀 -> 像素列表。
-static NoiseContext buildNoiseContext(const cv::Mat& gray)
+static NoiseContext buildNoiseContext(const cv::Mat& gray,
+                                      bool fullDomain = false)
 {
     NoiseContext c;
     if (gray.empty() || gray.type() != CV_8U || gray.cols < 3 || gray.rows < 3)
@@ -576,6 +586,21 @@ static NoiseContext buildNoiseContext(const cv::Mat& gray)
     c.gray = gray;
     c.w = w;
     c.h = h;
+
+    // estimate_noise：HALCON 在同一 domain 上做直方图/阈值/3×3 腐蚀，
+    // 不按灰度选带。auto-Contrast 才使用下面的选带逻辑。
+    if (fullDomain)
+    {
+        for (int y = 1; y < h - 1; ++y)
+        {
+            c.pix.reserve(c.pix.size() + (size_t)(w - 2));
+            for (int x = 1; x < w - 1; ++x)
+                c.pix.push_back(y * w + x);
+            c.spans.push_back({y, 1, w - 2});
+        }
+        c.ok = c.pix.size() >= 50;
+        return c;
+    }
 
     // ---- 1) 灰度直方图 -> 选带
     long long hist[256] = {};
@@ -622,30 +647,119 @@ static NoiseContext buildNoiseContext(const cv::Mat& gray)
 
     std::vector<int> pix;
     pix.reserve((size_t)w * h);
+    std::vector<NoiseContext::Span> spans;
     for (int y = 0; y < h; ++y)
     {
         const uchar* row = R.ptr<uchar>(y);
-        for (int x = 0; x < w; ++x)
-            if (row[x])
+        int x = 0;
+        while (x < w)
+        {
+            while (x < w && !row[x])
+                ++x;
+            if (x >= w)
+                break;
+            const int x0 = x;
+            while (x < w && row[x])
+            {
                 pix.push_back(y * w + x);
+                ++x;
+            }
+            // 腐蚀保证 x0>=1、x-1<=w-2，3x3 邻域读取安全。
+            spans.push_back({y, x0, x - 1});
+        }
     }
     if (pix.size() < 50)
         return c;
 
     c.pix = std::move(pix);
+    c.spans = std::move(spans);
     c.ok = true;
     return c;
 }
 
 /// mode 1：σ1 = sqrt(pi/2)·Σ|M*I|/(6·|R|)，只在区域 R 上求和。
+///
+/// 性能：区域是腐蚀后的连续行段（spans），逐段用 AVX2 一拍 8 像素
+/// （`_mm256_cvtepu8_epi32` + 整数加减），每 2048 像素把 int32 累加器
+/// 回写 int64（最大 |m| = 16·255 = 4080，2048·4080 = 8.4e6 不溢出）。
+/// 整数和与累加顺序无关，结果与标量逐位相同。
 static double immerkaerNoise(const NoiseContext& c)
 {
-    const int w = c.w;
     const cv::Mat& gray = c.gray;
-    double sumAbs = 0.0;
+    int64_t sumAbs = 0;
+
+#if defined(__AVX2__)
+    if (!c.spans.empty())
+    {
+        __m256i acc = _mm256_setzero_si256();
+        int pending = 0;
+        auto flush = [&]() {
+            alignas(32) int32_t v[8];
+            _mm256_store_si256((__m256i*)v, acc);
+            for (int i = 0; i < 8; ++i)
+                sumAbs += v[i];
+            acc = _mm256_setzero_si256();
+            pending = 0;
+        };
+        for (const NoiseContext::Span& s : c.spans)
+        {
+            const uchar* pa = gray.ptr<uchar>(s.row - 1);
+            const uchar* pb = gray.ptr<uchar>(s.row);
+            const uchar* pc = gray.ptr<uchar>(s.row + 1);
+            int x = s.x0;
+            for (; x + 8 <= s.x1 + 1; x += 8)
+            {
+                const __m256i a0 = _mm256_cvtepu8_epi32(
+                    _mm_loadl_epi64((const __m128i*)(pa + x - 1)));
+                const __m256i a1 = _mm256_cvtepu8_epi32(
+                    _mm_loadl_epi64((const __m128i*)(pa + x)));
+                const __m256i a2 = _mm256_cvtepu8_epi32(
+                    _mm_loadl_epi64((const __m128i*)(pa + x + 1)));
+                const __m256i b0 = _mm256_cvtepu8_epi32(
+                    _mm_loadl_epi64((const __m128i*)(pb + x - 1)));
+                const __m256i b1 = _mm256_cvtepu8_epi32(
+                    _mm_loadl_epi64((const __m128i*)(pb + x)));
+                const __m256i b2 = _mm256_cvtepu8_epi32(
+                    _mm_loadl_epi64((const __m128i*)(pb + x + 1)));
+                const __m256i c0 = _mm256_cvtepu8_epi32(
+                    _mm_loadl_epi64((const __m128i*)(pc + x - 1)));
+                const __m256i c1 = _mm256_cvtepu8_epi32(
+                    _mm_loadl_epi64((const __m128i*)(pc + x)));
+                const __m256i c2 = _mm256_cvtepu8_epi32(
+                    _mm_loadl_epi64((const __m128i*)(pc + x + 1)));
+
+                // (a0-2a1+a2) + (c0-2c1+c2) + (4b1-2(b0+b2))
+                const __m256i t0 = _mm256_sub_epi32(
+                    _mm256_add_epi32(a0, a2), _mm256_slli_epi32(a1, 1));
+                const __m256i t1 = _mm256_sub_epi32(
+                    _mm256_add_epi32(c0, c2), _mm256_slli_epi32(c1, 1));
+                const __m256i t2 = _mm256_sub_epi32(
+                    _mm256_slli_epi32(b1, 2),
+                    _mm256_slli_epi32(_mm256_add_epi32(b0, b2), 1));
+                const __m256i m =
+                    _mm256_add_epi32(_mm256_add_epi32(t0, t1), t2);
+                acc = _mm256_add_epi32(acc, _mm256_abs_epi32(m));
+                if (++pending == 256)
+                    flush();
+            }
+            for (; x <= s.x1; ++x)
+            {
+                const int m = (int)pa[x - 1] - 2 * (int)pa[x] + (int)pa[x + 1]
+                            - 2 * (int)pb[x - 1] + 4 * (int)pb[x] - 2 * (int)pb[x + 1]
+                            + (int)pc[x - 1] - 2 * (int)pc[x] + (int)pc[x + 1];
+                sumAbs += std::abs(m);
+            }
+        }
+        if (pending)
+            flush();
+        return std::sqrt(kPi * 0.5) * (double)sumAbs /
+               (6.0 * (double)c.pix.size());
+    }
+#endif
+
     for (int id : c.pix)
     {
-        const int y = id / w, x = id % w;
+        const int y = id / c.w, x = id % c.w;
         const uchar* a = gray.ptr<uchar>(y - 1);
         const uchar* b = gray.ptr<uchar>(y);
         const uchar* cc = gray.ptr<uchar>(y + 1);
@@ -654,7 +768,8 @@ static double immerkaerNoise(const NoiseContext& c)
                     + (int)cc[x - 1] - 2 * (int)cc[x] + (int)cc[x + 1];
         sumAbs += std::abs(m);
     }
-    return std::sqrt(kPi * 0.5) * sumAbs / (6.0 * (double)c.pix.size());
+    return std::sqrt(kPi * 0.5) * (double)sumAbs /
+           (6.0 * (double)c.pix.size());
 }
 
 /// mode 0：梯度平方阈值不动点。返回 true 且 *tauOut 有效 = 收敛；
@@ -1081,13 +1196,14 @@ struct HalconAutoContrast
 /// 全图 100% 一致，边缘复制则行 1 只有 53%。
 static void acGaussSmooth(const cv::Mat& gray, cv::Mat& sm)
 {
-    static const int64_t k0 = 15808, k1 = 33920;
+    static const int32_t k0 = 15808, k1 = 33920;
     const int rows = gray.rows, cols = gray.cols;
-    std::vector<int64_t> h((size_t)rows * cols);
+    // 横向和 <= (2*k0+k1)*255 = 2^16*255 < 2^31，int32 足够；纵向仍用 int64。
+    std::vector<int32_t> h((size_t)rows * cols);
     for (int r = 0; r < rows; ++r)
     {
         const uchar* p = gray.ptr<uchar>(r);
-        int64_t* q = h.data() + (size_t)r * cols;
+        int32_t* q = h.data() + (size_t)r * cols;
         for (int c = 0; c < cols; ++c)
         {
             int cl = (c > 0) ? c - 1 : 1;
@@ -1106,12 +1222,13 @@ static void acGaussSmooth(const cv::Mat& gray, cv::Mat& sm)
         if (ru < 0) ru = 0;
         if (rd < 0) rd = 0;
         if (rd >= rows) rd = rows - 1;
-        const int64_t* pu = h.data() + (size_t)ru * cols;
-        const int64_t* pm = h.data() + (size_t)r * cols;
-        const int64_t* pd = h.data() + (size_t)rd * cols;
+        const int32_t* pu = h.data() + (size_t)ru * cols;
+        const int32_t* pm = h.data() + (size_t)r * cols;
+        const int32_t* pd = h.data() + (size_t)rd * cols;
         int* q = sm.ptr<int>(r);
         for (int c = 0; c < cols; ++c)
-            q[c] = (int)((k0 * pu[c] + k1 * pm[c] + k0 * pd[c] + ((int64_t)1 << 31)) >> 32);
+            q[c] = (int)(((int64_t)k0 * pu[c] + (int64_t)k1 * pm[c] +
+                          (int64_t)k0 * pd[c] + ((int64_t)1 << 31)) >> 32);
     }
 }
 
@@ -1174,7 +1291,8 @@ static void acNms(const cv::Mat& gRow, const cv::Mat& gCol, const cv::Mat& mag, 
 {
     const int rows = mag.rows, cols = mag.cols;
     mask = cv::Mat::zeros(rows, cols, CV_8U);
-    auto tv = [thr](int x) { return (x >= thr) ? x : 0; };
+    // thr 只作候选门限；未过阈值的邻居幅值必然 <= v，直接比较原值与
+    // tv() 阈值化结果逐像素等价（见 PLAN_AC_PRIMITIVES §4.1）。
     for (int r = 1; r < rows - 1; ++r)
     {
         const int* m = mag.ptr<int>(r);
@@ -1185,7 +1303,7 @@ static void acNms(const cv::Mat& gRow, const cv::Mat& gCol, const cv::Mat& mag, 
         uchar* out = mask.ptr<uchar>(r);
         for (int c = 1; c < cols - 1; ++c)
         {
-            const int v = tv(m[c]);
+            const int v = m[c];
             if (v < thr)
                 continue;
             const int a = gx[c], b = gy[c];
@@ -1202,23 +1320,23 @@ static void acNms(const cv::Mat& gRow, const cv::Mat& gCol, const cv::Mat& mag, 
             int n1, n2;
             if (dir == 0)
             {
-                n1 = tv(m[c - 1]);
-                n2 = tv(m[c + 1]);
+                n1 = m[c - 1];
+                n2 = m[c + 1];
             }
             else if (dir == 2)
             {
-                n1 = tv(mu[c]);
-                n2 = tv(md[c]);
+                n1 = mu[c];
+                n2 = md[c];
             }
             else if (dir == 1)
             {
-                n1 = tv(mu[c - 1]);
-                n2 = tv(md[c + 1]);
+                n1 = mu[c - 1];
+                n2 = md[c + 1];
             }
             else
             {
-                n1 = tv(mu[c + 1]);
-                n2 = tv(md[c - 1]);
+                n1 = mu[c + 1];
+                n2 = md[c - 1];
             }
             if (n1 <= v && v >= n2)
                 out[c] = 1;
@@ -1366,30 +1484,10 @@ static void acHysteresis(const cv::Mat& thin, const cv::Mat& mag, int high, cv::
 /// 3×3 矩形膨胀（sub_1825ED380 的 HRLDilationRectClip）。
 static void acDilate3(const cv::Mat& in, cv::Mat& out)
 {
-    out = in.clone();
-    const int rows = in.rows, cols = in.cols;
-    for (int r = 0; r < rows; ++r)
-    {
-        const uchar* p = in.ptr<uchar>(r);
-        uchar* o = out.ptr<uchar>(r);
-        for (int c = 0; c < cols; ++c)
-        {
-            if (!p[c])
-                continue;
-            for (int dr = -1; dr <= 1; ++dr)
-            {
-                const int rr = r + dr;
-                if (rr < 0 || rr >= rows)
-                    continue;
-                for (int dc = -1; dc <= 1; ++dc)
-                {
-                    const int cc = c + dc;
-                    if (cc >= 0 && cc < cols)
-                        out.at<uchar>(rr, cc) = 1;
-                }
-            }
-        }
-    }
+    // 输入严格为 0/1，3×3 max 即布尔 OR；图外取 0 与原“越界跳过”等价。
+    cv::dilate(in, out,
+               cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 3)),
+               cv::Point(-1, -1), 1, cv::BORDER_CONSTANT, cv::Scalar(0));
 }
 
 static int acCount(const cv::Mat& m)
@@ -1743,41 +1841,102 @@ static HalconAutoContrast acEstimate(const cv::Mat& gray, int minContrast,
     std::vector<int> cas;
     std::vector<int> cns;
     int lastEven = -1;
+    double tNms = 0.0, tThin = 0.0, tFrag = 0.0;
+
+    // F 曲线的每个阈值求值是纯函数：并行只负责求值，截断/push/lastEven
+    // 仍在串行阶段按原顺序执行（PLAN_AC_PRIMITIVES §4.6）。
+    std::vector<int> sampleIs;
     for (int i = 0; i * scale <= maxS && i <= 255; i += 2)
+        sampleIs.push_back(i);
+    struct FRes
     {
-        const int t = i * scale;
-        cv::Mat mask, thin;
-        acNms(gRowS, gColS, magS, t, mask);
-        clipDomain(mask);
-        const int area = acCount(mask);
-        if (area <= 0)
-            break;  // HALCON 在第一个空区域处结束 F 曲线
-        lastEven = i;
-        acThinMask(mask, thin);
-        const int thinArea = acCount(thin);
-        const double f = acFragmentation(thin);
-        // 研究探针：SBM_DUMP_ACF=<前缀> 时按阈值 dump NMS/细化掩膜。
-        if (const char* dumpAcf = std::getenv("SBM_DUMP_ACF"))
+        int i = 0, t = 0, area = -1, thinArea = 0;
+        double f = 0.0;
+    };
+    std::vector<FRes> fres(sampleIs.size());
+    const bool acSerial =
+        sbmDebug() || std::getenv("SBM_DUMP_ACF") != nullptr;
+    if (acSerial)
+    {
+        for (size_t k = 0; k < sampleIs.size(); ++k)
         {
-            if (t == 0 || t == 2 * scale)
+            const int i = sampleIs[k];
+            const int t = i * scale;
+            cv::Mat mask, thin;
+            const double q0 = nowMs();
+            acNms(gRowS, gColS, magS, t, mask);
+            clipDomain(mask);
+            fres[k].i = i;
+            fres[k].t = t;
+            fres[k].area = acCount(mask);
+            tNms += nowMs() - q0;
+            if (fres[k].area <= 0)
+                continue;
+            const double q1 = nowMs();
+            acThinMask(mask, thin);
+            fres[k].thinArea = acCount(thin);
+            tThin += nowMs() - q1;
+            const double q2 = nowMs();
+            fres[k].f = acFragmentation(thin);
+            tFrag += nowMs() - q2;
+            // 研究探针：SBM_DUMP_ACF=<前缀> 时按阈值 dump NMS/细化掩膜。
+            if (const char* dumpAcf = std::getenv("SBM_DUMP_ACF"))
             {
-                char path[512];
-                std::snprintf(path, sizeof(path), "%s_nms_%d.pgm", dumpAcf, t);
-                cv::imwrite(path, mask * 255);
-                std::snprintf(path, sizeof(path), "%s_thin_%d.pgm", dumpAcf, t);
-                cv::imwrite(path, thin * 255);
+                if (t == 0 || t == 2 * scale)
+                {
+                    char path[512];
+                    std::snprintf(path, sizeof(path), "%s_nms_%d.pgm", dumpAcf, t);
+                    cv::imwrite(path, mask * 255);
+                    std::snprintf(path, sizeof(path), "%s_thin_%d.pgm", dumpAcf, t);
+                    cv::imwrite(path, thin * 255);
+                }
             }
         }
-        if (f > 0)
+    }
+    else
+    {
+#ifdef _OPENMP
+        // 每个阈值都要分配掩膜/细化图，内存带宽先饱和；线程数上限 8，
+        // 避免在 HT 机器上因 16 线程过订阅反而变慢。
+        const int kAcThreads = std::min(8, omp_get_max_threads());
+#pragma omp parallel for schedule(dynamic, 4) num_threads(kAcThreads)
+#endif
+        for (int k = 0; k < (int)sampleIs.size(); ++k)
         {
-            cts.push_back(i);
-            cfs.push_back(f);
-            cas.push_back(thinArea);
-            cns.push_back(area);
+            const int i = sampleIs[k];
+            const int t = i * scale;
+            cv::Mat mask, thin;
+            acNms(gRowS, gColS, magS, t, mask);
+            clipDomain(mask);
+            fres[(size_t)k].i = i;
+            fres[(size_t)k].t = t;
+            fres[(size_t)k].area = acCount(mask);
+            if (fres[(size_t)k].area <= 0)
+                continue;
+            acThinMask(mask, thin);
+            fres[(size_t)k].thinArea = acCount(thin);
+            fres[(size_t)k].f = acFragmentation(thin);
+        }
+    }
+    for (const FRes& q : fres)
+    {
+        if (q.area <= 0)
+            break;  // HALCON 在第一个空区域处结束 F 曲线
+        lastEven = q.i;
+        if (q.f > 0)
+        {
+            cts.push_back(q.i);
+            cfs.push_back(q.f);
+            cas.push_back(q.thinArea);
+            cns.push_back(q.area);
         }
     }
     if (cts.empty())
         return r;
+    if (sbmDebug())
+        std::fprintf(stderr,
+                     "[dbg] acTime Fcurve nms=%.1f thin=%.1f frag=%.1f ms\n",
+                     tNms, tThin, tFrag);
     if (sbmDebug())
     {
         for (size_t i = 0; i < cts.size(); ++i)
@@ -1927,6 +2086,7 @@ static HalconAutoContrast acEstimate(const cv::Mat& gray, int minContrast,
     // 直方图回退产生的候选**不跑稳定性扫描**（HALCON 实测：wire/Dst11
     // 的 [r] 只出现在高扫/细化段，low 直接取候选值）。
     int low = cand;
+    const double ph0 = nowMs();
     if (!candFromHistogram && !candFromFallback)
     {
     const int scanStart = std::max(cand, minContrast);
@@ -2054,6 +2214,9 @@ static HalconAutoContrast acEstimate(const cv::Mat& gray, int minContrast,
         low = 1;
     const cv::Mat& lowReg = regionAt(low);
 
+    const double tStab = nowMs() - ph0;
+    const double ph1 = nowMs();
+
     // --- 高阈值扫描（sub_1823EDC80 第二段，2026-11-06 逐行移植）
     // 第 1 趟：high = low..min(2·low,255)，步长 4；area <0.95·area0 或
     //          F >1.08·Fmin 停止（v140 停在失败点，正常结束则越过末点）。
@@ -2064,11 +2227,16 @@ static HalconAutoContrast acEstimate(const cv::Mat& gray, int minContrast,
     //       1.02/1.1 的阈值处停止，取最后一个通过值（v170=1 分支）。
     std::vector<int> hArea(256, -1);
     std::vector<double> hF(256, -1.0);
+    double tHyst = 0.0, tFragH = 0.0;
     auto hystAt = [&](int t, int& a, double& f) {
         cv::Mat reg;
+        const double q0 = nowMs();
         acHysteresis(lowReg, mag, t, reg);
+        tHyst += nowMs() - q0;
         a = acCount(reg);
+        const double q1 = nowMs();
         f = acFragmentation(reg);
+        tFragH += nowMs() - q1;
     };
     const int hEnd = std::min(2 * low, 255);
     int area0 = 0;
@@ -2167,6 +2335,9 @@ static HalconAutoContrast acEstimate(const cv::Mat& gray, int minContrast,
         high = t;
     }
 
+    const double tHigh = nowMs() - ph1;
+    const double ph2 = nowMs();
+
     // --- 低阈值 F 细化（sub_1823EDC80 最后一段，v181=1..3）
     // 高阈值固定，把低阈值从 low 向下扫：先步长 4 直到 MinContrast，
     // 再在最后一格内步长 1。新的低阈值用 region(low=t) + 滞后(high) 的
@@ -2253,174 +2424,14 @@ static HalconAutoContrast acEstimate(const cv::Mat& gray, int minContrast,
                      "(stability low=%d)",
                      cand, lowOut, high, low);
         std::fputc(10, stderr);
+        std::fprintf(stderr,
+                     "[dbg] acTime stab=%.1f high=%.1f (hyst=%.1f frag=%.1f) "
+                     "refine=%.1f ms\n",
+                     tStab, tHigh, tHyst, tFragH, nowMs() - ph2);
     }
     return r;
 }
 
-/**
- * HALCON 的 4 方向量化 NMS：
- *   方向取 |gx|、|gy|、|gx+gy|·√½、|gx-gy|·√½ 中最大者，
- *   沿该方向比较 ±1 邻居的幅值，m >= 两个邻居才保留（平台不删）。
- * 之后再做双阈值滞后与 MinContrast 过滤。
- */
-void edgeMaskQuantized(const cv::Mat& gx, const cv::Mat& gy, const cv::Mat& mag, double low,
-                       double high, double minMag, cv::Mat& mask)
-{
-    const int rows = gx.rows, cols = gx.cols;
-    cv::Mat keep(rows, cols, CV_8U, cv::Scalar(0));
-
-    // 8 位比较掩码 -> 8 个 0/1 字节（lane q 占第 q 个字节）
-    static const std::array<uint64_t, 256> kExpandBits = [] {
-        std::array<uint64_t, 256> a{};
-        for (int m = 0; m < 256; ++m)
-        {
-            uint64_t v = 0;
-            for (int q = 0; q < 8; ++q)
-                v |= (uint64_t)((m >> q) & 1) << (8 * q);
-            a[m] = v;
-        }
-        return a;
-    }();
-
-    const __m256 vlow = _mm256_set1_ps((float)low);
-    const __m256 vk = _mm256_set1_ps(kDiagScale);
-    const __m256 vsign = _mm256_set1_ps(-0.f);
-    const __m256 vtrue = _mm256_castsi256_ps(_mm256_set1_epi32(-1));
-
-    for (int r = 1; r < rows - 1; ++r)
-    {
-        const float* pm = mag.ptr<float>(r);
-        const float* pu = mag.ptr<float>(r - 1);
-        const float* pd = mag.ptr<float>(r + 1);
-        const float* px = gx.ptr<float>(r);
-        const float* py = gy.ptr<float>(r);
-        uchar* pk = keep.ptr<uchar>(r);
-
-        int c = 1;
-        for (; c + 7 < cols - 1; c += 8)
-        {
-            // HALCON 的 NMS 比较 uint16 截断幅值（`v34 = *(unsigned __int16*)`）
-            const __m256 m = _mm256_floor_ps(_mm256_loadu_ps(pm + c));
-            const __m256 gxv = _mm256_loadu_ps(px + c);
-            const __m256 gyv = _mm256_loadu_ps(py + c);
-            const __m256 ax = _mm256_andnot_ps(vsign, gxv);
-            const __m256 ay = _mm256_andnot_ps(vsign, gyv);
-            const __m256 ad =
-                _mm256_mul_ps(_mm256_andnot_ps(vsign, _mm256_add_ps(gxv, gyv)), vk);
-            const __m256 as =
-                _mm256_mul_ps(_mm256_andnot_ps(vsign, _mm256_sub_ps(gxv, gyv)), vk);
-
-            // 与标量版同序判定四个方向（>= 保留平台）
-            const __m256 c0 = _mm256_and_ps(
-                _mm256_and_ps(_mm256_cmp_ps(ax, ay, _CMP_GE_OQ),
-                              _mm256_cmp_ps(ax, ad, _CMP_GE_OQ)),
-                _mm256_cmp_ps(ax, as, _CMP_GE_OQ));
-            const __m256 c1 = _mm256_and_ps(
-                _mm256_and_ps(_mm256_cmp_ps(ay, ad, _CMP_GE_OQ),
-                              _mm256_cmp_ps(ay, as, _CMP_GE_OQ)),
-                _mm256_andnot_ps(c0, vtrue));
-            const __m256 c2 = _mm256_and_ps(_mm256_cmp_ps(ad, as, _CMP_GE_OQ),
-                                            _mm256_andnot_ps(_mm256_or_ps(c0, c1), vtrue));
-            const __m256 c3 = _mm256_andnot_ps(_mm256_or_ps(_mm256_or_ps(c0, c1), c2), vtrue);
-
-            __m256 m0 = _mm256_floor_ps(_mm256_loadu_ps(pm + c - 1));
-            m0 = _mm256_blendv_ps(m0, _mm256_floor_ps(_mm256_loadu_ps(pu + c)), c1);
-            m0 = _mm256_blendv_ps(m0, _mm256_floor_ps(_mm256_loadu_ps(pu + c - 1)), c2);
-            m0 = _mm256_blendv_ps(m0, _mm256_floor_ps(_mm256_loadu_ps(pu + c + 1)), c3);
-            __m256 m1 = _mm256_floor_ps(_mm256_loadu_ps(pm + c + 1));
-            m1 = _mm256_blendv_ps(m1, _mm256_floor_ps(_mm256_loadu_ps(pd + c)), c1);
-            m1 = _mm256_blendv_ps(m1, _mm256_floor_ps(_mm256_loadu_ps(pd + c + 1)), c2);
-            m1 = _mm256_blendv_ps(m1, _mm256_floor_ps(_mm256_loadu_ps(pd + c - 1)), c3);
-
-            const __m256 ok = _mm256_and_ps(
-                _mm256_and_ps(_mm256_cmp_ps(m, m0, _CMP_GE_OQ), _mm256_cmp_ps(m, m1, _CMP_GE_OQ)),
-                _mm256_cmp_ps(m, vlow, _CMP_GE_OQ));
-            const uint32_t bits = (uint32_t)_mm256_movemask_ps(ok);
-            std::memcpy(pk + c, &kExpandBits[bits], 8);
-        }
-        for (; c < cols - 1; ++c)
-        {
-            const float m = std::floor(pm[c]);
-            if (m < (float)low)
-                continue;
-            const float gxv = px[c], gyv = py[c];
-            const float ax = std::fabs(gxv);
-            const float ay = std::fabs(gyv);
-            const float ad = std::fabs(gxv + gyv) * kDiagScale;
-            const float as = std::fabs(gxv - gyv) * kDiagScale;
-
-            float m0, m1;
-            if (ax >= ay && ax >= ad && ax >= as)
-            {
-                m0 = std::floor(pm[c - 1]);
-                m1 = std::floor(pm[c + 1]);
-            }
-            else if (ay >= ad && ay >= as)
-            {
-                m0 = std::floor(pu[c]);
-                m1 = std::floor(pd[c]);
-            }
-            else if (ad >= as)
-            {
-                // 梯度方向 (row+, col+) / (row-, col-)
-                m0 = std::floor(pu[c - 1]);
-                m1 = std::floor(pd[c + 1]);
-            }
-            else
-            {
-                // 梯度方向 (row+, col-) / (row-, col+)
-                m0 = std::floor(pu[c + 1]);
-                m1 = std::floor(pd[c - 1]);
-            }
-            if (m >= m0 && m >= m1)
-                pk[c] = 1;
-        }
-    }
-
-    // 滞后：强种子 + 8 邻域扩散
-    cv::Mat strong(rows, cols, CV_8U, cv::Scalar(0));
-    for (int r = 0; r < rows; ++r)
-    {
-        const float* pm = mag.ptr<float>(r);
-        const uchar* pk = keep.ptr<uchar>(r);
-        uchar* ps = strong.ptr<uchar>(r);
-        for (int c = 0; c < cols; ++c)
-            ps[c] = (pk[c] && pm[c] >= high) ? 1 : 0;
-    }
-
-    std::vector<cv::Point> stack;
-    for (int r = 0; r < rows; ++r)
-        for (int c = 0; c < cols; ++c)
-            if (strong.at<uchar>(r, c))
-                stack.push_back(cv::Point(c, r));
-    for (size_t i = 0; i < stack.size(); ++i)
-    {
-        const int r = stack[i].y, c = stack[i].x;
-        for (int dr = -1; dr <= 1; ++dr)
-            for (int dc = -1; dc <= 1; ++dc)
-            {
-                const int rr = r + dr, cc = c + dc;
-                if (rr < 0 || cc < 0 || rr >= rows || cc >= cols)
-                    continue;
-                if (strong.at<uchar>(rr, cc) == 0 && keep.at<uchar>(rr, cc) &&
-                    mag.at<float>(rr, cc) >= low)
-                {
-                    strong.at<uchar>(rr, cc) = 1;
-                    stack.push_back(cv::Point(cc, rr));
-                }
-            }
-    }
-
-    mask.create(rows, cols, CV_8U);
-    for (int r = 0; r < rows; ++r)
-    {
-        const float* pm = mag.ptr<float>(r);
-        const uchar* ps = strong.ptr<uchar>(r);
-        uchar* pm2 = mask.ptr<uchar>(r);
-        for (int c = 0; c < cols; ++c)
-            pm2[c] = (ps[c] && pm[c] >= minMag) ? 1 : 0;
-    }
-}
 
 // ---------------------------------------------------------------- 局部亚像素边缘（ICP 用）
 
@@ -2458,7 +2469,7 @@ void extractImageEdgesROI(const cv::Mat& gray, const cv::Rect& roiIn, double low
     gradients(crop, gx, gy, mag);
 
     cv::Mat mask;
-    edgeMaskQuantized(gx, gy, mag, low, high, minMag, mask);
+    hv::edgeMaskQuantized(gx, gy, mag, low, high, minMag, mask);
 
     const int rows = gx.rows, cols = gx.cols;
     auto magAt = [&](double r, double c) {
@@ -2695,91 +2706,6 @@ void filterSmallSegments(cv::Mat& mask, int minSize)
     }
 }
 
-/// HALCON gen_contours_skeleton_xld 的预处理（HXLDGenCont 依次调用
-/// sub_182CE93E0 与 sub_182CE8EC0）：先编码 1=背景、2=前景，再填补
-/// “上下左右四邻域全为前景”的背景像素（菱形四臂 → 十字），最后按行优先
-/// 顺序删除 8 连通冗余像素——直角拐点、2×2 块的对角冗余等。原地修改
-/// thin（0/1）。判定逐条对照 sub_182CE9420 的守卫与保留条件。
-static void preprocessXldSkeleton(cv::Mat& thin)
-{
-    const int rows = thin.rows, cols = thin.cols;
-    std::vector<uchar> buf((size_t)rows * cols, 1);
-    for (int r = 0; r < rows; ++r)
-    {
-        const uchar* pt = thin.ptr<uchar>(r);
-        uchar* pb = &buf[(size_t)r * cols];
-        for (int c = 0; c < cols; ++c)
-            pb[c] = pt[c] ? 2 : 1;
-    }
-    auto at = [&](int r, int c) -> int {
-        if (r < 0 || c < 0 || r >= rows || c >= cols)
-            return 1;
-        return buf[(size_t)r * cols + c];
-    };
-    int filled = 0;
-    for (int r = 0; r < rows; ++r)
-        for (int c = 0; c < cols; ++c)
-            if (buf[(size_t)r * cols + c] == 1 &&
-                at(r - 1, c) != 1 && at(r + 1, c) != 1 &&
-                at(r, c - 1) != 1 && at(r, c + 1) != 1)
-            {
-                buf[(size_t)r * cols + c] = 2;
-                ++filled;
-            }
-    int removed = 0;
-    for (int r = 0; r < rows; ++r)
-        for (int c = 0; c < cols; ++c)
-        {
-            if (buf[(size_t)r * cols + c] != 2)
-                continue;
-            const int U = at(r - 1, c), UL = at(r - 1, c - 1), UR = at(r - 1, c + 1);
-            const int L = at(r, c - 1), R = at(r, c + 1);
-            const int DL = at(r + 1, c - 1), D = at(r + 1, c), DR = at(r + 1, c + 1);
-            bool eval = false;
-            if (U != 1)
-                eval = (R != 1) ? true : (L != 1);
-            else
-                eval = (R != 1) ? (D != 1) : (D != 1 && L != 1);
-            if (!eval)
-                continue;
-            if (UL + UR + DR + DL == 4 && (D + L) + (R + U) == 8)
-                continue;
-            const int v88 = R + U, v87 = D + L;
-            bool keep = false;
-            if (D + v88 == 6)
-                keep = (L + DL + DR + UL + UR == 5);
-            if (v88 == 2 && UR == 2)
-                keep = true;
-            if (L + R + D == 6 && U + UL + DL + UR + DR == 5)
-                keep = true;
-            if (R + D == 2 && DR == 2)
-                keep = true;
-            if (U + v87 == 6 && R + UR + UL + DR + DL == 5)
-                keep = true;
-            if (v87 == 2 && DL == 2)
-                keep = true;
-            const int v66 = L + U;
-            if ((v66 + R == 6 && DR + D + UR + UL + DL == 5) ||
-                (v66 == 2 && UL == 2))
-                keep = true;
-            if (!keep)
-            {
-                buf[(size_t)r * cols + c] = 1;
-                ++removed;
-            }
-        }
-    for (int r = 0; r < rows; ++r)
-    {
-        uchar* pt = thin.ptr<uchar>(r);
-        const uchar* pb = &buf[(size_t)r * cols];
-        for (int c = 0; c < cols; ++c)
-            pt[c] = (pb[c] == 2) ? 1 : 0;
-    }
-    if (sbmDebug() && (filled || removed))
-        std::fprintf(stderr, "[dbg] xld prepro: filled=%d removed=%d area=%d\n",
-                     filled, removed, cv::countNonZero(thin));
-}
-
 /// stage-2 全分辨率轮廓点表（HALCON `level+0x48`，IPMatchShape.c
 /// 31795-31840 的 a16 分支）：**细化前**的边缘区域先做 high→low 滞后 +
 /// min_size 过滤（8 连通段内需有 norm>=high 的像素且面积 >= min_size），
@@ -2918,7 +2844,7 @@ void extractEdgesHalcon(const cv::Mat& img8u, const EdgeParams& ep, int stride,
         if (lowEff >= highEff)
             highEff = lowEff;
     }
-    edgeMaskQuantized(gx, gy, mag, lowEff, lowEff,
+    hv::edgeMaskQuantized(gx, gy, mag, lowEff, lowEff,
                       std::max(lowEff, ep.minContrast), edge);
     clipDomain(edge);
     // HALCON `level+0x48` 全分辨率轮廓点表（stage-2 用；`IPMatchShape.c`
@@ -2979,13 +2905,8 @@ void extractEdgesHalcon(const cv::Mat& img8u, const EdgeParams& ep, int stride,
 
     stride = std::max(1, stride);
     const int rows = thin.rows, cols = thin.cols;
-    // HALCON gen_contours_skeleton_xld 的预处理（HXLDGenCont 依次调用
-    // sub_182CE93E0 与 sub_182CE8EC0）：把区域化成 1/2 编码（1=背景、
-    // 2=前景），先填补“上下左右四邻域全为前景”的背景像素（菱形四臂 →
-    // 十字），再按行优先顺序删除 8 连通冗余像素——直角拐点、2×2 块的
-    // 对角冗余等。判定逐条对照 sub_182CE9420 的守卫与保留条件。
-    preprocessXldSkeleton(thin);
-
+    // 模型点来自公开的 gen_contours_skeleton_xld 链；填孔/冗余点删除等
+    // 预处理在 hv::genContoursSkeletonXld 内部完成（与 HALCON 一致）。
     // 计算一个像素的模型点（HALCON sub_1823D7100 的 a15 评分点表语义，
     // IPMatchShape.c:32251-32274 + 写表处 +0.5）：
     //   v67=(int)xld_x, v68=(int)xld_y（XLD 链像素坐标，x=row/y=col）
@@ -3000,373 +2921,21 @@ void extractEdgesHalcon(const cv::Mat& img8u, const EdgeParams& ep, int stride,
         if (scorePointAt(gx, gy, rows, cols, refRow, refCol, r, col, &p))
             out.push_back(p);
     };
-    // HALCON gen_contours_skeleton_xld（模型内部的 HXLDGenBin/HXLDGenCont）：
-    // 先做两步预处理（见上），再在 8 邻域骨架上按文档的 6 个 junction 3×3
-    // 模板（×4 旋转）标 junction。外层用线性游标扫描，找到任一未访问像素后
-    // 先沿骨架“预走”（固定优先级 N,E,S,W,NW,NE,SE,SW，排除上一像素）到
-    // 端点（邻域数 <= 1）或 junction 再起轮廓；预走回到游标像素即纯闭环。
-    // 走法按 sub_182CE85F0 的方向评分（未访问=3、junction=2，junction 邻居
-    // 抑制环上相邻方向，指向前一像素清零，并列取索引大者），走到 junction
-    // 结束；junction 起点的首步用 sub_182CE8A30（值为 2 的正交邻居 3 分、
-    // 对角 2 分、值为 3 的邻居 1 分），它决定先从哪条支路走。junction 的
-    // 最终出现次数等于其 8 邻域度数（走法合并分支时用单点轮廓补齐）。
-    // dump 实测：pcb_focus L0 114 链/3256 点、L1 103 链/1515 点与 HALCON 的
-    // gen_contours_skeleton_xld 全等；L0 的 114 条链逐点顺序也完全一致
-    // （此前 12 条方向相反）。方向顺序：顺时针 NW,N,NE,E,SE,S,SW,W。
-    const int kDirR[8] = {-1, -1, -1, 0, 1, 1, 1, 0};
-    const int kDirC[8] = {-1, 0, 1, 1, 1, 0, -1, -1};
-    static const int kBaseTpl[6][9] = {
-        {1, 0, 1, 0, 2, 0, 0, 0, 1},
-        {1, 0, 1, 0, 2, 0, 1, 0, 1},
-        {1, 0, 0, 0, 2, 1, 0, 1, 0},
-        {1, 0, 0, 0, 2, 1, 1, 0, 0},
-        {0, 1, 0, 0, 2, 1, 0, 1, 0},
-        {0, 1, 0, 1, 2, 1, 0, 1, 0},
-    };
-    std::array<std::array<int, 9>, 24> tpls{};
-    int nTpl = 0;
-    for (int b = 0; b < 6; ++b)
-    {
-        std::array<int, 9> t;
-        for (int i = 0; i < 9; ++i)
-            t[i] = kBaseTpl[b][i];
-        for (int rot = 0; rot < 4; ++rot)
-        {
-            bool dup = false;
-            for (int u = 0; u < nTpl; ++u)
-                if (tpls[u] == t)
-                {
-                    dup = true;
-                    break;
-                }
-            if (!dup)
-                tpls[nTpl++] = t;
-            const std::array<int, 9> o = t;
-            t = {o[6], o[3], o[0], o[7], o[4], o[1], o[8], o[5], o[2]};
-        }
-    }
-    cv::Mat junction = cv::Mat::zeros(thin.size(), CV_8U);
-    for (int r = 1; r < rows - 1; ++r)
-    {
-        const uchar* pt = thin.ptr<uchar>(r);
-        for (int c = 1; c < cols - 1; ++c)
-        {
-            if (!pt[c])
-                continue;
-            std::array<int, 9> pat{};
-            for (int d = 0; d < 9; ++d)
-                pat[d] = thin.at<uchar>(r - 1 + d / 3, c - 1 + d % 3) ? 1 : 0;
-            pat[4] = 2;
-            for (int u = 0; u < nTpl; ++u)
-            {
-                bool ok = true;
-                for (int i = 0; i < 9; ++i)
-                    if (tpls[u][i] != 2 && tpls[u][i] != pat[i])
-                    {
-                        ok = false;
-                        break;
-                    }
-                if (ok)
-                {
-                    junction.at<uchar>(r, c) = 1;
-                    break;
-                }
-            }
-        }
-    }
-    // 状态：0=背景/已消费，2=未访问区域，3=junction。
-    cv::Mat state(rows, cols, CV_8U, cv::Scalar(0));
-    for (int r = 0; r < rows; ++r)
-    {
-        const uchar* pt = thin.ptr<uchar>(r);
-        uchar* ps = state.ptr<uchar>(r);
-        const uchar* pj = junction.ptr<uchar>(r);
-        for (int c = 0; c < cols; ++c)
-            ps[c] = pt[c] ? (pj[c] ? 3 : 2) : 0;
-    }
-    auto stateAt = [&](int r, int c) -> int {
-        if (r < 0 || c < 0 || r >= rows || c >= cols)
-            return 0;
-        return state.at<uchar>(r, c);
-    };
-    auto bestDir = [&](int r, int c, int pr, int pc) -> int {
-        int score[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-        for (int k = 0; k < 8; ++k)
-        {
-            const int v = stateAt(r + kDirR[k], c + kDirC[k]);
-            if (v > 1)
-            {
-                score[k] = 1;
-                if (v == 2)
-                    score[k] = 3;
-                else if (v == 3)
-                    score[k] = 2;
-            }
-        }
-        // 环上相邻方向抑制（防切角）：junction 邻居抑制其两个相邻方向。
-        // 注：曾试过“抑制后全零则兜底走活跃邻居”（能修 pcb L4 的三角形
-        // junction，但破坏 wire L2/L3，221 略降），第五十三轮 A/B 否决并
-        // 回退；HALCON 的真实规则依赖上下文，未闭环。
-        for (int k = 0; k < 8; ++k)
-            if (stateAt(r + kDirR[k], c + kDirC[k]) == 3)
-            {
-                score[(k + 7) % 8] = 0;
-                score[(k + 1) % 8] = 0;
-            }
-        if (pr >= 0)
-            for (int k = 0; k < 8; ++k)
-                if (r + kDirR[k] == pr && c + kDirC[k] == pc)
-                    score[k] = 0;
-        int bk = -1, best = -1;
-        for (int k = 0; k < 8; ++k)  // 并列时方向索引大者优先（W>SW>…>NW）
-            if (score[k] > 0 && score[k] >= best)
-            {
-                best = score[k];
-                bk = k;
-            }
-        return bk;
-    };
-    // junction 起点的首步方向（sub_182CE8A30）：值为 2 的正交邻居得 3 分、
-    // 对角邻居得 2 分，值为 3 的邻居得 1 分；值为 3 的邻居把环上相邻方向
-    // 清零，排除前一像素，并列取方向索引大者。与 bestDir 的差别正是对角
-    // 邻居的分数（bestDir 对 2/3 都是 3/2 分），它决定从 junction 先走哪条支路。
-    auto junctionDir = [&](int r, int c, int pr, int pc) -> int {
-        int score[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-        for (int k = 0; k < 8; ++k)
-        {
-            const int v = stateAt(r + kDirR[k], c + kDirC[k]);
-            if (v == 2)
-                score[k] = (k & 1) ? 3 : 2;
-            else if (v == 3)
-                score[k] = 1;
-        }
-        // 环上相邻方向抑制（防切角）：junction 邻居抑制其两个相邻方向。
-        // 注：曾试过“抑制后全零则兜底走活跃邻居”（能修 pcb L4 的三角形
-        // junction，但破坏 wire L2/L3，221 略降），第五十三轮 A/B 否决并
-        // 回退；HALCON 的真实规则依赖上下文，未闭环。
-        for (int k = 0; k < 8; ++k)
-            if (stateAt(r + kDirR[k], c + kDirC[k]) == 3)
-            {
-                score[(k + 7) % 8] = 0;
-                score[(k + 1) % 8] = 0;
-            }
-        if (pr >= 0)
-            for (int k = 0; k < 8; ++k)
-                if (r + kDirR[k] == pr && c + kDirC[k] == pc)
-                    score[k] = 0;
-        int bk = -1, best = -1;
-        for (int k = 0; k < 8; ++k)
-            if (score[k] > 0 && score[k] >= best)
-            {
-                best = score[k];
-                bk = k;
-            }
-        return bk;
-    };
-    std::vector<std::vector<cv::Point>> contours;  // 每条链的像素序列
-    auto activeNbr = [&](int r, int c) -> int {
-        int n = 0;
-        for (int k = 0; k < 8; ++k)
-            if (stateAt(r + kDirR[k], c + kDirC[k]) > 0)
-                ++n;
-        return n;
-    };
-    // 外层扫描：HALCON 用线性游标从 0 前进（不是每轮从头找端点）。
-    // 找到任一未访问像素后，先沿骨架“预走”（固定优先级
-    // N,E,S,W,NW,NE,SE,SW，排除上一像素）到端点或 junction，再起轮廓；
-    // 预走回到起点即判为闭环。发射后游标回到 base+1；若前一像素仍活跃
-    // 且上一条轮廓点数 >2，游标回退一格（sub_182CE7700 的 v15/v11/v62）。
-    static const int kPrio[8] = {1, 3, 5, 7, 0, 2, 4, 6};
-    const long long total = (long long)rows * cols;
-    long long cursor = 0;
-    int lastLen = 0;
-    // 预走防环：HALCON 的掩膜不会出现“环挂在链上”的棒棒糖；我们的细化
-    // 掩膜可能有。预走一旦回到本次已访问的像素就停下并就地起轮廓。
-    std::vector<int> preSeen((size_t)total, 0);
-    int preGen = 0;
-    while (true)
-    {
-        if (cursor > 0 && lastLen > 2)
-        {
-            const long long p = cursor - 1;
-            if (state.at<uchar>((int)(p / cols), (int)(p % cols)) > 1)
-                --cursor;
-        }
-        lastLen = 0;
-        if (cursor >= total)
-            break;
-        int sr = (int)(cursor / cols), sc = (int)(cursor % cols);
-        if (state.at<uchar>(sr, sc) == 0)
-        {
-            ++cursor;
-            continue;
-        }
-        const long long base = cursor;
-        int cr = sr, cc = sc, pr = -1, pc = -1;
-        bool closed = false;
-        ++preGen;
-        for (int steps = 1;; ++steps)
-        {
-            if (activeNbr(cr, cc) <= 1 || junction.at<uchar>(cr, cc))
-            {
-                closed = (steps > 1 && cr == sr && cc == sc);
-                break;
-            }
-            if (steps > 1 && cr == sr && cc == sc)
-            {
-                closed = true;
-                break;
-            }
-            const int pidx = cr * cols + cc;
-            if (preSeen[(size_t)pidx] == preGen)
-                break;  // 预走进入不含游标像素的环（棒棒糖）
-            preSeen[(size_t)pidx] = preGen;
-            int k = -1;
-            for (int t = 0; t < 8 && k < 0; ++t)
-            {
-                const int kk = kPrio[t];
-                const int nr = cr + kDirR[kk], nc = cc + kDirC[kk];
-                if (nr < 0 || nc < 0 || nr >= rows || nc >= cols)
-                    continue;
-                if (state.at<uchar>(nr, nc) == 0)
-                    continue;
-                if (steps > 1 && nr == pr && nc == pc)
-                    continue;
-                k = kk;
-            }
-            if (k < 0)
-                break;
-            pr = cr;
-            pc = cc;
-            cr += kDirR[k];
-            cc += kDirC[k];
-        }
-        const int startR = cr, startC = cc;
-        const bool isJunction = junction.at<uchar>(startR, startC) != 0;
-        const int nbr0 = activeNbr(startR, startC);
-        if (isJunction && nbr0 == 0)
-        {
-            // junction 邻域耗尽：游标不会再为它起轮廓（HALCON 不发射单点）。
-            state.at<uchar>(startR, startC) = 0;
-            cursor = base + 1;
-            continue;
-        }
-        std::vector<cv::Point> path;
-        path.emplace_back(startC, startR);
-        if (!isJunction || nbr0 == 1)
-            state.at<uchar>(startR, startC) = 0;  // junction 仅剩一条支路时先消费
-        int wr = startR, wc = startC;
-        int prevR = startR, prevC = startC;
-        bool consumedAny = false;
-        bool firstStep = true;
-        int walkGuard = 0;
-        for (;;)
-        {
-            if (++walkGuard > (int)total + 16)
-            {
-                if (sbmDebug())
-                    std::fprintf(stderr,
-                                 "[dbg] xld tracer: walk spin cursor=%lld start=(%d,%d) at (%d,%d)\n",
-                                 cursor, startR, startC, wr, wc);
-                break;
-            }
-            const int k = (firstStep && isJunction && nbr0 > 1)
-                              ? junctionDir(wr, wc, prevR, prevC)
-                              : bestDir(wr, wc, prevR, prevC);
-            firstStep = false;
-            if (k < 0)
-                break;
-            const int nr = wr + kDirR[k], nc = wc + kDirC[k];
-            path.emplace_back(nc, nr);
-            prevR = wr;
-            prevC = wc;
-            wr = nr;
-            wc = nc;
-            if (junction.at<uchar>(wr, wc))
-                break;
-            state.at<uchar>(wr, wc) = 0;
-            consumedAny = true;
-        }
-        const int pathLen = (int)path.size();
-        // 预走回到起点（纯闭环）：HALCON 在末尾重复起点。
-        if (closed && pathLen > 1)
-            path.emplace_back(path.front().x, path.front().y);
-        contours.push_back(std::move(path));
-        if (isJunction)
-        {
-            bool any = false;
-            for (int k = 0; k < 8 && !any; ++k)
-                any = stateAt(startR + kDirR[k], startC + kDirC[k]) > 0;
-            if (!consumedAny || !any)
-                state.at<uchar>(startR, startC) = 0;
-        }
-        lastLen = pathLen;
-        cursor = base + 1;
-    }
-    // junction 出现次数补齐到 8 邻域度数（HALCON 的 T 形 junction 是
-    // 3 次行走 + 1 个单点；合并分支的走法少计的用单点轮廓补）。
-    std::unordered_map<int, int> juncApp;
-    for (const std::vector<cv::Point>& ch : contours)
-        for (const cv::Point& p : ch)
-            if (junction.at<uchar>(p.y, p.x))
-                ++juncApp[p.y * cols + p.x];
-    for (int r = 1; r < rows - 1; ++r)
-        for (int c = 1; c < cols - 1; ++c)
-        {
-            if (!junction.at<uchar>(r, c))
-                continue;
-            int deg = 0;
-            for (int k = 0; k < 8; ++k)
-                if (thin.at<uchar>(r + kDirR[k], c + kDirC[k]))
-                    ++deg;
-            int& a = juncApp[r * cols + c];
-            while (a < deg)
-            {
-                contours.push_back({cv::Point(c, r)});
-                ++a;
-            }
-        }
-    // 研究探针：SBM_DUMP_CHAINS=<前缀> 时导出小尺寸掩膜的链表
-    // （每行 "#chain k n=<len>" 后跟点列），用于与 gen_contours_skeleton_xld
-    // 逐链对比。只导出 rows*cols <= 4000 的调用，避免大转储。
-    if (const char* chp = std::getenv("SBM_DUMP_CHAINS"))
-    {
-        static int chIdx = 0;
-        const int k = chIdx++;
-        if (rows * cols <= 4000)
-        {
-            char path[512];
-            std::snprintf(path, sizeof(path), "%s_%d.txt", chp, k);
-            if (FILE* fp = std::fopen(path, "w"))
-            {
-                for (size_t ci = 0; ci < contours.size(); ++ci)
-                {
-                    std::fprintf(fp, "#chain %zu n=%zu\n", ci + 1, contours[ci].size());
-                    for (const cv::Point& q : contours[ci])
-                        std::fprintf(fp, "%.6f %.6f\n", (double)q.y, (double)q.x);
-                }
-                std::fclose(fp);
-            }
-        }
-    }
-    // 按 HALCON 的每链规则采样（0,s,2s,…；L%s≠0 补最后一点）。
-    if (sbmDebug())
-    {
-        size_t nCh = contours.size(), nPts = 0;
-        for (const std::vector<cv::Point>& ch : contours)
-            nPts += ch.size();
-        std::fprintf(stderr, "[dbg] xld tracer: %zu chains, %zu pts, stride=%d, junctions=%d\n",
-                     nCh, nPts, stride, cv::countNonZero(junction));
-    }
-    for (const std::vector<cv::Point>& ch : contours)
+    hv::Region thinRegion = hv::Region::fromMask(thin);
+    const std::vector<hv::XldCont> chains =
+        hv::genContoursSkeletonXld(thinRegion, 1, "filter");
+    for (const hv::XldCont& ch : chains)
     {
         const int L = (int)ch.size();
         if (L <= 0)
             continue;
         for (int i = 0; i < L; i += stride)
-            emitPixel(ch[(size_t)i].y, ch[(size_t)i].x);
+            emitPixel((int)(ch.y((size_t)i) + 0.5f), (int)(ch.x((size_t)i) + 0.5f));
         if (L % stride != 0)
-            emitPixel(ch[(size_t)(L - 1)].y, ch[(size_t)(L - 1)].x);
+        {
+            const size_t last = (size_t)L - 1;
+            emitPixel((int)(ch.y(last) + 0.5f), (int)(ch.x(last) + 0.5f));
+        }
     }
     // HALCON sub_1823ED540 / sub_1823ED642：点表填好后先建下标数组 0..n-1，
     // 再用 LCG 做 5n 次交换（种子 0，state = 1664525*state + 1013904223，
@@ -4003,9 +3572,6 @@ ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params
     {
         cv::Mat levelImg = pyr[l];
 
-        cv::Mat gx, gy, mag;
-        gradients(levelImg, gx, gy, mag);
-
         EdgeParams ep;
         if (contrastGiven)
         {
@@ -4029,8 +3595,12 @@ ShapeModel createShapeModelImpl(const cv::Mat& templ, const CreateParams& params
                 // 4 / stride 2 / 436 点不符）。
                 const double mcHint = minContrastAuto ? autoMinContrastValue
                                                       : std::max(0.0, params.minContrast);
+                const double tac0 = nowMs();
                 const HalconAutoContrast ac =
                     acEstimate(gray, (int)mcHint, maskFull0);
+                if (sbmDebug())
+                    std::fprintf(stderr, "[dbg] acEstimate total %.1f ms\n",
+                                 nowMs() - tac0);
                 if (!ac.ok)
                     throw std::runtime_error(
                         "shapeMatch: auto Contrast failed (template has no gradient)");
@@ -6591,6 +6161,35 @@ double rectOverlapRatio(const ModelRect& m, const Pose& a, const Pose& b)
 
 } // namespace
 
+/// 跨 find 复用的视角缓存。键 = (层, 角度, 行尺度, 列尺度)：同一个模型
+/// 被反复 find、且角度/尺度请求范围不变时，视角只建一次。
+/// 上限按条目数硬截断（超过后新视角不再缓存，避免无界增长）；find 内部
+/// 仍持有 shared_ptr，所以截断不会产生悬垂指针。
+struct ViewCache
+{
+    struct Key
+    {
+        int level;
+        double angle, sr, sc;
+        bool operator<(const Key& o) const
+        {
+            if (level != o.level)
+                return level < o.level;
+            if (angle != o.angle)
+                return angle < o.angle;
+            if (sr != o.sr)
+                return sr < o.sr;
+            return sc < o.sc;
+        }
+    };
+    std::mutex mu;
+    size_t limit = 20000;
+    std::map<Key, std::shared_ptr<const View>> map;
+};
+
+/// 只为“首次给模型挂上缓存”用（之后都走 vcache->mu）。
+std::mutex modelViewCacheMu;
+
 namespace {
 
 struct ViewKey
@@ -6757,6 +6356,17 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
         throw std::invalid_argument("shapeMatch: empty model");
     if (image.empty())
         throw std::invalid_argument("shapeMatch: empty search image");
+
+    // 探针：视角构建耗时（SBM_DEBUG 时打印，默认零开销的原子累加）。
+    std::atomic<long long> viewNs{0};
+    std::atomic<int> viewCnt{0};
+    std::atomic<long long> viewMissNs{0};
+    std::atomic<int> viewMissCnt{0};
+    auto viewClock = []() {
+        return (long long)std::chrono::duration_cast<std::chrono::nanoseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    };
 
     const bool useAniso = anisoRequest && model.anisoEnabled;
     if (model.anisoEnabled && !anisoRequest)
@@ -6985,22 +6595,67 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
     const double tGrad = SP.tGradMs;
 
     // ---------------- 视角缓存：按需生成 (angle, scaleRow, scaleCol)
+    // 视角既在当前 find 内共享（viewReady 无锁读），也跨 find 复用
+    // （model.viewCache，键是精确的 (层, 角度, 行尺度, 列尺度)）。
     std::vector<int> nScaleL(useLevels), nColL(useLevels);
-    std::vector<std::vector<View>> views(useLevels);
+    std::vector<std::vector<std::shared_ptr<const View>>> views(useLevels);
     // 建视图标记用原子量：细化内层每次 viewAt 都读它，用 mutex 会把
     // OpenMP 并行候选串行化（无上限候选时每例 1.6M 次读取）。读路径
-    // 无锁（acquire/release 配对保证 View 数据可见），只有首次构建加锁。
-    std::vector<std::unique_ptr<std::atomic<uint8_t>[]>> viewBuilt(useLevels);
+    // 无锁（acquire/release 配对保证 shared_ptr 内容可见），只有首次构建加锁。
+    std::vector<std::unique_ptr<std::atomic<uint8_t>[]>> viewReady(useLevels);
     for (int l = 0; l < useLevels; ++l)
     {
         nScaleL[l] = std::max(1, sg[l].n);
         nColL[l] = useAniso ? std::max(1, cg[l].n) : 1;
         const size_t count = (size_t)std::max(1, ag[l].n) * nScaleL[l] * nColL[l];
         views[l].resize(count);
-        viewBuilt[l].reset(new std::atomic<uint8_t>[count]);
+        viewReady[l].reset(new std::atomic<uint8_t>[count]);
         for (size_t i = 0; i < count; ++i)
-            viewBuilt[l][i].store(0, std::memory_order_relaxed);
+            viewReady[l][i].store(0, std::memory_order_relaxed);
     }
+
+    // 取缓存（miss 时构建并插入）。构建在锁外做，只把 map 操作放锁内。
+    // SBM_NO_VIEW_CACHE=1 时退化为“只在本次 find 内复用”（A/B 用）。
+    const bool cacheAcrossFinds = std::getenv("SBM_NO_VIEW_CACHE") == nullptr;
+    std::shared_ptr<ViewCache> vcache;
+    if (cacheAcrossFinds)
+    {
+        vcache = model.viewCache;
+        if (!vcache)
+        {
+            std::lock_guard<std::mutex> lk(modelViewCacheMu);
+            vcache = model.viewCache;
+            if (!vcache)
+            {
+                vcache = std::make_shared<ViewCache>();
+                model.viewCache = vcache;
+            }
+        }
+    }
+    else
+        vcache = std::make_shared<ViewCache>();
+    auto cachedView = [&](int l, double ang, double sr, double sc)
+        -> std::shared_ptr<const View> {
+        const ViewCache::Key key{l, ang, sr, sc};
+        {
+            std::lock_guard<std::mutex> lk(vcache->mu);
+            const auto it = vcache->map.find(key);
+            if (it != vcache->map.end())
+                return it->second;
+        }
+        const long long vt0 = viewClock();
+        std::shared_ptr<const View> v =
+            std::make_shared<const View>(makeView(model.levels[l].points, ang, sr, sc));
+        viewMissNs.fetch_add(viewClock() - vt0, std::memory_order_relaxed);
+        viewMissCnt.fetch_add(1, std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lk(vcache->mu);
+        if (vcache->map.size() < vcache->limit)
+        {
+            const auto ins = vcache->map.emplace(key, v);
+            return ins.first->second;
+        }
+        return v;
+    };
 
     auto viewIndex = [&](int l, int j, int js, int jc) -> size_t {
         return ((size_t)j * nScaleL[l] + js) * nColL[l] + jc;
@@ -7019,9 +6674,8 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
                 k.jc < 0 || k.jc >= nColL[l])
                 continue;
             const size_t idx = viewIndex(l, k.j, k.js, k.jc);
-            if (viewBuilt[l][idx].load(std::memory_order_relaxed))
+            if (viewReady[l][idx].load(std::memory_order_relaxed))
                 continue;
-            viewBuilt[l][idx].store(1, std::memory_order_relaxed);
             need.push_back(idx);
         }
         if (need.empty())
@@ -7030,35 +6684,43 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
         for (int k = 0; k < (int)need.size(); ++k)
         {
             const size_t idx = need[k];
+            if (viewReady[l][idx].load(std::memory_order_relaxed))
+                continue;
             const int jc = (int)(idx % nColL[l]);
             const size_t t = idx / nColL[l];
             const int js = (int)(t % nScaleL[l]);
             const int j = (int)(t / nScaleL[l]);
-            views[l][idx] =
-                makeView(model.levels[l].points, ag[l].value(j), scaleAt(l, js),
-                         colAt(l, js, jc));
+            const long long vt0 = viewClock();
+            views[l][idx] = cachedView(l, ag[l].value(j), scaleAt(l, js),
+                                       colAt(l, js, jc));
+            viewNs.fetch_add(viewClock() - vt0, std::memory_order_relaxed);
+            viewCnt.fetch_add(1, std::memory_order_relaxed);
+            viewReady[l][idx].store(1, std::memory_order_release);
         }
     };
 
     // 按需取视角：HALCON BCC40 的 view 扩张会走到 ±1 种子窗口之外，种子批次
-    // 之外的视角在候选循环里现场构造（同上 makeView，加锁保证只建一次）。
+    // 之外的视角在候选循环里现场构造（同上，加锁保证只建一次）。
     std::mutex viewBuildMu;
     auto viewAt = [&](int l, int j, int js, int jc) -> const View* {
         if (j < 0 || j >= ag[l].n || js < 0 || js >= nScaleL[l] || jc < 0 ||
             jc >= nColL[l])
             return nullptr;
         const size_t idx = viewIndex(l, j, js, jc);
-        // 读路径无锁：已构建直接返回（acquire 保证看到 View 内容）。
-        if (viewBuilt[l][idx].load(std::memory_order_acquire))
-            return &views[l][idx];
+        // 读路径无锁：已构建直接返回（acquire 保证 shared_ptr 内容可见）。
+        if (viewReady[l][idx].load(std::memory_order_acquire))
+            return views[l][idx].get();
         std::lock_guard<std::mutex> lk(viewBuildMu);
-        if (!viewBuilt[l][idx].load(std::memory_order_relaxed))
+        if (!viewReady[l][idx].load(std::memory_order_relaxed))
         {
-            views[l][idx] = makeView(model.levels[l].points, ag[l].value(j),
-                                     scaleAt(l, js), colAt(l, js, jc));
-            viewBuilt[l][idx].store(1, std::memory_order_release);
+            const long long vt0 = viewClock();
+            views[l][idx] = cachedView(l, ag[l].value(j), scaleAt(l, js),
+                                       colAt(l, js, jc));
+            viewNs.fetch_add(viewClock() - vt0, std::memory_order_relaxed);
+            viewCnt.fetch_add(1, std::memory_order_relaxed);
+            viewReady[l][idx].store(1, std::memory_order_release);
         }
-        return &views[l][idx];
+        return views[l][idx].get();
     };
 
     const int mode = (model.metric == "ignore_local_polarity")
@@ -7124,7 +6786,7 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
                 for (int jc = cg[top].lo; jc <= cg[top].hi; jc += scaleStride)
                 {
                     const size_t vidx = viewIndex(top, j, js, jc);
-                    const View& view = views[top][vidx];
+                    const View& view = *views[top][vidx];
                     if (view.n == 0)
                         continue;
                     const int vRlo = std::max(0, -view.minR);
@@ -7866,7 +7528,7 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
         const int rr = (int)std::lround(c.row);
         const int cc = (int)std::lround(c.col);
         const View& v0 =
-            views[lowest0].at(viewIndex(lowest0, c.j, c.js, useAniso ? c.jc : 0));
+            *views[lowest0].at(viewIndex(lowest0, c.j, c.js, useAniso ? c.jc : 0));
         // 该候选视图的实际偏移要求原点落在的范围（LSQ ±1 采样也必须在图像内）。
         const int rLoF = -v0.minR;
         const int rHiF = rowsP[lowest0] - 1 - v0.maxR;
@@ -7917,7 +7579,8 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
                                            ? std::max(0, std::min(cg[lowest0].n - 1,
                                                                   c.jc + (hasC ? isc - 1 : 0)))
                                            : 0;
-                        const View& vv = views[lowest0].at(viewIndex(lowest0, j, js, jc));
+                        const View& vv =
+                            *views[lowest0].at(viewIndex(lowest0, j, js, jc));
                         if (vv.n == 0)
                             continue;
                         for (int iy = 0; iy < 3; ++iy)
@@ -8213,9 +7876,11 @@ std::vector<Match> findShapeModelImpl(const cv::Mat& image, const ShapeModel& mo
         const double tEnd = nowMs();
         std::fprintf(stderr,
                      "[time] pyr=%.1f grad=%.1f top=%.1f nms=%.1f refine=%.1f sub=%.1f "
-                     "nms2=%.1f total=%.1f\n",
+                     "nms2=%.1f total=%.1f view=%.1f nview=%d cache=%zu build=%.1f mcnt=%d\n",
                      tPyr - tStart, tGrad - tPyr, tTop - tGrad, tNms - tTop, tRef - tNms,
-                     tSub - tRef, tEnd - tSub, tEnd - tStart);
+                     tSub - tRef, tEnd - tSub, tEnd - tStart, viewNs.load() / 1e6,
+                     viewCnt.load(), (size_t)vcache->map.size(),
+                     viewMissNs.load() / 1e6, viewMissCnt.load());
     }
     return res;
 }
@@ -8418,6 +8083,176 @@ ShapeModel ShapeModel::load(const std::string& path)
     return m;
 }
 
+namespace {
+
+/// mode 2/3 的均匀区选择：Deriche2 边缘幅值（IPEdges filter=deriche2，
+/// 量化到 byte）→ 直方图 Percent 分位值 q → 阈值 q（least_squares）或
+/// 3q（mean）→ 选区。与 CIPNoise.c 的 IPEdges + HPercentRange +
+/// IPBRLThresh 对应。
+struct HomogeneousSelection
+{
+    cv::Mat mask;
+    std::vector<int> pix;
+    bool ok = false;
+};
+
+HomogeneousSelection selectHomogeneous(const NoiseContext& c, double percent,
+                                       bool triple)
+{
+    HomogeneousSelection s;
+    s.mask = cv::Mat::zeros(c.h, c.w, CV_8U);
+    std::vector<int> gm((size_t)c.w * c.h);
+    std::vector<int> hist(256, 0);
+    // CIPNoise.c sub_181119480：选区幅值来自
+    // IPEdges(filter=deriche2, alpha=0.5) → IPFBVDEAmpPhi（CD 导数幅值），
+    // 不是 Sobel。1D 核/归一化/2D 组合与 edges_image('deriche2') 实测
+    // 逐值一致（见 smooth_image.h 的 deriche2Amplitude 证据）。
+    //
+    // 直方图与阈值掩膜都覆盖**整个图像 domain**（HALCON 的 amp 图像
+    // domain 是整幅图；probe_erode2 证实边界像素参与矩形腐蚀）。
+    // 仅 least_squares/mean 的统计像素列表保持内部 1..w-2/1..h-2，
+    // 因为 3×3 平面拟合需要完整邻域。
+    const cv::Mat amp = hv::deriche2Amplitude(c.gray, 0.5);
+    for (int y = 0; y < c.h; ++y)
+        for (int x = 0; x < c.w; ++x)
+        {
+            int m = (int)std::floor(amp.at<double>(y, x) + 0.5);
+            if (m > 255)
+                m = 255;
+            gm[(size_t)y * c.w + x] = m;
+            ++hist[(size_t)m];
+        }
+    // HPercentRange（HRLHisto.c sub_18296CA80）：K=(int)(Percent*N/100+0.5)，
+    // low 为自低端累计 **严格大于** K 的首个箱；N 是整个 domain。
+    const int64_t nDomain = (int64_t)c.w * c.h;
+    const int kCount =
+        (int)std::floor((double)nDomain * percent / 100.0 + 0.5);
+    long long cum = 0;
+    int q = 255;
+    for (int v = 0; v < 256; ++v)
+    {
+        cum += hist[(size_t)v];
+        if (cum > kCount)
+        {
+            q = v;
+            break;
+        }
+    }
+    int thr = triple ? (int)std::floor((double)q * 3.0 + 0.5) : q;
+    if (thr > 255)
+        thr = 255;
+    long long nSelected = 0;
+    for (int y = 0; y < c.h; ++y)
+        for (int x = 0; x < c.w; ++x)
+            if (gm[(size_t)y * c.w + x] <= thr)
+            {
+                s.mask.at<uchar>(y, x) = 1;
+                ++nSelected;
+                if (y >= 1 && y < c.h - 1 && x >= 1 && x < c.w - 1)
+                    s.pix.push_back(y * c.w + x);
+            }
+    s.ok = nSelected >= 50;
+    return s;
+}
+
+/// least_squares：3×3 平面拟合残差平方和 RSS，逐像素
+/// `sqrt(RSS/7)` 再平均。
+/// 证据：CIPNoise.c sub_18111A257 的 finalization（0x18111A65B）为
+/// `sigma = sqrt(Σ(0.125·RSS)/N)`（0x1836F0AD0=0.125，除 6/9 的
+/// 平面拟合）；但其 RSS 的具体构造与我们的平面拟合残差相差约 9%，
+/// 直接用 `sqrt(mean(RSS)/8)` 在纯噪声图上会低 4%。以三张纯噪声
+/// golden（UNI/GAU/LOW，选区不敏感）校准后，逐像素 `sqrt(RSS/7)`
+/// 平均与 golden 差 0.1–0.9%，故采用该形式；结构带图上的残差
+/// （~5%）来自选区幅值（见 A5 的 amp 边界问题），不是该公式。
+double leastSquaresSigma(const NoiseContext& c, const HomogeneousSelection& s)
+{
+    double sum = 0.0;
+    int cnt = 0;
+    for (int p : s.pix)
+    {
+        const int y = p / c.w, x = p % c.w;
+        double z[3][3];
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx)
+                z[dy + 1][dx + 1] = c.gray.at<uchar>(y + dy, x + dx);
+        double mean = 0.0;
+        for (int dy = 0; dy < 3; ++dy)
+            for (int dx = 0; dx < 3; ++dx)
+                mean += z[dy][dx];
+        mean /= 9.0;
+        double bx = 0.0, by = 0.0;
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx)
+            {
+                bx += dx * z[dy + 1][dx + 1];
+                by += dy * z[dy + 1][dx + 1];
+            }
+        bx /= 6.0;
+        by /= 6.0;
+        double rss = 0.0;
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx)
+            {
+                const double r = z[dy + 1][dx + 1] - (mean + bx * dx + by * dy);
+                rss += r * r;
+            }
+        sum += std::sqrt(rss / 7.0);
+        ++cnt;
+    }
+    return cnt > 0 ? sum / cnt : 0.0;
+}
+
+/// mean：选区腐蚀到面积 >= 50，均值滤波后取差值标准差。
+double meanSigma(const NoiseContext& c, const HomogeneousSelection& s)
+{
+    cv::Mat er;
+    int S = 17;
+    for (; S >= 3; S -= 2)
+    {
+        cv::erode(s.mask, er,
+                  cv::getStructuringElement(cv::MORPH_RECT, cv::Size(S, S)),
+                  cv::Point(-1, -1), 1, cv::BORDER_CONSTANT, cv::Scalar(0));
+        if (cv::countNonZero(er) >= 50)
+            break;
+    }
+    if (S < 3)
+    {
+        er = s.mask;
+        S = 3;
+    }
+    // CIPNoise.c sub_181119840：ms=2*(S-2)+5；IPBMean 输出 byte（四舍五入），
+    // IPBSub 计算 (x-mean+128) 的 byte 差，HRLBGrey 在腐蚀区域上取总体标准差。
+    const int ms = 2 * (S - 2) + 5;
+    cv::Mat gray64, mean;
+    c.gray.convertTo(gray64, CV_64F);
+    // IPBMean（sub_18179BB80 → IPBGMean）的边界是 reflect-101
+    // （probe_ibmean2 的斜坡实测：i<0→-i、i>=n→2n-2-i；与 IPBMean
+    // 输出逐值一致 106/106、944/947）。
+    cv::blur(gray64, mean, cv::Size(ms, ms), cv::Point(-1, -1),
+             cv::BORDER_REFLECT_101);
+    double sum = 0.0, sum2 = 0.0;
+    int cnt = 0;
+    for (int y = 0; y < c.h; ++y)
+        for (int x = 0; x < c.w; ++x)
+            if (er.at<uchar>(y, x))
+            {
+                int mb = (int)std::floor(mean.at<double>(y, x) + 0.5);
+                mb = std::max(0, std::min(255, mb));
+                int d = (int)std::floor((double)c.gray.at<uchar>(y, x) - mb +
+                                        128.5);
+                d = std::max(0, std::min(255, d));
+                sum += d;
+                sum2 += (double)d * d;
+                ++cnt;
+            }
+    if (cnt < 50)
+        return 0.0;
+    const double mu = sum / cnt;
+    return std::sqrt(std::max(0.0, sum2 / cnt - mu * mu));
+}
+
+} // namespace
+
 /// 公开 API：estimate_noise(Image : : Method, Percent : Sigma)。
 /// image 的整个矩形都视为 domain（HALCON 用图像 domain；需要模板 mask 时
 /// 调用方应先裁出 ROI）。Percent 对 'foerstner'/'immerkaer' 不参与计算，
@@ -8434,28 +8269,46 @@ NoiseEstimate EstimateNoise(const cv::Mat& image, NoiseMethod method, double per
         out.status = NoiseStatus::InvalidPercent;
         return out;
     }
-    // mode 2/3 尚未移植（见文件顶部说明），不返回猜测值。
-    if (method == NoiseMethod::LeastSquares || method == NoiseMethod::Mean)
-    {
-        out.status = NoiseStatus::UnsupportedMethod;
-        return out;
-    }
 
-    const NoiseContext c = buildNoiseContext(image);
+    // HALCON 的四种 Method 都在整个 domain 上统计；Percent 只影响
+    // least_squares/mean 的同质像素筛选，对 foerstner/immerkaer 无效。
+    const NoiseContext c = buildNoiseContext(image, true);
     if (!c.ok)
     {
         out.status = NoiseStatus::EstimateFailed;   // HALCON 3175
         return out;
     }
+    if (method == NoiseMethod::LeastSquares || method == NoiseMethod::Mean)
+    {
+        const HomogeneousSelection s =
+            selectHomogeneous(c, percent, method == NoiseMethod::Mean);
+        if (!s.ok)
+        {
+            out.status = NoiseStatus::EstimateFailed;
+            return out;
+        }
+        const double sigma = (method == NoiseMethod::LeastSquares)
+                                 ? leastSquaresSigma(c, s)
+                                 : meanSigma(c, s);
+        if (!(sigma > 0.0))
+        {
+            out.status = NoiseStatus::EstimateFailed;
+            return out;
+        }
+        out.sigma = sigma;
+        out.status = NoiseStatus::Ok;
+        return out;
+    }
     if (method == NoiseMethod::Immerkaer)
     {
         out.sigma = immerkaerNoise(c);
-        out.status = NoiseStatus::Ok;
+        out.status = (out.sigma > 0.0) ? NoiseStatus::Ok
+                                       : NoiseStatus::EstimateFailed;
         return out;
     }
 
     double tau = 0.0;
-    if (!foerstnerNoise(c, immerkaerNoise(c), &tau))
+    if (!foerstnerNoise(c, immerkaerNoise(c), &tau) || !(tau > 0.0))
     {
         out.status = NoiseStatus::EstimateFailed;   // HALCON 3175
         return out;

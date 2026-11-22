@@ -186,6 +186,25 @@ fg='false'（默认，算背景到 region 的距离）   fg='true'（算 region 
 
 ## 3. gen_contours_skeleton_xld
 
+### 3.0 复刻代码在哪里（2026-11-17）
+
+`vision_matching` 里的**建模链已经复刻过这个算子**（不是公开 API，是
+`shapeMatch.cpp` 内的内联实现）：
+
+| 步骤 | 代码 |
+|---|---|
+| 预处理（填孔 + 删 8 连通冗余点） | `preprocessXldSkeleton`（[shapeMatch.cpp:2703](../../src/matching/shapeMatch.cpp#L2703)） |
+| junction 模板（6 个 3×3 ×4 旋转） | [shapeMatch.cpp:3018-3068](../../src/matching/shapeMatch.cpp#L3018-L3068) |
+| 链走法（线性游标 + 固定方向序 + junction 首步） | [shapeMatch.cpp:3080-3310](../../src/matching/shapeMatch.cpp#L3080-L3310) |
+
+已用 HALCON 的 `gen_contours_skeleton_xld` 在 pcb_focus / 合成圆 / 直线 /
+十字符上逐点对拍（L0 114 条链逐点顺序全等）。它目前只产出
+`std::vector<std::vector<cv::Point>>`，没有 `hv::Region` / `hv::XldCont`
+接口——要成为公开算子，需要把这三段搬进 `src/region/`（或新的 `xld/`），
+再用 golden（`tests/data/ops4_golden.txt` 的 `SKEL` 段）覆盖 `Length`
+过滤与分叉重复点。
+
+
 ### 3.1 参数【反编译 + 探针】
 
 `sub_182CE6300`（`CIPXLDCont.c:11749`）：
@@ -293,6 +312,23 @@ sobel / shen / mshen                        15.500000
 `Low/High` 滞后链接 → 亚像素插值）尚未逐行展开。已知入口与参数，
 下一轮应从这里继续。
 
+**2026-11-17 进展（入口已拆开）**：`sub_180EB3DE0` 只做参数校验/字符串
+解析/输入域处理，真正的工作函数是 **`sub_180EB5320`（RVA `0x0EB5320`，
+size `0x3240`，`CIPEdgeSub.c:21284`）**，在
+[CIPEdgeSub.c:21066](D:/Repos/ThirdParty/rea/_work/halcon_decomp/final/source/hlib/filter/CIPEdgeSub.c)
+被调用，参数顺序大致是
+`(proc, image, width, height, ?, region, filterId, ?, alpha, lowHigh, ?, out, count)`。
+在 `sub_180EB5320` 内部：
+
+- `sub_182DF8290` 被调用 **53 次** —— 每个 filter/alpha 组合一次的内核应用；
+- `sub_1825ED380`（`HRLDilationRectClip`）1 次 —— 有效域外扩；
+- `sub_182E6A040`、`sub_1807CECD0` 各一次（分别是常量参数表与结果整理）。
+
+即 edges_sub_pix 是“按 filter 选核 → 整幅滤波 → NMS → 滞后 → 链化”的单体
+实现，没有可复用的公开子算子；复刻需要读 `sub_180EB5320` 的 1283 行伪代码
+加 7 种滤波器的核构造。这是四个算子中工作量最大的一项，**本轮未实现**，
+避免在没有逐行证据时给出猜测版本。
+
 ---
 
 ## 5. 未闭环清单（下一步按优先级）
@@ -365,11 +401,11 @@ int32 缓冲，图像外：`Foreground='true'` 时算种子、`'false'` 时不�
 
 | 算子 | 参数 | 1 MP XL | 1 MP 本库 | 2 K² XL | 2 K² 本库 | 慢多少（4 MP） |
 |---|---|---:|---:|---:|---:|---:|
-| `distance_transform` | city-block | 1.83 ms | 3.64 ms | 11.01 ms | 15.98 ms | **1.45×** |
-| `distance_transform` | chessboard | 2.46 ms | 8.76 ms | 12.89 ms | 35.68 ms | **2.77×** |
-| `distance_transform` | octagonal | 3.53 ms | 15.04 ms | 16.71 ms | 59.83 ms | **3.58×** |
-| `estimate_noise` | foerstner | 13.06 ms | 15.27 ms | 49.72 ms | 61.65 ms | **1.24×** |
-| `estimate_noise` | immerkaer | 1.33 ms | 6.31 ms | 5.12 ms | 25.17 ms | **4.91×** |
+| `distance_transform` | city-block | 1.83 ms | 3.43 ms | 11.01 ms | 14.29 ms | **1.30×** |
+| `distance_transform` | chessboard | 2.46 ms | 3.33 ms | 12.89 ms | 15.39 ms | **1.19×** |
+| `distance_transform` | octagonal | 3.53 ms | 4.23 ms | 16.71 ms | 17.46 ms | **1.04×** |
+| `estimate_noise` | foerstner | 13.06 ms | 12.72 ms | 49.72 ms | 50.32 ms | **1.01×** |
+| `estimate_noise` | immerkaer | 1.33 ms | 3.51 ms | 5.12 ms | 13.95 ms | **2.72×** |
 | `edges_sub_pix` | canny | 10.43 ms | — | 34.41 ms | — | — |
 | `edges_sub_pix` | sobel | 9.38 ms | — | 21.97 ms | — | — |
 | `edges_sub_pix` | deriche2 | 13.22 ms | — | 45.56 ms | — | — |
@@ -384,10 +420,13 @@ int32 缓冲，图像外：`Foreground='true'` 时算种子、`'false'` 时不�
 
 结论 / 待优化：
 
-- `city-block` 已接近（1.45×），因为走的是可分离 4 趟 1D 扫描；
-- `chessboard` / `octagonal` 的 8/9 点掩膜是标量实现，HALCON 是 AVX2
-  int32（8 像素/指令），差距 2.8–3.6×，下一步用 AVX2 min 或 int16 缓冲；
-- `estimate_noise` 的 `foerstner` 已接近（1.24×），`immerkaer` 是标量 3×3
-  卷积（HALCON `vpmovzxbd` + 向量累加），差 4.9×；
+- `distance_transform`：AVX2 的「上一/两行邻居向量合并 + 行内 running-min」
+  两段式（[distance_transform.cpp](../../src/region/distance_transform.cpp)）
+  把 chessboard 从 2.77× 降到 **1.19×**、octagonal 从 3.58× 降到 **1.04×**；
+  city-block 走同一框架，1.30×（1 MP 上 1.87×，小图受启动开销影响）；
+- `estimate_noise`：`foerstner` 已到 **1.01×**；`immerkaer` 改成按行段
+  AVX2（`_mm256_cvtepu8_epi32` + 移位代替乘法，每 2048 像素回写 int64）
+  后从 4.91× 降到 **2.72×**，剩下的开销在公共前置（直方图/阈值/3×3 腐蚀/
+  像素表），HALCON 直接在 RL 区域上做；
 - `edges_sub_pix` / `gen_contours_skeleton_xld` 还没有本库实现，
   表里只有 XL 基线，等实现后再补两列。

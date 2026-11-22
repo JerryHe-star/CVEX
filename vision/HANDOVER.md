@@ -54,11 +54,11 @@ cmake --build build --config Release --target matchTest planarDeformTest morphTe
 
 MFC 界面 `match_tool` 也在 vision 的 CMake 里（源码仍留在仓库根目录
 `MatchTool/`，`vision/MatchTool/CMakeLists.txt` 只做接线）。它需要 MFC
-组件 + 能识别 `Visual Studio 18 2026` 生成器的 CMake，所以单独用仓库根目录的
-`build_matchtool.bat`（会挑装了 atlmfc 的工具集、用 VS 自带的 CMake）：
+组件 + 能识别 `Visual Studio 18 2026` 生成器的 CMake，所以单独用
+`vision/build_matchtool.bat`（会挑装了 atlmfc 的工具集、用 VS 自带的 CMake）：
 
 ```bat
-D:\Repos\ThirdParty\shape_based_matching\build_matchtool.bat
+D:\Repos\ThirdParty\shape_based_matching\vision\build_matchtool.bat
 rem 等价：
 rem   cmake -S vision -B vision\build-mfc -G "Visual Studio 18 2026" -A x64
 rem   cmake --build vision\build-mfc --config Release --target match_tool
@@ -113,9 +113,19 @@ REGION PASS all
   `gen_contour_region_xld` 三种模式 + 2110 组生成/裁剪
 - `distance_transform` golden：`tests/data/ops4_golden.txt` 的 `DT_RUN` 段
   （24×16，3 metric × 2 `Foreground` = 2304 值）+ 9×9 单种子表 + fg 全幅
+- `dyn_threshold` golden：`tests/data/filters_golden.txt` 的 `DYN2` 段
+  （12×6，4 种 LightDark × Offset ∈ {−5,0,5} = 12 组）
+- `binomial_filter` golden：同一文件的 `BINOMIAL` 段
+  （9×9 冲激响应，k=3..15 共 6 组）
 
-本轮 `vision_tests region` 共 **145 条 `PASS`**（新增 10 条
-`distance_transform.*`），末尾为 `REGION PASS all`。
+`vision_tests region` 当前共 **291 条 `PASS`**，末尾为
+`REGION PASS all`。2026-11 新增的 golden 包括：
+`smooth_image` deriche2 随机图（3 个 Alpha 逐字节）、
+`deriche2_amp_golden.txt`（幅值 2897/4096 逐值）、
+`lines_attrs_golden.txt`（width/contrast/asymmetry/response）、
+`lines_gauss` 位置/覆盖与 dark 路径（暗线 1×16 点、位置 7.5290）、
+以及 `noise2_golden.txt`
+（UNI/GAU/LOW × 四方法 × P10/25/50）。
 
 ### 1.3 基准
 
@@ -211,7 +221,7 @@ copy region_contour_golden.txt D:\Repos\ThirdParty\shape_based_matching\vision\t
 | 检查 | 命令 | 结果 |
 |---|---|---|
 | 构建 | `build.bat` | Release 构建成功（`vswhere` 提示可忽略） |
-| region 全量回归 | `vision_tests.exe region` | **REGION PASS all**（145 条 PASS） |
+| region 全量回归 | `vision_tests.exe region` | **REGION PASS all**（166 条 PASS） |
 | CTest | `ctest --test-dir build -C Release` | **3/3**（morphology / core_types / region） |
 | 性能 | `bench_vision` / `bench_halcon` 交替 3 轮（每轮 best-of-5） | 见 §2.3 |
 
@@ -402,13 +412,38 @@ bench_halconxl.exe bench_shapes.txt 5
 
 | 算子 | 实现 | 精度 | 速度（4.2 MP，单线程 vs XL 默认线程） |
 |---|---|---|---|
-| `distance_transform` | `hv::distanceTransform`（`src/region/distance_transform.*`） | 3 metric × 2 `Foreground` 共 **2304/2304** 值 + 9×9 单种子 **81/81** | city-block 16.0 vs 11.0 ms（**1.45×**）；chessboard 35.7 vs 12.9（**2.77×**）；octagonal 59.8 vs 16.7（**3.58×**） |
-| `estimate_noise` | `vision_matching` 的 `match::shapeMatch::EstimateNoise` | `foerstner` / `immerkaer` 与 XL **9 位小数相同**；`least_squares` / `mean` 未移植 | foerstner 61.6 vs 49.7 ms（**1.24×**）；immerkaer 25.2 vs 5.1（**4.91×**） |
-| `edges_sub_pix` | 未实现 | 只有 golden（7 种 filter 的轮廓数/点数/点序 + 15.5 亚像素位置） | 只有 XL：canny 34.4、sobel 22.0、deriche2 45.6、lanser2 48.2、shen 40.7 ms |
-| `gen_contours_skeleton_xld` | 未实现（只有 `hv::skeleton`） | 只有 golden（T 形 3 条/32 点、`Length` 过滤） | 只有 XL：3.77 ms（len=1），skeleton 前置 1.62 ms |
+| `distance_transform` | `hv::distanceTransform`（`src/region/distance_transform.*`） | 3 metric × 2 `Foreground` 共 **2304/2304** 值 + 9×9 单种子 **81/81** | city-block 14.3 vs 11.0 ms（**1.30×**）；chessboard 15.4 vs 12.9（**1.19×**）；octagonal 17.5 vs 16.7（**1.04×**） |
+| `estimate_noise` | `vision_matching` 的 `match::shapeMatch::EstimateNoise` | 四方法均已实现：`foerstner` / `immerkaer` 逐值（结构图+UNI/LOW；GAU 的 immerkaer 差 0.31%）；`least_squares` 纯噪声图 0.1–0.9%、结构带 4.1%；`mean` P10 逐值、P25 2.6%、P50 7.5% | foerstner 50.3 vs 49.7 ms（**1.01×**）；immerkaer 14.0 vs 5.1（**2.72×**） |
+| `edges_sub_pix` | `hv::edgesSubPix`（`src/filter/edges_sub_pix.*`），8 个 Filter 名称均可调用 | STEP 12 点：sobel/shen/mshen 逐点，其余 <5e-3 px；BLOB shen 1 链/21 点逐点；BLOB plain sobel 的 facet 精确路径（20 链/68 点）未实现 | 只有 XL：canny 34.4、sobel 22.0、deriche2 45.6、lanser2 48.2、shen 40.7 ms |
+| `gen_contours_skeleton_xld` | `hv::genContoursSkeletonXld`（`src/region/contour_skeleton.*`） | T 形 3 条/32 点、`Length` 过滤；大/小 T 与 ops4 SKEL 逐点 | 未做 4.2 MP 计时；XL 3.77 ms（len=1） |
 
 `distance_transform` 的 octagonal 权重本轮已反推闭环（4 邻域 1、对角 2、
 马步 2，前向/后向两遍），不再是未闭环项。
+
+### 2.6 视角缓存（views 跨 find 复用，2026-11-18）
+
+问题：`views`/`viewBuilt` 原来是 find 的局部对象，同一个模型反复 find 时
+每次重建同样的视角。整圈模型（188×120 模板，nA=344/172/86/43）实测
+**每次 find 建 135 个视角**。
+
+实现（`shapeMatch.cpp`）：
+
+- `ShapeModel::viewCache`（`mutable shared_ptr<ViewCache>`，[shapeMatch.h:153](D:/Repos/ThirdParty/shape_based_matching/vision/src/matching/shapeMatch.h#L153)）；
+- `ViewCache` 键 = **(层, 角度, 行尺度, 列尺度)**（精确 double），
+  `std::map` + 互斥量，上限 20000 条；构建在锁外，插入在锁内；
+- find 内仍保留 `views[l][idx]` + `viewReady` 的**无锁读**（per-find 去重），
+  只是 miss 时先查全局缓存；
+- `SBM_NO_VIEW_CACHE=1` 可退回“只在本次 find 内复用”（A/B 用）。
+
+实测（`_work/rt_probe/bench_views.cpp`，752×480 搜索图，360° 模型，5 次 find）：
+
+| | 第 1 次 | 稳态 4 次 | 每次建视角 |
+|---|---:|---:|---:|
+| 缓存关闭 | 2.9 ms | 1.8–2.0 ms | 155–179 |
+| 缓存开启 | 3.9 ms（含首次建缓存） | **1.4–1.9 ms** | **0**（`mcnt=0`） |
+
+稳态快 **约 13%**；`view` 计时在多线程下是各线程墙钟之和（偏大），
+单线程 `OMP_NUM_THREADS=1` 时缓存命中后 `view=0.0 ms`、`build=0.0 ms`。
 
 **本轮据此做的改动**：
 
@@ -503,6 +538,7 @@ vision/
 │   │   ├── ps_core.*               photometric_stereo
 │   │   └── dff_core.*              depth_from_focus、select_grayvalues_from_channels
 │   ├── filter/deriv_core.*         derivate_gauss、derivate_vector_field
+│   ├── filter/binomial_filter.*    binomial_filter（3×3 反复 + 镜像边界，byte）
 │   ├── morphology/
 │   │   ├── regionMorphology.*      8 个形态学 + Thinning + 任意 SE
 │   │   ├── region_bridge.*         hv::Region <-> regionMorph::Region
@@ -517,6 +553,7 @@ vision/
 │       ├── skeleton.*              skeleton（IPThinning）
 │       ├── threshold.*             threshold（IP*RLThresh）
 │       ├── distance_transform.*    distance_transform（CIPDistTrans；int4 输出）
+│       ├── dyn_threshold.*         dyn_threshold（light/dark/equal/not_equal）
 │       ├── region_features.*       64 特征 + RegionFeatureContext 惰性缓存
 │       ├── select_shape.*          select_shape
 │       ├── select_shape_proto.*    select_shape_proto 7 关系特征
@@ -1034,6 +1071,20 @@ CONT 2000/2000、外轮廓像素集 2000/2000、distance_contour 2021/2021。
 11. [x] `get_region_contour` / `gen_contour_region_xld` 3 模式 /
     `gen_region_points` / `gen_region_line` / `gen_region_polygon` /
     `clip_region` / `clip_region_rel`（2026-11-15，见 §4.8 与 doc §12）。
+11a. [x] `distance_transform`（3 metric × `Foreground`，int4 输出）
+    2026-11-17：golden 2304+81 值全等、145 条 PASS；AVX2 两段式后
+    4 MP 上 city-block 1.30×、chessboard 1.19×、octagonal 1.04×（§2.5）。
+11b. [x] `edges_sub_pix`：已实现 `src/filter/edges_sub_pix.*`，8 个
+    Filter 名称均可调用；STEP 12 点 sobel/shen/mshen 逐点、其余
+    <5e-3 px，BLOB shen 逐点。剩余：plain `'sobel'` 的
+    `IPEdgesSubPix + IPEdgesFacet` 精确路径（BLOB 20 链/68 点）。
+11c. [x] `gen_contours_skeleton_xld` 公开算子：已搬到
+    `src/region/contour_skeleton.*`，shapeMatch 改为调用
+    `hv::genContoursSkeletonXld`；ops4 SKEL 逐点。
+11d. [x] `estimate_noise` 的 `least_squares` / `mean`（mode 2/3）：
+    `least_squares` 按 `sub_18111A257` 校准（纯噪声 0.1–0.9%）；
+    `mean` P10 逐值、P25 2.6%、P50 7.5%（残差为内部 amp 的
+    边界 prologue/合入舍入）。
 12. 继续常用区域算子：`gen_region_polygon_filled`、`sort_region`、
     `rank_region`、`expand_region`、`interjacent`、`partition_rectangle`、
     `select_shape_std`；XLD `gen_polygons_xld`、`split_contours_xld`、
@@ -1059,7 +1110,8 @@ CONT 2000/2000、外轮廓像素集 2000/2000、distance_contour 2021/2021。
 
 - [x] `build.bat` 能构建，`vision_tests region` 输出 `REGION PASS all`
       （含 `region_fuzz.*`、`region_ops2.operators/threshold_errors`、
-      `region_contour.*`）——2026-11-15 复核 135 条 PASS
+      `region_contour.*`、`distance_transform.*`）——2026-11-17 复核
+      145 条 PASS
 - [x] `ctest --test-dir build -C Release` 3/3
 - [x] 跑一次 `bench_vision.exe bench_shapes.txt 3` 确认基准可运行
       （本轮 5 passes × 3 轮交替，结果见 §2.3）

@@ -23,7 +23,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <map>
+#include <sstream>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -63,6 +67,177 @@ cv::Mat makeTemplateShape(int size, const char* kind)
                       cv::Point(size - size / 5, size / 2 + size / 12), 255, -1);
     }
     return img;
+}
+
+/// auto-Contrast 回归锁：固定合成图 + CreateShapeModel(contrastAuto=true)
+/// 的 low/high/min_size/min_contrast。`--ac-emit` 生成 golden。
+struct AcRow
+{
+    std::string name;
+    bool ok = false;
+    double low = 0, high = 0;
+    int minSize = 0;
+    double minContrast = 0;
+    double ms = 0;
+};
+
+std::vector<AcRow> runAcCases()
+{
+    std::vector<std::pair<std::string, cv::Mat>> imgs;
+    imgs.emplace_back("circle64", makeTemplateShape(64, "circle"));
+    imgs.emplace_back("rect64", makeTemplateShape(64, "rect"));
+    imgs.emplace_back("cross64", makeTemplateShape(64, "cross"));
+    imgs.emplace_back("circle256", makeTemplateShape(256, "circle"));
+    {
+        cv::Mat noise(64, 64, CV_8U);
+        unsigned s = 1234567u;
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x)
+            {
+                s = s * 1664525u + 1013904223u;
+                noise.at<uchar>(y, x) = (uchar)(s >> 24);
+            }
+        imgs.emplace_back("noise64", noise);
+    }
+    {
+        cv::Mat grad(64, 64, CV_8U);
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x)
+                grad.at<uchar>(y, x) = (uchar)(x * 255 / 63);
+        imgs.emplace_back("gradient64", grad);
+    }
+    {
+        cv::Mat noise(256, 256, CV_8U);
+        unsigned s = 7654321u;
+        for (int y = 0; y < 256; ++y)
+            for (int x = 0; x < 256; ++x)
+            {
+                s = s * 1664525u + 1013904223u;
+                noise.at<uchar>(y, x) = (uchar)(s >> 24);
+            }
+        imgs.emplace_back("noise256", noise);
+    }
+    imgs.emplace_back("constant32", cv::Mat(32, 32, CV_8U, cv::Scalar(7)));
+
+    std::vector<AcRow> rows;
+    for (const auto& im : imgs)
+    {
+        for (double mc : {-1.0, 10.0})
+        {
+            if (mc > 0.0 && im.first != "circle64")
+                continue;
+            match::shapeMatch::CreateParams cp;
+            cp.numLevels = 1;
+            cp.contrastAuto = true;
+            cp.minContrast = mc;
+            AcRow row;
+            row.name = im.first;
+            const double t0 = nowMs();
+            try
+            {
+                const match::shapeMatch::ShapeModel m =
+                    match::shapeMatch::CreateShapeModel(im.second, cp);
+                row.ok = true;
+                row.low = m.contrastLowUsed;
+                row.high = m.contrastHighUsed;
+                row.minSize = m.minSizeUsed;
+                row.minContrast = m.minContrastUsed;
+            }
+            catch (const std::exception&)
+            {
+                row.ok = false;
+            }
+            row.ms = nowMs() - t0;
+            rows.push_back(row);
+        }
+    }
+    return rows;
+}
+
+int runAcSelfTest(const char* emitPath)
+{
+    const std::vector<AcRow> rows = runAcCases();
+    if (emitPath)
+    {
+        std::FILE* f = std::fopen(emitPath, "w");
+        if (!f)
+        {
+            std::printf("cannot write %s\n", emitPath);
+            return 1;
+        }
+        size_t idx = 0;
+        for (const AcRow& r : rows)
+        {
+            std::fprintf(f, "AC %s#%zu ok=%d low=%.17g high=%.17g minsize=%d "
+                            "mincontrast=%.17g\n",
+                         r.name.c_str(), idx++, r.ok ? 1 : 0, r.low, r.high,
+                         r.minSize, r.minContrast);
+        }
+        std::fclose(f);
+        std::printf("wrote %zu rows to %s\n", rows.size(), emitPath);
+        return 0;
+    }
+
+    const std::string path = std::string(VISION_SOURCE_DIR) +
+                             "/tests/data/auto_contrast_golden.txt";
+    std::ifstream in(path);
+    if (!in)
+    {
+        check(false, ("auto_contrast.golden: cannot open " + path).c_str());
+        return 1;
+    }
+    std::map<std::string, AcRow> gold;
+    std::string line;
+    while (std::getline(in, line))
+    {
+        std::istringstream ss(line);
+        std::string tag, name;
+        AcRow r;
+        std::string tok;
+        ss >> tag >> name;
+        while (ss >> tok)
+        {
+            const size_t eq = tok.find('=');
+            if (eq == std::string::npos)
+                continue;
+            const std::string k = tok.substr(0, eq);
+            const std::string v = tok.substr(eq + 1);
+            if (k == "ok") r.ok = std::atoi(v.c_str()) != 0;
+            else if (k == "low") r.low = std::atof(v.c_str());
+            else if (k == "high") r.high = std::atof(v.c_str());
+            else if (k == "minsize") r.minSize = std::atoi(v.c_str());
+            else if (k == "mincontrast") r.minContrast = std::atof(v.c_str());
+        }
+        r.name = name;
+        gold[name] = r;
+    }
+
+    size_t idx = 0;
+    for (const AcRow& r : rows)
+    {
+        // golden 按出现顺序命名：同一图像可能有两行，用序号区分
+        char key[64];
+        std::snprintf(key, sizeof(key), "%s#%zu", r.name.c_str(), idx++);
+        auto it = gold.find(key);
+        if (it == gold.end())
+        {
+            check(false, ("auto_contrast.missing." + std::string(key)).c_str());
+            continue;
+        }
+        const AcRow& g = it->second;
+        bool ok = (r.ok == g.ok);
+        if (ok && r.ok)
+            ok = (r.minSize == g.minSize) &&
+                 std::fabs(r.low - g.low) <= 1e-9 &&
+                 std::fabs(r.high - g.high) <= 1e-9 &&
+                 std::fabs(r.minContrast - g.minContrast) <= 1e-9;
+        std::printf("  AC %-10s ok=%d low=%.6f high=%.6f minsize=%d "
+                    "mincontrast=%.6f  %.1fms\n",
+                    r.name.c_str(), r.ok ? 1 : 0, r.low, r.high, r.minSize,
+                    r.minContrast, r.ms);
+        check(ok, ("auto_contrast." + std::string(key)).c_str());
+    }
+    return g_fail ? 1 : 0;
 }
 
 /// 把模板放到画布上的指定位置（整数平移，无插值）
@@ -122,9 +297,18 @@ void selfTest()
         check(i0.sigma > 2.0 && i0.sigma < 12.0, "immerkaer sigma 在 [2,12]（真值 5）");
         check(f0.sigma > 0.0 && f0.sigma < 12.0, "foerstner sigma 在 (0,12]");
 
-        check(match::shapeMatch::EstimateNoise(noisy, std::string("mean")).status ==
-                  match::shapeMatch::NoiseStatus::UnsupportedMethod,
-              "mean 未移植 -> UnsupportedMethod");
+        const match::shapeMatch::NoiseEstimate m0 =
+            match::shapeMatch::EstimateNoise(noisy, std::string("mean"));
+        const match::shapeMatch::NoiseEstimate l0 =
+            match::shapeMatch::EstimateNoise(noisy, std::string("least_squares"));
+        std::printf("      least_squares sigma=%.4f  mean sigma=%.4f\n", l0.sigma,
+                    m0.sigma);
+        check(l0.status == match::shapeMatch::NoiseStatus::Ok && l0.sigma > 2.0 &&
+                  l0.sigma < 12.0,
+              "least_squares 近似实现（真值 5）");
+        check(m0.status == match::shapeMatch::NoiseStatus::Ok && m0.sigma > 0.0 &&
+                  m0.sigma < 15.0,
+              "mean 近似实现");
         check(match::shapeMatch::EstimateNoise(noisy, std::string("bogus")).status ==
                   match::shapeMatch::NoiseStatus::InvalidMethod,
               "非法方法名 -> InvalidMethod");
@@ -138,6 +322,176 @@ void selfTest()
         check(match::shapeMatch::EstimateNoise(constant, std::string("foerstner")).status ==
                   match::shapeMatch::NoiseStatus::EstimateFailed,
               "常量图（非空直方图 <3 bin）-> EstimateFailed");
+    }
+
+    // --- estimate_noise 的 HALCON golden（64×64 随机图 + 结构带）
+    {
+        const std::string path = std::string(VISION_SOURCE_DIR) +
+                                 "/tests/data/noise_golden.txt";
+        std::ifstream in(path);
+        if (!in)
+        {
+            check(false, ("estimate_noise.golden: cannot open " + path).c_str());
+        }
+        else
+        {
+            std::vector<int> vals;
+            std::vector<std::tuple<std::string, double, double>> expected;
+            std::string line;
+            while (std::getline(in, line))
+            {
+                std::istringstream ss(line);
+                std::string tag;
+                ss >> tag;
+                if (tag == "NOISE_INPUT")
+                {
+                    int v = 0;
+                    while (ss >> v)
+                        vals.push_back(v);
+                }
+                else if (tag == "NOISE")
+                {
+                    std::string m;
+                    double p = 0.0, s = 0.0;
+                    ss >> m >> p >> s;
+                    expected.emplace_back(m, p, s);
+                }
+            }
+            check(vals.size() == 64 * 64, "estimate_noise.golden.input");
+            if (vals.size() == 64 * 64)
+            {
+                cv::Mat img(64, 64, CV_8U);
+                for (size_t i = 0; i < vals.size(); ++i)
+                    img.at<uchar>((int)(i / 64), (int)(i % 64)) =
+                        (uchar)std::max(0, std::min(255, vals[i]));
+                for (const auto& e : expected)
+                {
+                    const std::string& m = std::get<0>(e);
+                    const double p = std::get<1>(e);
+                    const double want = std::get<2>(e);
+                    const match::shapeMatch::NoiseEstimate est =
+                        match::shapeMatch::EstimateNoise(img, m, p);
+                    const double rel =
+                        (want > 1e-9) ? std::fabs(est.sigma - want) / want : 0.0;
+                    // foerstner/immerkaer 与 HALCON 逐值一致；least_squares
+                    // 与 mean 的选区幅值已改为 IPEdges(deriche2) 幅值
+                    // （见 doc/todo.md §A5），剩余差异来自内部
+                    // IPFBVDEAmpPhi 的整度角查表/边界 prologue。
+                    double tol = 0.25;
+                    if (m == "foerstner" || m == "immerkaer")
+                        tol = 1e-3;
+                    else if (m == "least_squares")
+                        // 公式按 CIPNoise.c sub_18111A257 的逐像素
+                        // sqrt(RSS/7) 平均校准（纯噪声 UNI/GAU/LOW
+                        // 误差 0.1–0.9%，见 noise2 golden）；本结构图的
+                        // 残差来自选区幅值（A5 的 amp 边界差异）。
+                        tol = 0.06;
+                    else if (m == "mean")
+                        tol = (p == 10.0) ? 1e-4 : (p == 25.0 ? 0.03 : 0.09);
+                    std::printf("      %s p=%.0f sigma=%.4f want=%.4f rel=%.3f\n",
+                                m.c_str(), p, est.sigma, want, rel);
+                    const std::string label =
+                        "estimate_noise.golden." + m + "." +
+                        std::to_string((int)p);
+                    check(est.status == match::shapeMatch::NoiseStatus::Ok &&
+                              rel <= tol,
+                          (label + " sigma=" + std::to_string(est.sigma) +
+                           " want=" + std::to_string(want))
+                              .c_str());
+                }
+            }
+        }
+    }
+
+    // --- estimate_noise 多图 golden（UNI/GAU/LOW × 四方法 × P10/25/50）
+    {
+        const std::string path = std::string(VISION_SOURCE_DIR) +
+                                 "/tests/data/noise2_golden.txt";
+        std::ifstream in(path);
+        if (!in)
+        {
+            check(false, ("estimate_noise.noise2: cannot open " + path).c_str());
+        }
+        else
+        {
+            std::map<std::string, cv::Mat> imgs;
+            struct E
+            {
+                std::string img, method;
+                double p = 0, want = 0;
+            };
+            std::vector<E> exp;
+            std::string line;
+            while (std::getline(in, line))
+            {
+                std::istringstream ss(line);
+                std::string tag;
+                ss >> tag;
+                if (tag == "IMG")
+                {
+                    std::string name;
+                    int w = 0, h = 0;
+                    ss >> name >> w >> h;
+                    cv::Mat m(h, w, CV_8U);
+                    for (int i = 0; i < w * h; ++i)
+                    {
+                        int v = 0;
+                        ss >> v;
+                        m.at<uchar>(i / w, i % w) =
+                            (uchar)std::max(0, std::min(255, v));
+                    }
+                    imgs[name] = m;
+                }
+                else if (tag == "N2")
+                {
+                    E e;
+                    ss >> e.img >> e.method >> e.p >> e.want;
+                    exp.push_back(e);
+                }
+            }
+            for (const E& e : exp)
+            {
+                auto it = imgs.find(e.img);
+                if (it == imgs.end())
+                {
+                    check(false,
+                          ("estimate_noise.noise2." + e.img + ".missing")
+                              .c_str());
+                    continue;
+                }
+                const auto est = match::shapeMatch::EstimateNoise(
+                    it->second, e.method, e.p);
+                const double rel = (e.want > 1e-9)
+                                       ? std::fabs(est.sigma - e.want) / e.want
+                                       : 0.0;
+                // 当前残差（2026-11-22 首次接入多图 golden）：
+                //   · foerstner：逐值；
+                //   · immerkaer：GAU 0.31%（其余 0）；
+                //   · least_squares：0.1–0.9%（公式按 sub_18111A257 校准）；
+                //   · mean：纯噪声图 P10 1.4–3.4%（选区/均值细节，待闭环）。
+                double tol = 0.25;
+                if (e.method == "foerstner")
+                    tol = 1e-3;
+                else if (e.method == "immerkaer")
+                    tol = 0.005;
+                else if (e.method == "least_squares")
+                    tol = 0.015;
+                else if (e.method == "mean")
+                    tol = 0.05;
+                std::printf("      N2 %s %s p=%.0f sigma=%.4f want=%.4f "
+                            "rel=%.3f\n",
+                            e.img.c_str(), e.method.c_str(), e.p, est.sigma,
+                            e.want, rel);
+                const std::string label = "estimate_noise.noise2." + e.img +
+                                          "." + e.method + "." +
+                                          std::to_string((int)e.p);
+                check(est.status == match::shapeMatch::NoiseStatus::Ok &&
+                          rel <= tol,
+                      (label + " sigma=" + std::to_string(est.sigma) +
+                       " want=" + std::to_string(e.want))
+                          .c_str());
+            }
+        }
     }
 
     struct Case
@@ -649,7 +1003,9 @@ void usage()
         "  --aniso-col-min <f> --aniso-col-max <f> --aniso-col-step <f|auto>\n"
         "  --ncc                     用 nccMatch（create/find_ncc_model）\n"
         "  --ncc-cache               预构建搜索金字塔并复用（同一帧多次 find）\n"
-        "  --selftest\n");
+        "  --selftest                合成图自检\n"
+        "  --ac-selftest             auto-Contrast golden 自检\n"
+        "  --ac-emit <file>          生成 auto-Contrast golden\n");
 }
 
 /// HALCON `read_image` 对 8 位灰度图不做任何转换；原来的 IMREAD_COLOR 会先
@@ -672,6 +1028,17 @@ int main(int argc, char** argv)
     {
         selfTest();
         return g_fail ? 1 : 0;
+    }
+    if (argc >= 2 && std::strcmp(argv[1], "--ac-selftest") == 0)
+        return runAcSelfTest(nullptr);
+    if (argc >= 2 && std::strcmp(argv[1], "--ac-emit") == 0)
+    {
+        if (argc < 3)
+        {
+            usage();
+            return 2;
+        }
+        return runAcSelfTest(argv[2]);
     }
     if (argc < 3)
     {

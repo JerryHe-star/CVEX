@@ -39,6 +39,7 @@
 
 #include <opencv2/core.hpp>
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -48,6 +49,9 @@
 
 namespace match {
 namespace shapeMatch {
+
+/// 视角缓存（定义在 .cpp；ShapeModel 只持 shared_ptr）。
+struct ViewCache;
 
 /// 建模参数（对应 create_shape_model 的入参）
 struct CreateParams
@@ -152,6 +156,10 @@ struct ShapeModel
 
     std::string metric = "use_polarity";
     std::string optimization = "auto";
+
+    /// 跨 find 复用的视角缓存（内部类型；首次 find 时惰性创建）。
+    /// 同一个模型反复 find 且角度/尺度请求不变时，视角只构建一次。
+    mutable std::shared_ptr<ViewCache> viewCache;
 
     double contrastLowUsed = 0;         ///< 实际使用的阈值（auto 解析后）
     double contrastHighUsed = 0;

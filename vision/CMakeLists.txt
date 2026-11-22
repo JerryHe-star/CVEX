@@ -96,6 +96,8 @@ enable_testing()
 add_test(NAME morphology_selftest COMMAND vision_tests morph --selftest)
 add_test(NAME core_types_selftest COMMAND vision_tests types)
 add_test(NAME region_selftest COMMAND vision_tests region)
+add_test(NAME matching_selftest COMMAND matchTest --selftest)
+add_test(NAME auto_contrast_selftest COMMAND matchTest --ac-selftest)
 
 # Visual Studio 里默认启动项为测试程序。
 set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT vision_tests)

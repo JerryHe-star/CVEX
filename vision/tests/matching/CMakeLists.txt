@@ -7,6 +7,8 @@
 #   morphTest                            region 形态学对照（只需 vision_core）
 add_executable(matchTest matchTest.cpp)
 target_link_libraries(matchTest PRIVATE vision_matching)
+target_compile_definitions(matchTest PRIVATE
+    VISION_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 vision_apply_options(matchTest)
 vision_copy_runtime_dlls(matchTest)
 

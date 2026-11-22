@@ -12,6 +12,13 @@ add_library(vision_core STATIC
     3d_reconstruction/ps_core.cpp
     3d_reconstruction/dff_core.cpp
     filter/deriv_core.cpp
+    filter/binomial_filter.cpp
+    filter/gauss_filter.cpp
+    filter/smooth_image.cpp
+    filter/edges_sub_pix.cpp
+    filter/edge_mask_quantized.cpp
+    filter/lines_gauss.cpp
+    filter/line_model_tables.cpp
     morphology/regionMorphology.cpp
     morphology/morph_core.cpp
     morphology/region_bridge.cpp
@@ -20,9 +27,13 @@ add_library(vision_core STATIC
     region/fill_up.cpp
     region/boundary.cpp
     region/contour.cpp
+    region/contour_skeleton.cpp
+    region/threshold_sub_pix.cpp
+    region/local_extrema.cpp
     region/skeleton.cpp
     region/threshold.cpp
     region/distance_transform.cpp
+    region/dyn_threshold.cpp
     region/shape_trans.cpp
     region/region_features.cpp
     region/select_shape.cpp

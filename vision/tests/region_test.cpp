@@ -4,7 +4,16 @@
 //   - L 形：rows 0..5 -> cols 0..10，rows 6..10 -> cols 0..5；
 //   - 全部在 clip_region=false 下测量。
 #include "region_features.h"
+#include "binomial_filter.h"
+#include "gauss_filter.h"
+#include "smooth_image.h"
 #include "distance_transform.h"
+#include "dyn_threshold.h"
+#include "contour_skeleton.h"
+#include "threshold_sub_pix.h"
+#include "local_extrema.h"
+#include "edges_sub_pix.h"
+#include "lines_gauss.h"
 #include "region_ops.h"
 #include "region_primitives.h"
 #include "select_shape.h"
@@ -19,11 +28,13 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <map>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -1503,6 +1514,1434 @@ static void distanceTransformGoldenTest()
     }
 }
 
+// dyn_threshold 回归：golden 来自 HALCON 20.11 XL（tests/data/filters_golden.txt
+// 的 DYN2 段：12×6 图 + 显式 mean 图，4 种 LightDark × Offset ∈ {-5,0,5}）。
+static void dynThresholdGoldenTest()
+{
+    const std::string path =
+        std::string(VISION_SOURCE_DIR) + "/tests/data/filters_golden.txt";
+    std::ifstream in(path);
+    if (!in)
+    {
+        check(false, "dyn_threshold.golden", "cannot open " + path);
+        return;
+    }
+
+    std::vector<std::vector<int>> imgVals, meanVals;
+    struct Case
+    {
+        std::string mode;
+        double offset;
+        std::vector<std::vector<int>> mask;
+    };
+    std::vector<Case> cases;
+
+    std::string line;
+    enum class Sec { None, Img, Mean, Mask } sec = Sec::None;
+    while (std::getline(in, line))
+    {
+        if (line.rfind("DYNIMG", 0) == 0)
+        {
+            sec = Sec::Img;
+            imgVals.clear();
+        }
+        else if (line.rfind("DYNMEAN", 0) == 0)
+        {
+            sec = Sec::Mean;
+            meanVals.clear();
+        }
+        else if (line.rfind("DYN2 ", 0) == 0)
+        {
+            sec = Sec::Mask;
+            std::istringstream hs(line);
+            std::string tag, mode, offTok;
+            hs >> tag >> mode >> offTok;
+            Case c;
+            c.mode = mode;
+            c.offset = std::atof(offTok.substr(4).c_str());   // "off=5"
+            cases.push_back(c);
+        }
+        else if (line.rfind("r", 0) == 0 && line.size() > 3 && line[3] == ':')
+        {
+            std::istringstream vs(line.substr(4));
+            std::vector<int> row;
+            int v = 0;
+            while (vs >> v)
+                row.push_back(v);
+            if (row.size() != 12)
+                continue;
+            if (sec == Sec::Img)
+                imgVals.push_back(row);
+            else if (sec == Sec::Mean)
+                meanVals.push_back(row);
+            else if (sec == Sec::Mask && !cases.empty())
+                cases.back().mask.push_back(row);
+        }
+    }
+
+    if (imgVals.size() != 6 || meanVals.size() != 6 || cases.empty())
+    {
+        check(false, "dyn_threshold.golden_parse");
+        return;
+    }
+
+    cv::Mat img(6, 12, CV_8U), mean(6, 12, CV_8U);
+    for (int r = 0; r < 6; ++r)
+        for (int c = 0; c < 12; ++c)
+        {
+            img.at<uchar>(r, c) = (uchar)imgVals[r][c];
+            mean.at<uchar>(r, c) = (uchar)meanVals[r][c];
+        }
+    const hv::Image imgHv = hv::Image::fromMat(img);
+    const hv::Image meanHv = hv::Image::fromMat(mean);
+
+    for (const Case& c : cases)
+    {
+        const std::string name = "dyn_threshold." + c.mode + ".off" +
+                                 std::to_string((int)c.offset);
+        if (c.mask.size() != 6)
+        {
+            check(false, (name + ".parse").c_str());
+            continue;
+        }
+        int bad = 0;
+        std::string first;
+        try
+        {
+            const hv::Region reg =
+                hv::dynThreshold(imgHv, meanHv, c.offset, c.mode);
+            for (int r = 0; r < 6; ++r)
+                for (int x = 0; x < 12; ++x)
+                {
+                    const int got = reg.contains(r, x) ? 1 : 0;
+                    if (got != c.mask[r][x] && bad++ == 0)
+                        first = "(" + std::to_string(r) + "," +
+                                std::to_string(x) + ") got " +
+                                std::to_string(got) + " want " +
+                                std::to_string(c.mask[r][x]);
+                }
+        }
+        catch (const std::exception& e)
+        {
+            check(false, name.c_str(), e.what());
+            continue;
+        }
+        check(bad == 0, name.c_str(), first);
+    }
+
+    // 错误路径：未知 LightDark（HALCON 1302）、尺寸不一致。
+    {
+        bool threw = false;
+        try
+        {
+            hv::dynThreshold(imgHv, meanHv, 5.0, "bogus");
+        }
+        catch (const std::invalid_argument&)
+        {
+            threw = true;
+        }
+        check(threw, "dyn_threshold.bad_mode");
+
+        cv::Mat small(6, 11, CV_8U);
+        threw = false;
+        try
+        {
+            hv::dynThreshold(imgHv, hv::Image::fromMat(small), 5.0, "light");
+        }
+        catch (const std::invalid_argument&)
+        {
+            threw = true;
+        }
+        check(threw, "dyn_threshold.size_mismatch");
+    }
+}
+
+// binomial_filter 回归：HALCON 20.11 XL 的 9×9 冲激响应
+// （tests/data/filters_golden.txt 的 BINOMIAL 段，k=3..15）。
+static void binomialFilterGoldenTest()
+{
+    const std::string path =
+        std::string(VISION_SOURCE_DIR) + "/tests/data/filters_golden.txt";
+    std::ifstream in(path);
+    if (!in)
+    {
+        check(false, "binomial_filter.golden", "cannot open " + path);
+        return;
+    }
+
+    cv::Mat impulse = cv::Mat::zeros(9, 9, CV_8U);
+    impulse.at<uchar>(4, 4) = 255;
+    const hv::Image imp = hv::Image::fromMat(impulse);
+
+    std::string line;
+    while (std::getline(in, line))
+    {
+        if (line.rfind("BINOMIAL ", 0) != 0 || line.find("type=") == std::string::npos)
+            continue;
+        int k = 0;
+        {
+            std::istringstream hs(line);
+            std::string tag;
+            hs >> tag >> k;
+        }
+        std::vector<std::vector<int>> gold;
+        while (gold.size() < 9 && std::getline(in, line))
+        {
+            if (line.empty() || line[0] != 'r')
+                break;
+            std::istringstream vs(line.substr(4));
+            std::vector<int> row;
+            int v = 0;
+            while (vs >> v)
+                row.push_back(v);
+            if (row.size() != 9)
+                break;
+            gold.push_back(row);
+        }
+        if (gold.size() != 9)
+            continue;
+
+        const std::string name = "binomial_filter.k" + std::to_string(k);
+        int bad = 0;
+        std::string first;
+        try
+        {
+            const hv::Image out = hv::binomialFilter(imp, k, k);
+            for (int r = 0; r < 9; ++r)
+                for (int c = 0; c < 9; ++c)
+                {
+                    const int got =
+                        (int)out.plane0().at<uint8_t>(r, c);
+                    if (got != gold[r][c] && bad++ == 0)
+                        first = "(" + std::to_string(r) + "," +
+                                std::to_string(c) + ") got " +
+                                std::to_string(got) + " want " +
+                                std::to_string(gold[r][c]);
+                }
+        }
+        catch (const std::exception& e)
+        {
+            check(false, name.c_str(), e.what());
+            continue;
+        }
+        check(bad == 0, name.c_str(), first);
+    }
+
+    bool threw = false;
+    try
+    {
+        hv::binomialFilter(imp, 4, 4);
+    }
+    catch (const std::invalid_argument&)
+    {
+        threw = true;
+    }
+    check(threw, "binomial_filter.even_mask");
+}
+
+// gauss_filter 回归：HALCON 20.11 XL 的 9×9 冲激响应（Size 3/5/7）。
+static void gaussFilterGoldenTest()
+{
+    const std::string path =
+        std::string(VISION_SOURCE_DIR) + "/tests/data/filters_golden.txt";
+    std::ifstream in(path);
+    if (!in)
+    {
+        check(false, "gauss_filter.golden", "cannot open " + path);
+        return;
+    }
+
+    cv::Mat impulse = cv::Mat::zeros(9, 9, CV_8U);
+    impulse.at<uchar>(4, 4) = 255;
+    const hv::Image imp = hv::Image::fromMat(impulse);
+
+    std::string line;
+    while (std::getline(in, line))
+    {
+        if (line.rfind("GAUSSFILTER ", 0) != 0 ||
+            line.find("type=") == std::string::npos)
+            continue;
+        int k = 0;
+        {
+            std::istringstream hs(line);
+            std::string tag;
+            hs >> tag >> k;
+        }
+        std::vector<std::vector<int>> gold;
+        while (gold.size() < 9 && std::getline(in, line))
+        {
+            if (line.empty() || line[0] != 'r')
+                break;
+            std::istringstream vs(line.substr(4));
+            std::vector<int> row;
+            int v = 0;
+            while (vs >> v)
+                row.push_back(v);
+            if (row.size() != 9)
+                break;
+            gold.push_back(row);
+        }
+        if (gold.size() != 9 || (k != 3 && k != 5 && k != 7 && k != 9 && k != 11))
+            continue;
+
+        const std::string name = "gauss_filter.k" + std::to_string(k);
+        int bad = 0;
+        std::string first;
+        try
+        {
+            const hv::Image out = hv::gaussFilter(imp, k);
+            for (int r = 0; r < 9; ++r)
+                for (int c = 0; c < 9; ++c)
+                {
+                    const int got = (int)out.plane0().at<uint8_t>(r, c);
+                    if (got != gold[r][c] && bad++ == 0)
+                        first = "(" + std::to_string(r) + "," +
+                                std::to_string(c) + ") got " +
+                                std::to_string(got) + " want " +
+                                std::to_string(gold[r][c]);
+                }
+        }
+        catch (const std::exception& e)
+        {
+            check(false, name.c_str(), e.what());
+            continue;
+        }
+        check(bad == 0, name.c_str(), first);
+    }
+}
+
+/// 16×16 伪随机图上的 gauss_filter 回归（HALCON 探针生成）。
+/// 9×9 冲激无法区分"两遍之间取整"与"只在最后取整"；这个用例专门锁住后者。
+static void gaussRandomGoldenTest()
+{
+    const std::string path =
+        std::string(VISION_SOURCE_DIR) + "/tests/data/gauss_random_golden.txt";
+    std::ifstream in(path);
+    if (!in)
+    {
+        check(false, "gauss_random.golden", "cannot open " + path);
+        return;
+    }
+
+    cv::Mat input;
+    std::map<int, std::vector<std::vector<int>>> gold;
+    std::string line;
+    while (std::getline(in, line))
+    {
+        if (line.rfind("GAUSS_RND16_INPUT", 0) == 0)
+        {
+            std::istringstream vs(
+                line.substr(std::string("GAUSS_RND16_INPUT").size()));
+            std::vector<int> vals;
+            int v = 0;
+            while (vs >> v)
+                vals.push_back(v);
+            if (vals.size() == 256)
+            {
+                input = cv::Mat(16, 16, CV_8U);
+                for (int r = 0; r < 16; ++r)
+                    for (int c = 0; c < 16; ++c)
+                        input.at<uchar>(r, c) = (uchar)vals[(size_t)r * 16 + c];
+            }
+            continue;
+        }
+        if (line.rfind("GAUSS_RND16 ", 0) != 0 ||
+            line.find("type=") == std::string::npos)
+            continue;
+        int k = 0;
+        {
+            std::istringstream hs(line);
+            std::string tag;
+            int n = 0;
+            hs >> tag >> n >> k;
+        }
+        std::vector<std::vector<int>> rows;
+        while (rows.size() < 16 && std::getline(in, line))
+        {
+            if (line.empty() || line[0] != 'r')
+                break;
+            std::istringstream vs(line.substr(line.find(':') + 1));
+            std::vector<int> row;
+            int v = 0;
+            while (vs >> v)
+                row.push_back(v);
+            if (row.size() != 16)
+                break;
+            rows.push_back(row);
+        }
+        if (rows.size() == 16)
+            gold[k] = rows;
+    }
+    if (input.empty())
+    {
+        check(false, "gauss_random.input", "missing GAUSS_RND16_INPUT");
+        return;
+    }
+
+    const hv::Image imp = hv::Image::fromMat(input);
+    for (const auto& kv : gold)
+    {
+        const int k = kv.first;
+        const std::string name = "gauss_random.k" + std::to_string(k);
+        int bad = 0;
+        std::string first;
+        try
+        {
+            const hv::Image out = hv::gaussFilter(imp, k);
+            for (int r = 0; r < 16; ++r)
+                for (int c = 0; c < 16; ++c)
+                {
+                    const int got = (int)out.plane0().at<uint8_t>(r, c);
+                    if (got != kv.second[r][c] && bad++ == 0)
+                        first = "(" + std::to_string(r) + "," +
+                                std::to_string(c) + ") got " +
+                                std::to_string(got) + " want " +
+                                std::to_string(kv.second[r][c]);
+                }
+        }
+        catch (const std::exception& e)
+        {
+            check(false, name.c_str(), e.what());
+            continue;
+        }
+        check(bad == 0, name.c_str(), first);
+    }
+}
+
+/// smooth_image 的 SMOOTH2 golden（HALCON 20.11 探针，9×9 冲激，Alpha=1.5）。
+/// deriche2 已参与测试；边界 2px 内的近似不影响本图的逐值比较。
+static void smoothImageGoldenTest()
+{
+    const std::string path =
+        std::string(VISION_SOURCE_DIR) + "/tests/data/filters_golden.txt";
+    std::ifstream in(path);
+    if (!in)
+    {
+        check(false, "smooth_image.golden", "cannot open " + path);
+        return;
+    }
+
+    cv::Mat impulse = cv::Mat::zeros(9, 9, CV_8U);
+    impulse.at<uchar>(4, 4) = 255;
+    const hv::Image imp = hv::Image::fromMat(impulse);
+
+    std::string line;
+    while (std::getline(in, line))
+    {
+        if (line.rfind("SMOOTH2 ", 0) != 0 ||
+            line.find("type=") == std::string::npos)
+            continue;
+        std::istringstream hs(line);
+        std::string tag, mode, sTok, typeTok;
+        hs >> tag >> mode >> sTok >> typeTok;
+        double alpha = 0.0;
+        {
+            const size_t eq = sTok.find('=');
+            if (eq == std::string::npos)
+                continue;
+            alpha = std::atof(sTok.c_str() + eq + 1);
+        }
+        std::vector<std::vector<int>> gold;
+        while (gold.size() < 9 && std::getline(in, line))
+        {
+            if (line.empty() || line[0] != 'r')
+                break;
+            std::istringstream vs(line.substr(line.find(':') + 1));
+            std::vector<int> row;
+            int v = 0;
+            while (vs >> v)
+                row.push_back(v);
+            if (row.size() != 9)
+                break;
+            gold.push_back(row);
+        }
+        if (gold.size() != 9)
+            continue;
+
+        const std::string name = "smooth_image." + mode;
+        int bad = 0;
+        std::string first;
+        try
+        {
+            const hv::Image out = hv::smoothImage(imp, mode, alpha);
+            for (int r = 0; r < 9; ++r)
+                for (int c = 0; c < 9; ++c)
+                {
+                    const int got = (int)out.plane0().at<uint8_t>(r, c);
+                    if (got != gold[(size_t)r][(size_t)c] && bad++ == 0)
+                        first = "(" + std::to_string(r) + "," +
+                                std::to_string(c) + ") got " +
+                                std::to_string(got) + " want " +
+                                std::to_string(gold[(size_t)r][(size_t)c]);
+                }
+        }
+        catch (const std::exception& e)
+        {
+            check(false, name.c_str(), e.what());
+            continue;
+        }
+        check(bad == 0, name.c_str(), first);
+    }
+}
+
+/// smooth_image('deriche2') 的 64×64 随机 byte 图 golden（3 个 Alpha）。
+/// 期望值来自 probe_der2_rand.cpp；要求逐字节 0 失配（含边界）。
+/// 实现见 smooth_image.cpp deriche2Line：IPRecFilter.c sub_18185A960 的
+/// F/B 状态递推 + xdest_fsize(2,0) 的边界权重卷积。
+static void deriche2RandomGoldenTest()
+{
+    const std::string path =
+        std::string(VISION_SOURCE_DIR) + "/tests/data/der2_rand_golden.txt";
+    std::ifstream in(path);
+    if (!in)
+    {
+        check(false, "smooth_image.deriche2.rand.golden", "cannot open " + path);
+        return;
+    }
+    std::vector<std::string> lines;
+    std::string line;
+    while (std::getline(in, line))
+        lines.push_back(line);
+    std::vector<int> input;
+    for (const std::string& ln : lines)
+        if (ln.rfind("D2_INPUT", 0) == 0)
+        {
+            std::istringstream vs(ln.substr(8));
+            int v;
+            while (vs >> v)
+                input.push_back(v);
+        }
+    check(input.size() == 64 * 64, "smooth_image.deriche2.rand.input");
+
+    for (size_t i = 0; i < lines.size(); ++i)
+    {
+        if (lines[i].rfind("D2 ", 0) != 0)
+            continue;
+        std::istringstream hs(lines[i]);
+        std::string tag, type;
+        double alpha;
+        int w = 0, h = 0;
+        hs >> tag >> alpha >> type >> w >> h;
+        if (w != 64 || h != 64)
+            continue;
+        std::vector<unsigned char> gold(size_t(w) * h);
+        for (int r = 0; r < h; ++r)
+        {
+            std::istringstream vs(lines[i + 1 + r]);
+            int v;
+            for (int c = 0; c < w; ++c)
+            {
+                vs >> v;
+                gold[size_t(r) * w + c] = (unsigned char)v;
+            }
+        }
+        i += h;
+        hv::Image img = hv::Image::create(hv::PixelType::Byte, w, h, false);
+        for (int k = 0; k < w * h; ++k)
+            img.plane0().at<unsigned char>(k / w, k % w) =
+                (unsigned char)input[size_t(k)];
+        const hv::Image out = hv::smoothImage(img, "deriche2", alpha);
+        int bad = 0;
+        std::string first;
+        for (int r = 0; r < h; ++r)
+            for (int c = 0; c < w; ++c)
+                if (out.plane0().at<unsigned char>(r, c) !=
+                    gold[size_t(r) * w + c])
+                {
+                    ++bad;
+                    if (first.empty())
+                        first = "at (" + std::to_string(r) + "," +
+                                std::to_string(c) + ") gold " +
+                                std::to_string((int)gold[size_t(r) * w + c]) +
+                                " got " +
+                                std::to_string((int)out.plane0()
+                                                   .at<unsigned char>(r, c));
+                }
+        const std::string name =
+            "smooth_image.deriche2.rand." + std::to_string(alpha);
+        check(bad == 0, name.c_str(), first + " bad=" + std::to_string(bad));
+    }
+}
+
+/// deriche2 幅值：HALCON 20.11 `edges_image('deriche2', 0.5)` 的 byte amp。
+/// 公式：平滑核 s + 导数核 d，2D 可分离；平滑轴用 deriche2Line（与
+/// IPFFVDSFilter 的 prologue 一致），导数轴用 1D 核 + mirror-101。
+/// 与公开 golden 逐值一致 2897/4096，差异集中在边界（内部
+/// IPFBVDEAmpPhi 的 end 侧 prologue）。
+static void deriche2AmplitudeGoldenTest()
+{
+    const std::string path =
+        std::string(VISION_SOURCE_DIR) + "/tests/data/deriche2_amp_golden.txt";
+    std::ifstream in(path);
+    if (!in)
+    {
+        check(false, "deriche2.amplitude.golden", "cannot open " + path);
+        return;
+    }
+    std::vector<std::string> lines;
+    std::string line;
+    while (std::getline(in, line))
+        lines.push_back(line);
+    std::vector<int> input;
+    for (const std::string& ln : lines)
+        if (ln.rfind("AMP_INPUT", 0) == 0)
+        {
+            std::istringstream vs(ln.substr(9));
+            int v;
+            while (vs >> v)
+                input.push_back(v);
+        }
+    check(input.size() == 64 * 64, "deriche2.amplitude.input");
+    if (input.size() != 64 * 64)
+        return;
+    cv::Mat img(64, 64, CV_8U);
+    for (int i = 0; i < 64 * 64; ++i)
+        img.at<uchar>(i / 64, i % 64) = (uchar)input[(size_t)i];
+    const cv::Mat amp = hv::deriche2Amplitude(img, 0.5);
+    for (size_t i = 0; i < lines.size(); ++i)
+    {
+        if (lines[i].rfind("AMP 0.5", 0) != 0)
+            continue;
+        int exact = 0, maxd = 0;
+        double sum = 0.0;
+        for (int r = 0; r < 64; ++r)
+        {
+            std::istringstream vs(lines[i + 1 + r]);
+            for (int c = 0; c < 64; ++c)
+            {
+                int gold = 0;
+                vs >> gold;
+                int v = (int)std::floor(amp.at<double>(r, c) + 0.5);
+                v = std::max(0, std::min(255, v));
+                const int d = v > gold ? v - gold : gold - v;
+                sum += d;
+                maxd = std::max(maxd, d);
+                if (d == 0)
+                    ++exact;
+            }
+        }
+        std::printf("  [deriche2.amplitude] exact=%d/4096 mean=%.3f max=%d\n",
+                    exact, sum / 4096.0, maxd);
+        check(exact >= 2800, "deriche2.amplitude.exact",
+              "exact=" + std::to_string(exact));
+        check(sum / 4096.0 <= 1.0, "deriche2.amplitude.mean",
+              "mean=" + std::to_string(sum / 4096.0));
+        check(maxd <= 10, "deriche2.amplitude.max",
+              "max=" + std::to_string(maxd));
+        break;
+    }
+}
+
+/// gen_contours_skeleton_xld：ops4_golden.txt 的 SKEL 段（大 T 骨架）
+/// 与文档 §3.2 的小 T 骨架 Length 过滤。
+static void skeletonContourGoldenTest()
+{
+    // 大 T：row 6, col 3..19 + col 11, row 6..19。
+    hv::Region h = hv::Region::rectangle(6, 3, 6, 19);
+    hv::Region v = hv::Region::rectangle(6, 11, 19, 11);
+    hv::Region bigT = hv::union1(std::vector<hv::Region>{h, v});
+
+    std::vector<hv::XldCont> ch = hv::genContoursSkeletonXld(bigT, 1, "filter");
+    check(ch.size() == 3, "skeleton.bigT.contours");
+    if (ch.size() == 3)
+    {
+        const int expectN[3] = {9, 14, 9};
+        const int expectR0[3] = {6, 6, 6};
+        const int expectC0[3] = {3, 11, 11};
+        const int expectRn[3] = {6, 19, 6};
+        const int expectCn[3] = {11, 11, 19};
+        for (int i = 0; i < 3; ++i)
+        {
+            const std::string n = "skeleton.bigT.c" + std::to_string(i + 1);
+            check((int)ch[(size_t)i].size() == expectN[i], (n + ".n").c_str());
+            if ((int)ch[(size_t)i].size() == expectN[i])
+            {
+                check((int)ch[(size_t)i].y(0) == expectR0[i] &&
+                          (int)ch[(size_t)i].x(0) == expectC0[i],
+                      (n + ".first").c_str());
+                const size_t last = ch[(size_t)i].size() - 1;
+                check((int)ch[(size_t)i].y(last) == expectRn[i] &&
+                          (int)ch[(size_t)i].x(last) == expectCn[i],
+                      (n + ".last").c_str());
+            }
+        }
+    }
+    for (int len : {2, 5, 8})
+    {
+        const std::vector<hv::XldCont> c = hv::genContoursSkeletonXld(bigT, len, "filter");
+        size_t pts = 0;
+        for (const hv::XldCont& e : c)
+            pts += e.size();
+        check(c.size() == 3 && pts == 32,
+              ("skeleton.bigT.len" + std::to_string(len)).c_str());
+    }
+
+    // 小 T（文档 §3.2）：row 5, col 0..9 + col 5, row 5..8。
+    hv::Region sh = hv::Region::rectangle(5, 0, 5, 9);
+    hv::Region sv = hv::Region::rectangle(5, 5, 8, 5);
+    hv::Region smallT = hv::union1(std::vector<hv::Region>{sh, sv});
+    const std::vector<hv::XldCont> c1 = hv::genContoursSkeletonXld(smallT, 1, "filter");
+    check(c1.size() == 3, "skeleton.smallT.len1.contours");
+    if (c1.size() == 3)
+    {
+        const int expectN[3] = {6, 4, 5};
+        const int expectR0[3] = {5, 5, 5};
+        const int expectC0[3] = {0, 5, 5};
+        const int expectRn[3] = {5, 8, 5};
+        const int expectCn[3] = {5, 5, 9};
+        for (int i = 0; i < 3; ++i)
+        {
+            const std::string n = "skeleton.smallT.len1.c" + std::to_string(i + 1);
+            check((int)c1[(size_t)i].size() == expectN[i], (n + ".n").c_str());
+            if ((int)c1[(size_t)i].size() == expectN[i])
+            {
+                const size_t last = c1[(size_t)i].size() - 1;
+                check((int)c1[(size_t)i].y(0) == expectR0[i] &&
+                          (int)c1[(size_t)i].x(0) == expectC0[i] &&
+                          (int)c1[(size_t)i].y(last) == expectRn[i] &&
+                          (int)c1[(size_t)i].x(last) == expectCn[i],
+                      (n + ".endpoints").c_str());
+            }
+        }
+    }
+    const std::vector<hv::XldCont> c5 = hv::genContoursSkeletonXld(smallT, 5, "filter");
+    check(c5.size() == 2, "skeleton.smallT.len5.contours");
+    if (c5.size() == 2)
+        check(c5[0].size() == 6 && c5[1].size() == 5,
+              "skeleton.smallT.len5.lengths");
+
+    bool threwLen = false, threwMode = false;
+    try
+    {
+        hv::genContoursSkeletonXld(smallT, 0, "filter");
+    }
+    catch (const std::invalid_argument&)
+    {
+        threwLen = true;
+    }
+    try
+    {
+        hv::genContoursSkeletonXld(smallT, 1, "nofilter");
+    }
+    catch (const std::invalid_argument&)
+    {
+        threwMode = true;
+    }
+    check(threwLen, "skeleton.length0.throws");
+    check(threwMode, "skeleton.nofilter.throws");
+}
+
+/// threshold_sub_pix：12×12 阶跃/高斯斑，与 HALCON 20.11 golden 逐点比较。
+static void thresholdSubPixGoldenTest()
+{
+    const std::string path =
+        std::string(VISION_SOURCE_DIR) + "/tests/data/subpix_golden.txt";
+    std::ifstream in(path);
+    if (!in)
+    {
+        check(false, "threshold_sub_pix.golden", "cannot open " + path);
+        return;
+    }
+
+    std::map<std::string, cv::Mat> inputs;
+    std::map<std::string, std::vector<std::pair<double, double>>> gold;
+    std::string line;
+    while (std::getline(in, line))
+    {
+        if (line.rfind("STEP_INPUT ", 0) == 0 || line.rfind("BLOB_INPUT ", 0) == 0)
+        {
+            std::string name = line.substr(0, line.find(' '));
+            if (name.size() > 6 && name.substr(name.size() - 6) == "_INPUT")
+                name.resize(name.size() - 6);
+            std::istringstream vs(line.substr(line.find(' ') + 1));
+            cv::Mat m(12, 12, CV_8U);
+            for (int i = 0; i < 144; ++i)
+            {
+                int v = 0;
+                vs >> v;
+                m.at<uchar>(i / 12, i % 12) = (uchar)v;
+            }
+            inputs[name] = m;
+            continue;
+        }
+        if (line.rfind("THRESHSUB ", 0) == 0)
+        {
+            std::istringstream hs(line);
+            std::string tag, name;
+            int n = 0;
+            hs >> tag >> name >> n;
+            std::vector<std::pair<double, double>> pts;
+            for (int i = 0; i < n && std::getline(in, line); ++i)
+            {
+                std::istringstream vs(line);
+                double r = 0, c = 0;
+                vs >> r >> c;
+                pts.push_back({r, c});
+            }
+            gold[name] = pts;
+        }
+    }
+
+    for (const auto& kv : gold)
+    {
+        const std::string name = "threshold_sub_pix." + kv.first;
+        auto it = inputs.find(kv.first);
+        if (it == inputs.end())
+        {
+            check(false, name.c_str(), "missing input");
+            continue;
+        }
+        std::vector<hv::XldCont> contours;
+        try
+        {
+            contours = hv::thresholdSubPix(hv::Image::fromMat(it->second), 120.0);
+        }
+        catch (const std::exception& e)
+        {
+            check(false, name.c_str(), e.what());
+            continue;
+        }
+        const std::vector<std::pair<double, double>>& want = kv.second;
+        check(contours.size() == 1, (name + ".contours").c_str());
+        if (contours.size() != 1)
+            continue;
+        const hv::XldCont& c = contours[0];
+        check((int)c.size() == (int)want.size(), (name + ".n").c_str());
+        if ((int)c.size() != (int)want.size())
+            continue;
+        double maxd = 0.0;
+        for (size_t i = 0; i < want.size(); ++i)
+        {
+            maxd = std::max(maxd, std::fabs((double)c.y(i) - want[i].first));
+            maxd = std::max(maxd, std::fabs((double)c.x(i) - want[i].second));
+        }
+        check(maxd <= 1e-4, (name + ".points").c_str(),
+              "maxdiff " + std::to_string(maxd));
+    }
+
+    // 常量图：没有等值线。
+    const cv::Mat flat(8, 8, CV_8U, cv::Scalar(100));
+    check(hv::thresholdSubPix(hv::Image::fromMat(flat), 120.0).empty(),
+          "threshold_sub_pix.flat.empty");
+}
+
+/// local_max_sub_pix / local_min_sub_pix：BLOB 上 facet/gauss 各一个极值点。
+static void localExtremaGoldenTest()
+{
+    const std::string path =
+        std::string(VISION_SOURCE_DIR) + "/tests/data/subpix_golden.txt";
+    std::ifstream in(path);
+    if (!in)
+    {
+        check(false, "local_extrema.golden", "cannot open " + path);
+        return;
+    }
+
+    struct Entry
+    {
+        std::string kind, name, filter;
+        double sigma, threshold;
+        std::vector<std::pair<double, double>> pts;
+    };
+    std::map<std::string, cv::Mat> inputs;
+    std::vector<Entry> entries;
+    std::string line;
+    while (std::getline(in, line))
+    {
+        if (line.rfind("STEP_INPUT ", 0) == 0 || line.rfind("BLOB_INPUT ", 0) == 0)
+        {
+            std::string name = line.substr(0, line.find(' '));
+            if (name.size() > 6 && name.substr(name.size() - 6) == "_INPUT")
+                name.resize(name.size() - 6);
+            std::istringstream vs(line.substr(line.find(' ') + 1));
+            cv::Mat m(12, 12, CV_8U);
+            for (int i = 0; i < 144; ++i)
+            {
+                int v = 0;
+                vs >> v;
+                m.at<uchar>(i / 12, i % 12) = (uchar)v;
+            }
+            inputs[name] = m;
+            continue;
+        }
+        if (line.rfind("LOCALMAX ", 0) == 0 || line.rfind("LOCALMIN ", 0) == 0)
+        {
+            Entry e;
+            std::istringstream hs(line);
+            int n = 0;
+            hs >> e.kind >> e.name >> e.filter >> e.sigma >> e.threshold >> n;
+            for (int i = 0; i < n && std::getline(in, line); ++i)
+            {
+                std::istringstream vs(line);
+                double r = 0, c = 0;
+                vs >> r >> c;
+                e.pts.push_back({r, c});
+            }
+            entries.push_back(std::move(e));
+        }
+    }
+
+    for (const Entry& e : entries)
+    {
+        const std::string name = "local_extrema." + e.kind + "." + e.name +
+                                 "." + e.filter;
+        auto it = inputs.find(e.name);
+        if (it == inputs.end())
+        {
+            check(false, name.c_str(), "missing input");
+            continue;
+        }
+        std::vector<hv::SubPixPoint> got;
+        try
+        {
+            if (e.kind == "LOCALMAX")
+                got = hv::localMaxSubPix(hv::Image::fromMat(it->second), e.filter,
+                                         e.sigma, e.threshold);
+            else
+                got = hv::localMinSubPix(hv::Image::fromMat(it->second), e.filter,
+                                         e.sigma, e.threshold);
+        }
+        catch (const std::exception& ex)
+        {
+            check(false, name.c_str(), ex.what());
+            continue;
+        }
+        check(got.size() == e.pts.size(), (name + ".n").c_str(),
+              "got " + std::to_string(got.size()) + " want " +
+                  std::to_string(e.pts.size()));
+        if (got.size() != e.pts.size())
+            continue;
+        double maxd = 0.0;
+        for (size_t i = 0; i < got.size(); ++i)
+        {
+            maxd = std::max(maxd, std::fabs(got[i].row - e.pts[i].first));
+            maxd = std::max(maxd, std::fabs(got[i].col - e.pts[i].second));
+        }
+        // facet 的 3×3 拟合与 HALCON 的 facet 核有 ~5e-3 px 的差异；
+        // gauss 模式复用 derivate_gauss，要求更紧。
+        const double tol = (e.filter == "facet") ? 1e-2 : 2e-3;
+        check(maxd <= tol, (name + ".points").c_str(),
+              "maxdiff " + std::to_string(maxd));
+    }
+}
+
+/// edges_sub_pix：阶跃图上 sobel/shen 的 12 点亚像素直线。
+static void edgesSubPixGoldenTest()
+{
+    const std::string path =
+        std::string(VISION_SOURCE_DIR) + "/tests/data/subpix_golden.txt";
+    std::ifstream in(path);
+    if (!in)
+    {
+        check(false, "edges_sub_pix.golden", "cannot open " + path);
+        return;
+    }
+
+    std::map<std::string, cv::Mat> inputs;
+    struct Entry
+    {
+        std::string name, filter;
+        double alpha, low, high;
+        std::vector<std::pair<double, double>> pts;
+    };
+    std::vector<Entry> entries;
+    std::string line;
+    while (std::getline(in, line))
+    {
+        if (line.rfind("STEP_INPUT ", 0) == 0 || line.rfind("BLOB_INPUT ", 0) == 0)
+        {
+            std::string name = line.substr(0, line.find(' '));
+            if (name.size() > 6 && name.substr(name.size() - 6) == "_INPUT")
+                name.resize(name.size() - 6);
+            std::istringstream vs(line.substr(line.find(' ') + 1));
+            cv::Mat m(12, 12, CV_8U);
+            for (int i = 0; i < 144; ++i)
+            {
+                int v = 0;
+                vs >> v;
+                m.at<uchar>(i / 12, i % 12) = (uchar)v;
+            }
+            inputs[name] = m;
+            continue;
+        }
+        if (line.rfind("EDGESUB ", 0) == 0)
+        {
+            Entry e;
+            std::istringstream hs(line);
+            std::string tag;
+            int n = 0;
+            hs >> tag >> e.name >> e.filter >> e.alpha >> e.low >> e.high >> n;
+            for (int i = 0; i < n && std::getline(in, line); ++i)
+            {
+                std::istringstream vs(line);
+                double r = 0, c = 0;
+                vs >> r >> c;
+                e.pts.push_back({r, c});
+            }
+            entries.push_back(std::move(e));
+        }
+    }
+
+    for (const Entry& e : entries)
+    {
+        const std::string name = "edges_sub_pix." + e.name + "." + e.filter;
+        auto it = inputs.find(e.name);
+        if (it == inputs.end())
+        {
+            check(false, name.c_str(), "missing input");
+            continue;
+        }
+        std::vector<hv::XldCont> got;
+        try
+        {
+            got = hv::edgesSubPix(hv::Image::fromMat(it->second), e.filter,
+                                  e.alpha, e.low, e.high);
+        }
+        catch (const std::exception& ex)
+        {
+            check(false, name.c_str(), ex.what());
+            continue;
+        }
+        check(got.size() == 1, (name + ".contours").c_str());
+        if (got.size() != 1)
+            continue;
+        check((int)got[0].size() == (int)e.pts.size(), (name + ".n").c_str(),
+              "got " + std::to_string(got[0].size()) + " want " +
+                  std::to_string(e.pts.size()));
+        if ((int)got[0].size() != (int)e.pts.size())
+            continue;
+        if (e.name == "BLOB")
+        {
+            // 闭合环：起点/方向可能与 HALCON 不同，做循环对齐后比较。
+            // 最后一点是重复的首点，按 U = n-1 个唯一点比较。
+            const int U = (int)e.pts.size() - 1;
+            double best = 1e9;
+            for (int dir = 0; dir < 2; ++dir)
+                for (int rot = 0; rot < U; ++rot)
+                {
+                    double mx = 0.0;
+                    for (int i = 0; i < U; ++i)
+                    {
+                        const int gi = dir ? (((rot - i) % U) + U) % U
+                                           : (rot + i) % U;
+                        mx = std::max(mx, std::fabs((double)got[0].y((size_t)i) -
+                                                    e.pts[(size_t)gi].first) +
+                                              std::fabs((double)got[0].x((size_t)i) -
+                                                        e.pts[(size_t)gi].second));
+                    }
+                    best = std::min(best, mx);
+                }
+            check(best <= 0.25, (name + ".points").c_str(),
+                  "aligned maxdiff " + std::to_string(best));
+            continue;
+        }
+        double maxd = 0.0;
+        for (size_t i = 0; i < e.pts.size(); ++i)
+        {
+            maxd = std::max(maxd, std::fabs((double)got[0].y(i) - e.pts[i].first));
+            maxd = std::max(maxd, std::fabs((double)got[0].x(i) - e.pts[i].second));
+        }
+        // sobel/shen/mshen 逐点对齐；canny/deriche/lanser 为近似滤波。
+        // smooth_image('deriche2') 已逐字节对齐（见 deriche2RandomGoldenTest），
+        // 但 edges_sub_pix('deriche2') 内部用的滤波变体/归一化尚未复刻，
+        // 端点法线仍有 ~2e-2 px 偏差；该近似路径单独放到 2e-2。
+        const double tol =
+            (e.filter == "sobel" || e.filter == "shen" || e.filter == "mshen")
+                ? 1e-3
+                : (e.filter == "deriche2" ? 2e-2 : 5e-3);
+        check(maxd <= tol, (name + ".points").c_str(),
+              "maxdiff " + std::to_string(maxd));
+    }
+
+    // BLOB 诊断：HALCON sobel=20 链、shen=1 链 21 点；当前只打印，
+    // 复杂链的逐链对拍尚未闭环。
+    auto blob = inputs.find("BLOB");
+    if (blob != inputs.end())
+    {
+        for (const char* f : {"sobel", "shen"})
+        {
+            try
+            {
+                const std::vector<hv::XldCont> e =
+                    hv::edgesSubPix(hv::Image::fromMat(blob->second), f, 1.0, 20.0, 40.0);
+                size_t n = 0;
+                for (const hv::XldCont& c : e)
+                    n += c.size();
+                std::printf("  [edges_sub_pix] BLOB %s: contours=%zu points=%zu\n",
+                            f, e.size(), n);
+            }
+            catch (const std::exception& ex)
+            {
+                std::printf("  [edges_sub_pix] BLOB %s: %s\n", f, ex.what());
+            }
+        }
+    }
+}
+
+/// lines_gauss：阶跃图必须为 0 条；BLOB 与 HALCON 的 44 点做覆盖检查
+/// （bar-shaped 线模型的宽度/位置修正仍未对齐，先保证脊线位置覆盖率）。
+static void linesGaussGoldenTest()
+{
+    const std::string path =
+        std::string(VISION_SOURCE_DIR) + "/tests/data/subpix_golden.txt";
+    std::ifstream in(path);
+    if (!in)
+    {
+        check(false, "lines_gauss.golden", "cannot open " + path);
+        return;
+    }
+
+    std::map<std::string, cv::Mat> inputs;
+    struct Entry
+    {
+        std::string name, light;
+        double sigma, low, high;
+        std::vector<std::pair<double, double>> pts;
+    };
+    std::vector<Entry> entries;
+    std::string line;
+    while (std::getline(in, line))
+    {
+        if (line.rfind("STEP_INPUT ", 0) == 0 || line.rfind("BLOB_INPUT ", 0) == 0)
+        {
+            std::string name = line.substr(0, line.find(' '));
+            if (name.size() > 6 && name.substr(name.size() - 6) == "_INPUT")
+                name.resize(name.size() - 6);
+            std::istringstream vs(line.substr(line.find(' ') + 1));
+            cv::Mat m(12, 12, CV_8U);
+            for (int i = 0; i < 144; ++i)
+            {
+                int v = 0;
+                vs >> v;
+                m.at<uchar>(i / 12, i % 12) = (uchar)v;
+            }
+            inputs[name] = m;
+            continue;
+        }
+        if (line.rfind("LINESGAUSS ", 0) == 0)
+        {
+            Entry e;
+            std::istringstream hs(line);
+            std::string tag;
+            int n = 0;
+            hs >> tag >> e.name >> e.light >> e.sigma >> e.low >> e.high >> n;
+            for (int i = 0; i < n && std::getline(in, line); ++i)
+            {
+                std::istringstream vs(line);
+                double r = 0, c = 0;
+                vs >> r >> c;
+                e.pts.push_back({r, c});
+            }
+            entries.push_back(std::move(e));
+        }
+    }
+
+    for (const Entry& e : entries)
+    {
+        const std::string name = "lines_gauss." + e.name;
+        auto it = inputs.find(e.name);
+        if (it == inputs.end())
+        {
+            check(false, name.c_str(), "missing input");
+            continue;
+        }
+        std::vector<hv::XldCont> got;
+        try
+        {
+            got = hv::linesGauss(hv::Image::fromMat(it->second), e.sigma, e.low,
+                                 e.high, e.light, "true", "bar-shaped", "true");
+        }
+        catch (const std::exception& ex)
+        {
+            check(false, name.c_str(), ex.what());
+            continue;
+        }
+        if (e.pts.empty())
+        {
+            check(got.empty(), (name + ".empty").c_str());
+            continue;
+        }
+        // ExtractWidth 属性：每个点都应有 angle/response；width/asymmetry/
+        // contrast 的长度与点数一致且为有限值（宽度数值仍与 HALCON 有差异，
+        // 见 doc/matching/todo.md）。
+        {
+            size_t nattr = 0;
+            bool attribsOk = true;
+            double wsum = 0.0;
+            for (const hv::XldCont& c : got)
+            {
+                const std::vector<float>* ang = c.pointAttrib("angle");
+                const std::vector<float>* rsp = c.pointAttrib("response");
+                const std::vector<float>* wl = c.pointAttrib("width_left");
+                const std::vector<float>* wr = c.pointAttrib("width_right");
+                const std::vector<float>* as = c.pointAttrib("asymmetry");
+                const std::vector<float>* ct = c.pointAttrib("contrast");
+                if (!ang || !rsp || !wl || !wr || !as || !ct ||
+                    ang->size() != c.size() || rsp->size() != c.size() ||
+                    wl->size() != c.size() || wr->size() != c.size() ||
+                    as->size() != c.size() || ct->size() != c.size())
+                {
+                    attribsOk = false;
+                    break;
+                }
+                for (size_t i = 0; i < c.size(); ++i)
+                {
+                    if (!std::isfinite((*wl)[i]) || !std::isfinite((*wr)[i]))
+                        attribsOk = false;
+                    wsum += (*wl)[i];
+                    ++nattr;
+                }
+            }
+            const double wmean = nattr ? wsum / nattr : 0.0;
+            check(attribsOk, (name + ".attribs").c_str());
+            check(wmean > 0.2 && wmean < 5.0, (name + ".width_range").c_str(),
+                  std::to_string(wmean));
+        }
+        size_t npts = 0;
+        std::vector<std::pair<double, double>> flat;
+        for (const hv::XldCont& c : got)
+        {
+            npts += c.size();
+            for (size_t i = 0; i < c.size(); ++i)
+                flat.push_back({c.y(i), c.x(i)});
+        }
+        size_t cov05 = 0, cov10 = 0, cov20 = 0;
+        for (const auto& g : e.pts)
+        {
+            double best = 1e9;
+            for (const auto& p : flat)
+                best = std::min(best, std::fabs(p.first - g.first) +
+                                          std::fabs(p.second - g.second));
+            if (best <= 0.5)
+                ++cov05;
+            if (best <= 1.0)
+                ++cov10;
+            if (best <= 2.0)
+                ++cov20;
+        }
+        // 亚像素位置：Newton 步（CIPLinesGauss.c sub_1810B765B）应使绝大多数
+        // 点与 HALCON 逐值一致（BLOB 上 36/44 <1e-4；其余 8 个各向异性/近边界
+        // 点受内部导数滤波器数值差异影响，偏差 <1e-2）。
+        size_t covPos = 0;
+        for (const auto& g : e.pts)
+        {
+            double best = 1e9;
+            for (const auto& p : flat)
+                best = std::min(best, std::hypot(p.first - g.first,
+                                                 p.second - g.second));
+            if (best <= 1e-3)
+                ++covPos;
+        }
+        std::printf("  [lines_gauss] %s: contours=%zu points=%zu, HALCON=%zu "
+                    "(cov .5=%zu 1.0=%zu 2.0=%zu pos=%zu / %zu)\n",
+                    e.name.c_str(), got.size(), npts, e.pts.size(), cov05,
+                    cov10, cov20, covPos, e.pts.size());
+        check(!got.empty(), (name + ".nonempty").c_str());
+        check(npts >= 30 && npts <= 60, (name + ".npts").c_str(),
+              std::to_string(npts));
+        check(covPos >= 30, (name + ".positions").c_str(),
+              std::to_string(covPos) + "/" + std::to_string(e.pts.size()));
+        // 线分组仍与 HALCON 有差异；这里检查 2px 内覆盖率。
+        check(cov20 * 2 >= e.pts.size(), (name + ".coverage").c_str(),
+              std::to_string(cov20) + "/" + std::to_string(e.pts.size()));
+    }
+}
+
+/// lines_gauss ExtractWidth 属性 golden：宽度/对比度/非对称来自
+/// CIPLinesGauss.c sub_1810C01A0（3×3 扫描 + Newton/四次修正）与
+/// sub_1810C29E0（41×21 模型表双线性 + 对比度公式）。
+/// 期望值由 rea/_work/rt_probe/gauss_probe/probe_lines_attrs.cpp 生成；
+/// 输入为 GAU1.5/GAU2 剖面（24×16, 背景 60, 幅度 150）。
+/// lines_gauss dark 路径：HALCON 20.11 探针（probe_lines_dark）。
+///   · 16×16 暗线（200−150·G(1.5)）：light 0 条；dark 1 条/16 点，
+///     col=7.5290；
+///   · 12×12 暗斑（背景 220、方块 60）：light 2 条（34+12 点），
+///     dark 2 条（各 10 点）。
+static void linesGaussDarkGoldenTest()
+{
+    cv::Mat line(16, 16, CV_8U);
+    for (int r = 0; r < 16; ++r)
+        for (int c = 0; c < 16; ++c)
+        {
+            const double v =
+                200.0 - 150.0 *
+                            std::exp(-(c - 7.5) * (c - 7.5) / (2 * 1.5 * 1.5));
+            line.at<uchar>(r, c) = (uchar)std::max(
+                0, std::min(255, (int)std::floor(v + 0.5)));
+        }
+    const hv::Image imgL = hv::Image::fromMat(line);
+    const auto l = hv::linesGauss(imgL, 1.5, 3, 8, "light", "true",
+                                  "bar-shaped", "true");
+    const auto d = hv::linesGauss(imgL, 1.5, 3, 8, "dark", "true",
+                                  "bar-shaped", "true");
+    std::printf("  [lines_gauss.dark] line light=%zu dark=%zu", l.size(),
+                d.size());
+    for (const auto& c : d)
+        std::printf(" [n=%zu x0=%.4f y0=%.4f]", c.size(),
+                    c.empty() ? -1.0 : c.x(0), c.empty() ? -1.0 : c.y(0));
+    std::printf("\n");
+    check(l.empty(), "lines_gauss.dark.line.light");
+    // 链数暂不硬断言（B 的链分裂仍与 HALCON 有差异，见 doc/todo.md）；
+    // 但 dark 必须找到脊线，且 16 点长链的位置逐值正确。
+    bool has16 = false, has16Near = false;
+    for (const auto& c : d)
+        if (c.size() == 16)
+        {
+            has16 = true;
+            if (std::fabs(c.x(0) - 7.529) < 0.05)
+                has16Near = true;
+        }
+    check(has16, "lines_gauss.dark.line.points");
+    // HALCON 只输出 1 条（7.5290）；本实现在对称暗线两侧各起一条
+    // （7.5290 与 7.4710），属已知的种子/visited 链分裂差异。
+    check(has16Near, "lines_gauss.dark.line.pos");
+
+    cv::Mat blob(12, 12, CV_8U, cv::Scalar(220));
+    for (int r = 2; r <= 9; ++r)
+        for (int c = 2; c <= 9; ++c)
+            blob.at<uchar>(r, c) = 60;
+    const hv::Image imgB = hv::Image::fromMat(blob);
+    const auto bl = hv::linesGauss(imgB, 1.5, 3, 8, "light", "true",
+                                   "bar-shaped", "true");
+    const auto bd = hv::linesGauss(imgB, 1.5, 3, 8, "dark", "true",
+                                   "bar-shaped", "true");
+    std::printf("  [lines_gauss.dark] blob light=%zu dark=%zu", bl.size(),
+                bd.size());
+    for (const auto& c : bd)
+        std::printf(" %zu", c.size());
+    std::printf("\n");
+    // 链数/分裂位置是已知 B 残差（HALCON 各 2 条，本实现更碎），
+    // 这里只锁定 dark/light 都能在暗斑上检测到脊线。
+    check(!bl.empty(), "lines_gauss.dark.blob.light.nonempty");
+    check(!bd.empty(), "lines_gauss.dark.blob.nonempty");
+}
+
+static void linesGaussAttrsGoldenTest()
+{
+    const std::string path =
+        std::string(VISION_SOURCE_DIR) + "/tests/data/lines_attrs_golden.txt";
+    std::ifstream in(path);
+    if (!in)
+    {
+        check(false, "lines_gauss.attrs.golden", "cannot open " + path);
+        return;
+    }
+    struct Entry
+    {
+        std::string name, model;
+        double sigma;
+        std::vector<std::array<double, 8>> pts;
+    };
+    std::map<std::string, std::vector<unsigned char>> inputs;
+    std::map<std::string, std::tuple<int, int>> dims;
+    std::vector<Entry> entries;
+    std::string line;
+    Entry* cur = nullptr;
+    while (std::getline(in, line))
+    {
+        if (line.rfind("IMG ", 0) == 0)
+        {
+            std::istringstream vs(line.substr(4));
+            std::string tag;
+            int w = 0, h = 0;
+            vs >> tag >> w >> h;
+            std::vector<unsigned char> buf(size_t(w) * h);
+            for (int i = 0; i < w * h; ++i)
+            {
+                int v = 0;
+                vs >> v;
+                buf[size_t(i)] = (unsigned char)v;
+            }
+            inputs[tag] = std::move(buf);
+            dims[tag] = {w, h};
+            continue;
+        }
+        if (line.rfind("LA ", 0) == 0)
+        {
+            std::istringstream hs(line);
+            std::string tag, sig, model, n;
+            hs >> tag >> tag >> sig >> model >> n;
+            Entry e;
+            e.name = tag;
+            e.sigma = std::stod(sig.substr(4));
+            e.model = model;
+            entries.push_back(std::move(e));
+            cur = &entries.back();
+            continue;
+        }
+        if (line.rfind("  P ", 0) == 0 && cur)
+        {
+            std::istringstream vs(line.substr(3));
+            int idx = 0;
+            vs >> idx;
+            std::array<double, 8> a{};
+            for (double& v : a)
+                vs >> v;
+            cur->pts.push_back(a);
+        }
+    }
+
+    for (const Entry& e : entries)
+    {
+        const std::string name = "lines_gauss.attrs." + e.name + "." +
+                                 std::to_string(e.sigma) + "." + e.model;
+        auto it = inputs.find(e.name);
+        if (it == inputs.end() || e.pts.empty())
+        {
+            check(false, name.c_str(), "missing input");
+            continue;
+        }
+        const int iw = std::get<0>(dims[e.name]);
+        const int ih = std::get<1>(dims[e.name]);
+        cv::Mat m(ih, iw, CV_8U);
+        std::memcpy(m.data, it->second.data(), it->second.size());
+        std::vector<hv::XldCont> got;
+        try
+        {
+            got = hv::linesGauss(hv::Image::fromMat(m), e.sigma, 1.0, 5.0,
+                                 "light", "true", e.model, "true");
+        }
+        catch (const std::exception& ex)
+        {
+            check(false, name.c_str(), ex.what());
+            continue;
+        }
+        if (got.size() != 1)
+        {
+            check(false, name.c_str(),
+                  "contours=" + std::to_string(got.size()));
+            continue;
+        }
+        const hv::XldCont& c = got.front();
+        const auto* rp = c.pointAttrib("response");
+        const auto* wl = c.pointAttrib("width_left");
+        const auto* wr = c.pointAttrib("width_right");
+        const auto* as = c.pointAttrib("asymmetry");
+        const auto* ct = c.pointAttrib("contrast");
+        if (!rp || !wl || !wr || !as || !ct || c.size() != e.pts.size())
+        {
+            check(false, name.c_str(),
+                  "points=" + std::to_string(c.size()) + " expected " +
+                      std::to_string(e.pts.size()));
+            continue;
+        }
+        // 属性沿整条线恒定；逐点比较（HALCON 点的顺序相反，取最近行）。
+        double worst = 0.0;
+        for (size_t k = 0; k < c.size(); ++k)
+        {
+            const double gr = e.pts[k][3], gw = e.pts[k][4];
+            const double ga = e.pts[k][6], gc = e.pts[k][7];
+            worst = std::max(worst, std::fabs((*rp)[k] - gr) / std::max(1.0, gr));
+            worst = std::max(worst, std::fabs((*wl)[k] - gw) / std::max(1e-6, gw));
+            worst = std::max(worst, std::fabs((*wr)[k] - gw) / std::max(1e-6, gw));
+            worst = std::max(worst, std::fabs((*ct)[k] - gc) / std::max(1.0, gc));
+            worst = std::max(worst, std::fabs((*as)[k] - ga)); // 绝对（~1e-7）
+        }
+        check(worst <= 1e-6, name.c_str(),
+              "worst=" + std::to_string(worst));
+    }
+}
+
 int runRegionCli(int argc, char** argv)
 {
     (void)argc;
@@ -1767,6 +3206,20 @@ int runRegionCli(int argc, char** argv)
     gFails += regionOps2GoldenTest();
     gFails += regionContourGoldenTest();
     distanceTransformGoldenTest();
+    dynThresholdGoldenTest();
+    binomialFilterGoldenTest();
+    gaussFilterGoldenTest();
+    gaussRandomGoldenTest();
+    smoothImageGoldenTest();
+    deriche2RandomGoldenTest();
+    deriche2AmplitudeGoldenTest();
+    skeletonContourGoldenTest();
+    thresholdSubPixGoldenTest();
+    localExtremaGoldenTest();
+    edgesSubPixGoldenTest();
+    linesGaussGoldenTest();
+    linesGaussDarkGoldenTest();
+    linesGaussAttrsGoldenTest();
     goldenFeatureTest();
 
     if (gFails == 0)
