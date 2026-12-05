@@ -180,6 +180,8 @@ int pixelTypeBytes(PixelType type) noexcept; // 字节/像素；未知返回 0
 int pixelTypeCvType(PixelType type) noexcept; // plane0 的 CV type；-1 表示特殊/不支持
 
 /// 单通道图像（Complex 用 CV_32FC2，VectorField 用两个 CV_32F 平面）。
+/// 注：Image::create 首次调用会安装 hv 的输出缓冲池（见 buffer_pool.h；
+/// 环境变量 HV_NO_BUFFER_POOL=1 可关闭）。
 /// 不变量：plane0 非空时 isContinuous()；plane1 仅 VectorField 使用。
 class Image
 {

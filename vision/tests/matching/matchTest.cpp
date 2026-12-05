@@ -373,21 +373,23 @@ void selfTest()
                         match::shapeMatch::EstimateNoise(img, m, p);
                     const double rel =
                         (want > 1e-9) ? std::fabs(est.sigma - want) / want : 0.0;
-                    // foerstner/immerkaer 与 HALCON 逐值一致；least_squares
-                    // 与 mean 的选区幅值已改为 IPEdges(deriche2) 幅值
-                    // （见 doc/todo.md §A5），剩余差异来自内部
-                    // IPFBVDEAmpPhi 的整度角查表/边界 prologue。
+                    // foerstner/immerkaer 与 HALCON 逐值一致；mean 的选区
+                    // 幅值走 IPFBVDEAmpPhi 的 byte 路径（IPCDCorrection
+                    // 91 项整度表，见 smooth_image.h 的 cdByteTable）：
+                    // P10/P25 逐值、P50 rel 3e-6；least_squares 的 m1b
+                    // 选区同样用它，最差 P25 rel 1.1e-3（内部 amp 尚有
+                    // 3% 的 ±1，见 doc/todo.md §G.23）。
                     double tol = 0.25;
                     if (m == "foerstner" || m == "immerkaer")
                         tol = 1e-3;
                     else if (m == "least_squares")
-                        // 公式按 CIPNoise.c sub_18111A257 的逐像素
-                        // sqrt(RSS/7) 平均校准（纯噪声 UNI/GAU/LOW
-                        // 误差 0.1–0.9%，见 noise2 golden）；本结构图的
-                        // 残差来自选区幅值（A5 的 amp 边界差异）。
-                        tol = 0.06;
+                        // sub_18111A220 逐指令复刻（3×3 平面拟合 +
+                        // m1b 选区 + 1px 裁剪）；结构图残差仅来自内部
+                        // amp 的 ±1。
+                        tol = 0.002;
                     else if (m == "mean")
-                        tol = (p == 10.0) ? 1e-4 : (p == 25.0 ? 0.03 : 0.09);
+                        // byte CD 表 + 导数轴递推 + 选区裁剪。
+                        tol = 1e-4;
                     std::printf("      %s p=%.0f sigma=%.4f want=%.4f rel=%.3f\n",
                                 m.c_str(), p, est.sigma, want, rel);
                     const std::string label =
@@ -464,20 +466,24 @@ void selfTest()
                 const double rel = (e.want > 1e-9)
                                        ? std::fabs(est.sigma - e.want) / e.want
                                        : 0.0;
-                // 当前残差（2026-11-22 首次接入多图 golden）：
-                //   · foerstner：逐值；
-                //   · immerkaer：GAU 0.31%（其余 0）；
-                //   · least_squares：0.1–0.9%（公式按 sub_18111A257 校准）；
-                //   · mean：纯噪声图 P10 1.4–3.4%（选区/均值细节，待闭环）。
+                // 当前残差（2026-11-22 晚）：
+                //   · immerkaer：逐值（GAU 的直方图选带 [14,243] + 3x3
+                //     腐蚀，N=3832；UNI/LOW 的带=全图）；
+                //   · foerstner：逐值（seed 用同一 auto-contrast 区域的
+                //     immerkaer）；
+                //   · least_squares：sub_18111A220 逐指令，≤0.5%
+                //     （GAU P10 0.47%，其余 ≤0.1%）；
+                //   · mean：byte CD 表 + 导数轴递推 + 选区裁剪，
+                //     ≤0.4%（多数 0.000）。
                 double tol = 0.25;
                 if (e.method == "foerstner")
-                    tol = 1e-3;
+                    tol = 1e-6;
                 else if (e.method == "immerkaer")
-                    tol = 0.005;
+                    tol = 1e-6;
                 else if (e.method == "least_squares")
-                    tol = 0.015;
+                    tol = 0.006;
                 else if (e.method == "mean")
-                    tol = 0.05;
+                    tol = 0.006;
                 std::printf("      N2 %s %s p=%.0f sigma=%.4f want=%.4f "
                             "rel=%.3f\n",
                             e.img.c_str(), e.method.c_str(), e.p, est.sigma,

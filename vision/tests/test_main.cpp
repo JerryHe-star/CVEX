@@ -6,6 +6,7 @@
 //   deriv  derivate_gauss / derivate_vector_field（Filters）
 //   morph  morphology 算子               （Morphology）
 #include "test_cli.h"
+#include "bench_cli.h"
 
 #include <cstdio>
 #include <cstring>
@@ -53,6 +54,8 @@ int main(int argc, char** argv)
         return runCoreTypesCli(argc - 1, argv + 1);
     if (cmd == "region" || cmd == "shape_trans")
         return runRegionCli(argc - 1, argv + 1);
+    if (cmd == "bench")
+        return runBenchCli(argc - 1, argv + 1);
     if (cmd == "selftest")
     {
         char name[] = "morph";

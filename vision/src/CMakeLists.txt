@@ -8,6 +8,7 @@
 #   region/             region 几何原语 + shape_trans / region_features
 add_library(vision_core STATIC
     core/hv_types.cpp
+    core/buffer_pool.cpp
     common/vision_io.cpp
     3d_reconstruction/ps_core.cpp
     3d_reconstruction/dff_core.cpp
@@ -16,9 +17,11 @@ add_library(vision_core STATIC
     filter/gauss_filter.cpp
     filter/smooth_image.cpp
     filter/edges_sub_pix.cpp
+    filter/facet_chain.cpp
     filter/edge_mask_quantized.cpp
     filter/lines_gauss.cpp
     filter/line_model_tables.cpp
+    filter/sobel_amp.cpp
     morphology/regionMorphology.cpp
     morphology/morph_core.cpp
     morphology/region_bridge.cpp
@@ -35,6 +38,15 @@ add_library(vision_core STATIC
     region/distance_transform.cpp
     region/dyn_threshold.cpp
     region/shape_trans.cpp
+    region/intensity.cpp
+    region/partition.cpp
+    region/select_shape_std.cpp
+    region/sort_region.cpp
+    region/rank_region.cpp
+    region/expand_region.cpp
+    region/interjacent.cpp
+    region/select_contours_xld.cpp
+    region/xld_features.cpp
     region/region_features.cpp
     region/select_shape.cpp
     region/select_shape_proto.cpp)

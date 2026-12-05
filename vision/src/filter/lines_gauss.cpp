@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -122,6 +124,37 @@ inline int scanMirror(int i, int n)
     return i;
 }
 
+/// 响应属性（CIPLinesGauss.c sub_1810CA0C0 → sub_1810CA100）：在亚像素点
+/// 处对响应平面做 3×3 双三次/四次插值，公式与扫描的 v30 相同，但偏移量
+/// 直接取点相对取整像素的小数部分 (fr,fc)，不做 Newton。
+double nodeResponse(const cv::Mat& plane, int r0, int c0, double fr, double fc)
+{
+    const int rows = plane.rows, cols = plane.cols;
+    double a[3][3];
+    for (int dy = -1; dy <= 1; ++dy)
+        for (int dx = -1; dx <= 1; ++dx)
+            a[dy + 1][dx + 1] =
+                plane.at<double>(scanMirror(r0 + dy, rows),
+                                 scanMirror(c0 + dx, cols));
+    const double top = a[0][0] + a[0][1] + a[0][2];
+    const double midRow = a[1][0] + a[1][1] + a[1][2];
+    const double midCol = a[0][1] + a[1][1] + a[2][1];
+    const double bot = a[2][0] + a[2][1] + a[2][2];
+    const double lef = a[0][0] + a[1][0] + a[2][0];
+    const double rig = a[0][2] + a[1][2] + a[2][2];
+    const double dR = (bot - top) / 6.0;
+    const double dC = (rig - lef) / 6.0;
+    const double d2R = (top - 2.0 * midRow + bot) / 6.0;
+    const double d2C = (lef - 2.0 * midCol + rig) / 6.0;
+    const double dRC = (a[0][0] - a[0][2] - a[2][0] + a[2][2]) / 4.0;
+    const double e = 2.0 * a[0][1] - a[0][0] - a[0][2] + 2.0 * a[1][0] +
+                     5.0 * a[1][1] + 2.0 * a[1][2] - a[2][0] +
+                     2.0 * a[2][1] - a[2][2];
+    return ((dR + d2R * fr + dRC * fc) * fr) +
+           ((dC + d2C * fc) * fc) + e / 9.0;
+}
+
+
 /// 沿轮廓法线扫描响应图的极大值。返回左右两侧（法线正负方向）到极大值
 /// 的距离（像素）。与 CIPLinesGauss.c sub_1810C01A0 的 3×3 模板 +
 /// Newton/四次修正一致：
@@ -130,8 +163,10 @@ inline int scanMirror(int i, int n)
 ///   dRC = (corners)/4，然后旋转到 Hessian 主轴并做 Newton 步。
 struct LineScan
 {
-    double dPlus = 0.0;  // 法线 +n 方向
-    double dMinus = 0.0; // 法线 -n 方向
+    double dPlus = 0.0;   // 法线 +n 方向
+    double dMinus = 0.0;  // 法线 -n 方向
+    double respPlus = 0.0;  // 该侧响应最大值（C01A0 的 v142，初值 0）
+    double respMinus = 0.0; // C01A0 的 v146
     bool ok = false;
 };
 
@@ -182,8 +217,9 @@ LineScan scanResponse(const cv::Mat& amp, double r, double c, double nr,
                      r, c, nr, nc, steps, offs.size());
 
     for (int s = 1; s >= -1; s -= 2)
-    for (const cv::Point2i& o : offs)
+    for (size_t oi = 0; oi < offs.size(); ++oi)
     {
+        const cv::Point2i& o = offs[oi];
         const int rr = r0 + s * o.x;
         const int cc = c0 + s * o.y;
         if (rr + 1 < 0 || cc + 1 < 0 || rr - 1 >= rows || cc - 1 >= cols)
@@ -197,44 +233,69 @@ LineScan scanResponse(const cv::Mat& amp, double r, double c, double nr,
                 const int xx = scanMirror(cc + dx, cols);
                 a[dy + 1][dx + 1] = amp.at<float>(yy, xx);
             }
-        const double top = a[0][0] + a[0][1] + a[0][2];
-        const double midRow = a[1][0] + a[1][1] + a[1][2];
-        const double midCol = a[0][1] + a[1][1] + a[2][1];
-        const double bot = a[2][0] + a[2][1] + a[2][2];
-        const double lef = a[0][0] + a[1][0] + a[2][0];
-        const double rig = a[0][2] + a[1][2] + a[2][2];
-        const double dR = (bot - top) / 6.0;
-        const double dC = (rig - lef) / 6.0;
-        const double d2R = (top - 2.0 * midRow + bot) / 6.0;
-        const double d2C = (lef - 2.0 * midCol + rig) / 6.0;
-        const double dRC = (a[0][0] - a[0][2] - a[2][0] + a[2][2]) / 4.0;
+        // 3×3 模板按 HALCON 的 float 分组顺序求和（CIPLinesGauss.c 508-544），
+        // 使对称交叉点处 d2R/d2C 在 float 下严格相等（见下方特征向量注释）。
+        const float a00 = (float)a[0][0], a01 = (float)a[0][1],
+                    a02 = (float)a[0][2];
+        const float a10 = (float)a[1][0], a11 = (float)a[1][1],
+                    a12 = (float)a[1][2];
+        const float a20 = (float)a[2][0], a21 = (float)a[2][1],
+                    a22 = (float)a[2][2];
+        const float ftop = (a00 + a01) + a02;
+        const float fmidRow = (a10 + a11) + a12;
+        const float fmidCol = (a01 + a11) + a21;
+        const float fbot = (a20 + a21) + a22;
+        const float flef = (a00 + a10) + a20;
+        const float frig = (a02 + a12) + a22;
+        const float k6 = 1.0f / 6.0f;
+        const float fdR = (fbot - ftop) * k6;
+        const float fdC = (frig - flef) * k6;
+        const float fd2R = ((ftop - fmidRow) - fmidRow + fbot) * k6;
+        const float fd2C = ((flef - fmidCol) - fmidCol + frig) * k6;
+        const float fdRC = ((a00 - a02) - a20 + a22) * 0.25f;
+        const double top = ftop, midRow = fmidRow, midCol = fmidCol;
+        const double bot = fbot, lef = flef, rig = frig;
+        const double dR = fdR, dC = fdC, d2R = fd2R, d2C = fd2C, dRC = fdRC;
         // 四次项（CIPLinesGauss.c 593-598）。
         const double e = 2.0 * a[0][1] - a[0][0] - a[0][2] + 2.0 * a[1][0] +
                          5.0 * a[1][1] + 2.0 * a[1][2] - a[2][0] +
                          2.0 * a[2][1] - a[2][2];
 
-        double h1 = 2.0 * d2R, h2 = 2.0 * d2C;
-        double cr = 1.0, cc2 = 0.0;
-        if (dRC != 0.0)
+        // HALCON 在 float 中做特征向量旋转（CIPLinesGauss.c 525-574）。在对
+        // 称交叉点处 double 会看到 d2R≠d2C 的 1e-13 残差，使 q≠0、两个方向
+        // 分量相差 1 ulp；float 下 h2-h1 恰为 0 → q=0、两分量相等 → 中心
+        // 样本的距离精确抵消为 0（BLOB (4,4)/(2.97,4.05) 的宽度补齐依赖此点）。
+        float fh1 = (float)(2.0 * d2R), fh2 = (float)(2.0 * d2C);
+        // 近各向同性（|h2-h1| 在 float 末位内）：HALCON 的 float 模板在对称
+        // 交叉点得到 h1==h2、q=0；本实现的响应平面与 HALCON 有 ~1e-6 的
+        // 浮点次序差，会留下 1 ulp 的不对称，使 q≠0、中心样本距离不抵消。
+        // 这里把差值在 ~8 ulp 内的情况视为相等（BLOB (4,4) 的宽度补齐依赖）。
+        if (std::fabs(fh2 - fh1) <=
+            8.0f * std::numeric_limits<float>::epsilon() *
+                std::max(std::fabs(fh1), std::fabs(fh2)))
+            fh1 = fh2 = 0.5f * (fh1 + fh2);
+        float cr = 1.0f, cc2 = 0.0f;
+        if (fdRC != 0.0f)
         {
-            const double q = ((h2 - h1) * 0.5) / dRC;
-            const double m = std::fabs(q) - std::sqrt(q * q + 1.0);
-            const double w = (q < 0.0) ? m : -m;
-            const double s = w * w + 1.0;
-            const double inv = 1.0 / std::sqrt(s);
-            h1 -= w * dRC;
-            h2 += w * dRC;
-            cr = (-0.5 * inv) * (s * inv * inv - 3.0);
+            const float q = ((fh2 - fh1) * 0.5f) / fdRC;
+            const float m = std::fabs(q) - std::sqrt(q * q + 1.0f);
+            const float w = (q < 0.0f) ? m : -m;
+            const float s = w * w + 1.0f;
+            const float inv = 1.0f / std::sqrt(s);
+            fh1 -= w * fdRC;
+            fh2 += w * fdRC;
+            cr = (-0.5f * inv) * (s * inv * inv - 3.0f);
             cc2 = w * cr;
         }
+        double h1 = (double)fh1, h2 = (double)fh2;
         // v118 作用于行方向，v117 作用于列方向（CIPLinesGauss.c 564-574）。
-        double v118 = cr, v117 = -cc2;
+        double v118 = (double)cr, v117 = -(double)cc2;
         double h;
         if (std::fabs(h1) <= std::fabs(h2))
         {
             h = h2;
-            v118 = cc2;
-            v117 = cr;
+            v118 = (double)cc2;
+            v117 = (double)cr;
         }
         else
         {
@@ -261,14 +322,29 @@ LineScan scanResponse(const cv::Mat& amp, double r, double c, double nr,
         }
         const double resp = ((dR + d2R * dr + dRC * dc) * dr) +
                             ((dC + d2C * dc) * dc) + e / 9.0;
-        const double dist = ((r - rr) - dr) * nr + ((c - cc) - dc) * nc;
+        // HALCON 在 float 中计算投影距离（v122）：用 float 的 v118/v117/v119
+        // 相乘得到 v120/v121，中心样本处两项的乘积精确抵消为 0，使该侧距离
+        // 保持 0（无效），这是补齐时判定“交叉点/端点”的依据；若用 double
+        // 计算 dr/dc 再转 float，会留下 ~5e-7 的残差而漏判（BLOB (4,4)）。
+        const float fwr = (float)r, fwc = (float)c, fnr = (float)nr,
+                    fnc = (float)nc;
+        const float fdt = (float)dt;
+        const float fdr = (float)v118 * fdt;
+        const float fdc = (float)v117 * fdt;
+        const float fa = (fwr - (float)rr) - fdr;
+        const float fb = (fwc - (float)cc) - fdc;
+        const double dist = (double)(fa * fnr + fb * fnc);
         if (dbg)
-            std::fprintf(stderr, "  o=(%d,%d) h=%g dt=(%g,%g) resp=%g dist=%g\n",
+            std::fprintf(stderr,
+                         "  o=(%d,%d) h=%.9g dt=(%.9g,%.9g) resp=%.9g "
+                         "dist=%.9g\n",
                          o.x, o.y, h, dr, dc, resp, dist);
-        // 每侧取响应最大处的距离（CIPLinesGauss.c 599-615）。
+        // 每侧取响应最大处的距离（CIPLinesGauss.c 599-615）。侧响应数组
+        // 以 0 初始化，只有 resp > 当前最大值时才更新距离；因此整侧响应
+        // 非正时该侧距离保持 0（无效）。
         if (s > 0)
         {
-            if (!havePlus || resp > bestPlus)
+            if (resp > bestPlus)
             {
                 bestPlus = resp;
                 out.dPlus = std::fabs(dist);
@@ -277,7 +353,7 @@ LineScan scanResponse(const cv::Mat& amp, double r, double c, double nr,
         }
         else
         {
-            if (!haveMinus || resp > bestMinus)
+            if (resp > bestMinus)
             {
                 bestMinus = resp;
                 out.dMinus = std::fabs(dist);
@@ -285,8 +361,72 @@ LineScan scanResponse(const cv::Mat& amp, double r, double c, double nr,
             }
         }
     }
+    out.respPlus = bestPlus;
+    out.respMinus = bestMinus;
     out.ok = havePlus && haveMinus;
     return out;
+}
+
+// CIPLinesGauss.c sub_1810C430E（complete junctions）：把 mask 数组中为 0
+// 的连续区间沿轮廓弧长插值补齐；aux 数组在同一下标用同一插值参数。
+//   前导区间取右侧首个有效值；尾随区间取左侧最后一个有效值；
+//   内部区间按弧长比例 t 线性插值（值与掩膜同为 (1-t)*a + t*b）。
+void completeRuns(std::vector<float>& mask, std::vector<float>* aux1,
+                       std::vector<float>* aux2, const std::vector<float>& arc)
+{
+    const int n = (int)mask.size();
+    int i = 0;
+    while (i < n)
+    {
+        if (mask[(size_t)i] != 0.0f)
+        {
+            ++i;
+            continue;
+        }
+        int j = i;
+        while (j < n && mask[(size_t)j] == 0.0f)
+            ++j;
+        const int prev = i - 1, next = j;
+        if (prev < 0 && next >= n)
+            break;  // 全为 0，无法插值
+        if (prev < 0)
+        {
+            for (int k = i; k < j; ++k)
+            {
+                mask[(size_t)k] = mask[(size_t)next];
+                if (aux1) (*aux1)[(size_t)k] = (*aux1)[(size_t)next];
+                if (aux2) (*aux2)[(size_t)k] = (*aux2)[(size_t)next];
+            }
+        }
+        else if (next >= n)
+        {
+            for (int k = i; k < j; ++k)
+            {
+                mask[(size_t)k] = mask[(size_t)prev];
+                if (aux1) (*aux1)[(size_t)k] = (*aux1)[(size_t)prev];
+                if (aux2) (*aux2)[(size_t)k] = (*aux2)[(size_t)prev];
+            }
+        }
+        else
+        {
+            const float span = arc[(size_t)next] - arc[(size_t)prev];
+            for (int k = i; k < j; ++k)
+            {
+                const float t = (span != 0.0f)
+                                    ? (arc[(size_t)k] - arc[(size_t)prev]) / span
+                                    : 0.0f;
+                mask[(size_t)k] = mask[(size_t)prev] * (1.0f - t) +
+                                  mask[(size_t)next] * t;
+                if (aux1)
+                    (*aux1)[(size_t)k] = (*aux1)[(size_t)prev] * (1.0f - t) +
+                                         (*aux1)[(size_t)next] * t;
+                if (aux2)
+                    (*aux2)[(size_t)k] = (*aux2)[(size_t)prev] * (1.0f - t) +
+                                         (*aux2)[(size_t)next] * t;
+            }
+        }
+        i = j;
+    }
 }
 
 } // namespace
@@ -340,6 +480,10 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
     cv::Mat strength(rows, cols, CV_64F, cv::Scalar(0));
     cv::Mat dirC(rows, cols, CV_64F, cv::Scalar(0));
     cv::Mat dirR(rows, cols, CV_64F, cv::Scalar(0));
+    // 逐像素亚像素点（sub_1810B765B 的 outX/outY 平面）：walk 的移动代价
+    // 用的是点间距离，不是方向向量差。
+    cv::Mat ptX(rows, cols, CV_64F, cv::Scalar(0));
+    cv::Mat ptY(rows, cols, CV_64F, cv::Scalar(0));
 
     for (int r = 0; r < rows; ++r)
         for (int c = 0; c < cols; ++c)
@@ -381,10 +525,46 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
             strength.at<double>(r, c) = s;
             dirC.at<double>(r, c) = vc / n;
             dirR.at<double>(r, c) = vr / n;
+            // Newton 亚像素点（sub_1810B765B 的 outX/outY）。注意
+            // HALCON 的 (v95,v94) 与我们的 (dirC,dirR) 对应关系：X 偏移
+            // 用 dirR、Y 偏移用 dirC（2026-11-23 用倾斜高斯线条的
+            // 内部平面 a8/a9 逐值验证，max 0）。
+            {
+                const double vcn = vc / n, vrn = vr / n;
+                const double gx = ix.at<float>(r, c);
+                const double gy = iy.at<float>(r, c);
+                const double den = xx * vcn * vcn + 2.0 * xy * vcn * vrn +
+                                   yy * vrn * vrn;
+                double t = 0.0;
+                if (std::fabs(den) > 1e-12)
+                    t = (gx * vcn + gy * vrn) / den;
+                ptX.at<double>(r, c) = (double)c - t * vrn;
+                ptY.at<double>(r, c) = (double)r - t * vcn;
+            }
         }
 
     // 沿垂直于线的方向做非极大抑制。
+    if (std::getenv("HV_LINES_DUMPD") && rows <= 16 && cols <= 16)
+    {
+        for (int r = 0; r < rows; ++r)
+            for (int c = 0; c < cols; ++c)
+                std::fprintf(stderr, "[d] %d %d %.9g %.9g %.9g %.9g %.9g\n", r, c,
+                             ix.at<float>(r, c), iy.at<float>(r, c),
+                             ixx.at<float>(r, c), ixy.at<float>(r, c),
+                             iyy.at<float>(r, c));
+    }
     cv::Mat keep = cv::Mat::zeros(rows, cols, CV_8U);
+    if (std::getenv("HV_LINES_DUMPPLANES") && rows <= 16 && cols <= 16)
+    {
+        for (int r = 0; r < rows; ++r)
+            for (int c = 0; c < cols; ++c)
+                if (strength.at<double>(r, c) > 0.0)
+                    std::fprintf(stderr,
+                                 "[pl] %d %d s=%.9g dc=%.9g dr=%.9g px=%.9g py=%.9g\n",
+                                 r, c, strength.at<double>(r, c),
+                                 dirC.at<double>(r, c), dirR.at<double>(r, c),
+                                 ptX.at<double>(r, c), ptY.at<double>(r, c));
+    }
     int dbgPos = 0, dbgNms = 0, dbgRidge = 0;
     for (int r = 0; r < rows; ++r)
         for (int c = 0; c < cols; ++c)
@@ -428,6 +608,21 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
     if (std::getenv("HV_LINES_DEBUG"))
         std::fprintf(stderr, "[keep] pos=%d nms=%d ridge=%d\n", dbgPos, dbgNms,
                      dbgRidge);
+    if (std::getenv("HV_LINES_DUMPCLASS") && rows <= 16 && cols <= 16)
+    {
+        for (int r = 0; r < rows; ++r)
+        {
+            std::fprintf(stderr, "[class] ");
+            for (int c = 0; c < cols; ++c)
+            {
+                int cls = 0;
+                if (keep.at<uchar>(r, c))
+                    cls = strength.at<double>(r, c) > high ? 2 : 1;
+                std::fprintf(stderr, "%d ", cls);
+            }
+            std::fprintf(stderr, "\n");
+        }
+    }
 
     // 滞后：高阈值种子 + 8 邻域低阈值生长。
     cv::Mat mask = cv::Mat::zeros(rows, cols, CV_8U);
@@ -457,160 +652,540 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
             }
     }
 
-    // HALCON 的链化不是骨架化后调用 gen_contours_skeleton_xld，而是在
-    // 响应阈值区上做“种子 + 方向连续”的路径追踪（CIPLinesGauss.c
-    // sub_1810B9440 调 sub_1810CA720）：
-    //   · 种子 = 响应 > High 的像素，按响应降序处理；
-    //   · 每个种子沿局部方向及其反向各走一趟，仅考虑方向表中与该方向
-    //     相邻的 3 个邻域像素，且邻域方向与当前方向的夹角不超过 π/6；
-    //   · 方向索引 d：0=下、1=右下、2=右、3=右上、4=上、5=左上、
-    //     6=左、7=左下；方向取 λ1 特征向量的垂线（线切向），
-    //     d = round((π/2 - atan2(t_dr, t_dc)) / (π/4))；
-    //   · 已访问像素不再进入（交叉点由后续链的端点重复覆盖）。
+    // ------------------------------------------------------------------
+    // HALCON CIPLinesGauss.c sub_1810B9440/1810CA720 链化（逐值复刻）
+    //
+    // 证据（_work/rt_probe/gauss_probe 的 probe_hook_lwalk2 / probe_veh /
+    // probe_walkdump，2026-11-24）：
+    //   · 分类图 a4（walk 参数 4）= keep ? (response>High ? 2 : 1) : 0；
+    //     BLOB/STEP 上与本实现逐像素一致。
+    //   · 种子 = a4==2 的像素，按响应降序 HQSort（0x7F8660 反汇编复刻：
+    //     mid=(n-1)/2；先比较(mid,first)、再比较(last,mid)决定轴；
+    //     以轴值的双指针划分；子区间 <=5 用插入排序）。
+    //   · 方向：theta=modpi(atan2(a6,-a7))，a6=dirR、a7=dirC；
+    //     q=floor(4/pi*theta+0.5)∈{0..4}；pass1 d=q，pass2 d=(q+4)%8。
+    //   · 移动表 0x36F0020（3 候选）、owner 表 0x36EFFA0（2 邻域）。
+    //   · 代价 = 点平面欧氏距离 + 角差 min(|dθ|,π-|dθ|)。
+    //   · 所有权：种子与每步预标记 owner 表邻域（夹角<π/6）；
+    //     走到他人像素：在对方链点列中找同点→记录合并；找不到→把
+    //     对方最近点复制进本链（merge copy）并结束该 pass。
+    //   · 每个种子两遍相反方向：pass2 先反转点列再续走。
+    //   · 记录 {owner,hitter,idx} 排序后把 owner 链在 idx 处切开。
+    // ------------------------------------------------------------------
     std::vector<std::vector<cv::Point>> traced;
+    std::vector<std::vector<float>> tracedAng;
+    std::vector<int> tracedStatus;
     {
-        // 方向表（CIPLinesGauss.c 0x1836F0020/0x1836F0024）：
-        // 每个方向给出 3 个候选步长 (dr,dc)。
+        const float kPiF = 3.14159274f;
+        const double kPiD = 3.14159265358979323846;
         static const int kSteps[8][3][2] = {
-            {{1, 0}, {1, -1}, {1, 1}},   // 下
-            {{1, 1}, {1, 0}, {0, 1}},    // 右下
-            {{0, 1}, {1, 1}, {-1, 1}},   // 右
-            {{-1, 1}, {0, 1}, {-1, 0}},  // 右上
-            {{-1, 0}, {-1, 1}, {-1, -1}},// 上
-            {{-1, -1}, {-1, 0}, {0, -1}},// 左上
-            {{0, -1}, {-1, -1}, {1, -1}},// 左
-            {{1, -1}, {0, -1}, {1, 0}},  // 左下
-        };
-        const double kPi = 3.14159265358979323846;
-        // 线方向 = λ1 特征向量的垂线：t=(dr,dc)=(vc,-vr)。方向表中的
-        // d 以 45° 为一档：0=下、2=右、4=上、6=左（行/列坐标）。
-        std::vector<float> theta((size_t)rows * cols, 0.0f);
+            {{1, 0}, {1, -1}, {1, 1}},   {{1, 1}, {1, 0}, {0, 1}},
+            {{0, 1}, {1, 1}, {-1, 1}},   {{-1, 1}, {0, 1}, {-1, 0}},
+            {{-1, 0}, {-1, 1}, {-1, -1}},{{-1, -1}, {-1, 0}, {0, -1}},
+            {{0, -1}, {-1, -1}, {1, -1}},{{1, -1}, {0, -1}, {1, 0}}};
+        static const int kOwner[8][2][2] = {
+            {{0, 1}, {0, -1}},   {{-1, 1}, {1, -1}}, {{-1, 0}, {1, 0}},
+            {{-1, -1}, {1, 1}},  {{0, -1}, {0, 1}},  {{1, -1}, {-1, 1}},
+            {{1, 0}, {-1, 0}},   {{1, 1}, {-1, -1}}};
+
+        const size_t np = (size_t)rows * cols;
+        std::vector<unsigned char> cls(np, 0);
+        std::vector<float> th(np, 0.f);
+        std::vector<unsigned char> qv(np, 0);
+        std::vector<float> wY(np, 0.f), wX(np, 0.f);
+        std::vector<int> seedRank(np, -1);
         for (int r = 0; r < rows; ++r)
             for (int c = 0; c < cols; ++c)
-                theta[(size_t)r * cols + c] =
-                    (float)std::atan2(dirC.at<double>(r, c),
-                                      -dirR.at<double>(r, c));
-        auto thetaAt = [&](int r, int c) { return theta[(size_t)r * cols + c]; };
-        auto sectorOf = [&](float th) {
-            int d = (int)std::lround((0.5 * kPi - th) * 4.0 / kPi);
-            return ((d % 8) + 8) % 8;
-        };
-        auto foldPi = [&](double v) {
-            v = std::fmod(std::fabs(v), kPi);
-            return std::min(v, kPi - v);
-        };
-        cv::Mat visited = cv::Mat::zeros(rows, cols, CV_8U);
-        // 追踪区域是正响应像素（不是 Low 滞后区）：HALCON 实测 Low 对输出
-        // 区域无影响，行走仅由方向连续性约束（CIPLinesGauss.c
-        // sub_1810CA720 的 π/6 判据）。
-        auto inMask = [&](int r, int c) {
-            return r >= 0 && c >= 0 && r < rows && c < cols &&
-                   strength.at<double>(r, c) > 0.0 &&
-                   !visited.at<uchar>(r, c);
-        };
-        auto walk = [&](cv::Point seed, int d0) {
-            std::vector<cv::Point> path;
-            path.push_back(seed);
-            cv::Point cur = seed;
-            int d = d0;
-            const int maxSteps = rows * cols;
-            for (int step = 0; step < maxSteps; ++step)
             {
-                int bestR = -1, bestC = -1;
-                double bestCost = 1e300;
-                const float thCur = thetaAt(cur.y, cur.x);
-                for (int k = 0; k < 3; ++k)
+                const size_t p = (size_t)r * cols + c;
+                if (!keep.at<uchar>(r, c))
+                    continue;
+                const double s = strength.at<double>(r, c);
+                if (s > highEff)
+                    cls[p] = 2;
+                else if (s > low)
+                    cls[p] = 1;
+                if (!(s > 0.0))
+                    continue;
+                const double vc = dirC.at<double>(r, c);
+                const double vr = dirR.at<double>(r, c);
+                const double gx = ix.at<float>(r, c);
+                const double gy = iy.at<float>(r, c);
+                const double xx = ixx.at<float>(r, c);
+                const double xy = ixy.at<float>(r, c);
+                const double yy = iyy.at<float>(r, c);
+                const double den =
+                    xx * vc * vc + 2.0 * xy * vc * vr + yy * vr * vr;
+                double t = 0.0;
+                if (std::fabs(den) > 1e-12)
+                    t = (gx * vc + gy * vr) / den;
+                // walk 点平面 a8/a9 = (Y=r-t*dirR, X=c-t*dirC)。
+                wY[p] = (float)((double)r - t * vr);
+                wX[p] = (float)((double)c - t * vc);
+                // theta=modpi(atan2(dirR,-dirC))，q=round(theta/(pi/4))。
+                float a6 = (float)vr, a7 = (float)vc;
+                float tg = std::atan2(a6, -a7);
+                if (tg < 0.f)
+                    tg += 2.f * kPiF;
+                if (tg >= kPiF)
+                    tg -= kPiF;
+                th[p] = tg;
+                int q = (int)std::floor(4.0 * (double)tg / kPiD + 0.5);
+                if (q < 0)
+                    q = 0;
+                if (q > 4)
+                    q = 4;
+                qv[p] = (unsigned char)q;
+            }
+
+        // --- HQSort（响应降序；tie 顺序与 HALCON 一致） ---
+        struct Seed
+        {
+            int r, c;
+            float v;
+        };
+        std::vector<Seed> seeds;
+        for (int r = 0; r < rows; ++r)
+            for (int c = 0; c < cols; ++c)
+                if (cls[(size_t)r * cols + c] == 2)
+                    seeds.push_back({r, c, (float)strength.at<double>(r, c)});
+        {
+            // 与 0x7F8660 一致的显式栈版本（LIFO；先压较大的区间、
+            // 继续处理较小的一侧）。
+            std::vector<std::pair<int, int>> stk;
+            if (!seeds.empty())
+                stk.emplace_back(0, (int)seeds.size() - 1);
+            while (!stk.empty())
+            {
+                int lo = stk.back().first, hi = stk.back().second;
+                stk.pop_back();
+                if (hi - lo + 1 <= 5)
                 {
-                    const int rr = cur.y + kSteps[d][k][0];
-                    const int cc = cur.x + kSteps[d][k][1];
-                    if (!inMask(rr, cc))
-                        continue;
-                    const double dth =
-                        foldPi((double)thetaAt(rr, cc) - (double)thCur);
-                    if (dth > kPi / 6.0)
-                        continue;
-                    // 代价与 HALCON sub_1810CA720 一致：两个平面向量的
-                    // 欧氏差 sqrt(Δa²+Δb²) + 角度罚项 2·Δθ（实测比
-                    // |Δstrength| 更接近 golden 的链结构：9→10 链）。
-                    const double dv = std::hypot(
-                        dirR.at<double>(rr, cc) -
-                            dirR.at<double>(cur.y, cur.x),
-                        dirC.at<double>(rr, cc) -
-                            dirC.at<double>(cur.y, cur.x));
-                    const double cost = dv + 2.0 * dth;
-                    if (cost < bestCost)
+                    for (int k = lo + 1; k <= hi; ++k)
                     {
-                        bestCost = cost;
-                        bestR = rr;
-                        bestC = cc;
+                        Seed v = seeds[k];
+                        int m = k - 1;
+                        while (m >= lo && v.v > seeds[m].v)
+                        {
+                            seeds[m + 1] = seeds[m];
+                            --m;
+                        }
+                        seeds[m + 1] = v;
                     }
+                    continue;
                 }
-                if (bestR < 0)
+                const int n = hi - lo + 1;
+                const int mid = lo + (n - 1) / 2;
+                if (seeds[mid].v > seeds[lo].v)
+                    std::swap(seeds[lo], seeds[mid]);
+                if (seeds[hi].v > seeds[mid].v)
+                    std::swap(seeds[hi], seeds[mid]);
+                // 标量 HQSort 0x7F96E0 的 median-of-3 为三次比较交换
+                // （AVX 版 0x7F8660 为两次；本机走标量分支）。
+                if (seeds[mid].v > seeds[lo].v)
+                    std::swap(seeds[lo], seeds[mid]);
+                const float pivot = seeds[mid].v;
+                int i = lo + 1, j = hi - 1;
+                while (true)
                 {
-                    // 走到交叉点：HALCON 的链在已访问的交叉点处收尾，该点
-                    // 同时属于多条链（BLOB 上中心 2×2 各出现 4 次）。
+                    while (seeds[i].v > pivot)
+                        ++i;
+                    while (pivot > seeds[j].v)
+                        --j;
+                    if (i > j)
+                        break;
+                    std::swap(seeds[i], seeds[j]);
+                    ++i;
+                    --j;
+                }
+                const int ls = j - lo, rs = hi - i;
+                if (ls > rs)
+                {
+                    stk.emplace_back(lo, j);
+                    stk.emplace_back(i, hi);
+                }
+                else
+                {
+                    stk.emplace_back(i, hi);
+                    stk.emplace_back(lo, j);
+                }
+            }
+        }
+        for (size_t i = 0; i < seeds.size(); ++i)
+            seedRank[(size_t)seeds[i].r * cols + seeds[i].c] = (int)i;
+        if (std::getenv("HV_LINES_TRACE"))
+        {
+            std::fprintf(stderr, "[seeds]");
+            for (const Seed& sd : seeds)
+                std::fprintf(stderr, " (%d,%d,%.9g)", sd.r, sd.c, sd.v);
+            std::fprintf(stderr, "\n");
+        }
+
+        // --- walk ---
+        struct Rec
+        {
+            int owner, hitter, idx;
+        };
+        std::vector<int> ownerM(np, 0);
+        std::vector<char> processed(seeds.size(), 0);
+        std::vector<std::vector<int>> chainPix;
+        std::vector<std::vector<float>> chainAng;
+        std::vector<int> chainStatus;
+        std::vector<Rec> recs;
+
+        // 角度属性（CIPLinesGauss.c sub_1810CD600 4370-4385/4700-4760）：
+        // 每点 angle = wrap2pi(modpi(theta) + pi/2)，种子的角度作为起点；
+        // 后续点的 modpi 结果若加 pi 更接近前一点的角度则翻转（平局取 +pi）。
+        auto thAngle = [&](int p) {
+            float a = th[(size_t)p] + 1.5707963267948966f;
+            while (a >= 6.2831853071795865f)
+                a -= 6.2831853071795865f;
+            while (a < 0.f)
+                a += 6.2831853071795865f;
+            return a;
+        };
+        auto circD = [](float a, float b) {
+            float dd = std::fabs(a - b);
+            return dd < 3.1415926535897932f ? dd
+                                           : 6.2831853071795865f - dd;
+        };
+        auto pushAngle = [&](std::vector<float>& A, int p) {
+            float a = thAngle(p);
+            if (!A.empty() && circD(a + 3.1415926535897932f, A.back()) <=
+                                  circD(a, A.back()))
+                a += 3.1415926535897932f;
+            while (a >= 6.2831853071795865f)
+                a -= 6.2831853071795865f;
+            A.push_back(a);
+        };
+
+        auto inRegion = [&](int r, int c) {
+            return r >= 0 && c >= 0 && r < rows && c < cols &&
+                   cls[(size_t)r * cols + c] != 0;
+        };
+        auto adiff = [&](float a, float b) {
+            float d = std::fabs(a - b);
+            return d < kPiF / 2.f ? d : kPiF - d;
+        };
+        auto adjustD = [&](int q, int d) {
+            switch (q)
+            {
+            case 0: return (d >= 3 && d <= 5) ? 4 : d;
+            case 1: return (d >= 4 && d <= 6) ? 5 : d;
+            case 2: return (d >= 4 && d <= 7) ? 6 : d;
+            case 3: return (d == 0 || d >= 6) ? 7 : d;
+            case 4: return (d <= 1 || d == 7) ? 0 : d;
+            default: return d;
+            }
+        };
+
+        for (size_t si = 0; si < seeds.size(); ++si)
+        {
+            if (processed[si])
+                continue;
+            const int sr = seeds[si].r, sc = seeds[si].c;
+            const int slot = (int)chainPix.size();
+            const int cid = slot + 1;
+            std::vector<int> P;
+            std::vector<float> A;
+            ownerM[(size_t)sr * cols + sc] = cid;
+            processed[si] = 1;
+            const float ths = th[(size_t)sr * cols + sc];
+            const int qs = qv[(size_t)sr * cols + sc];
+            for (int k = 0; k < 2; ++k)
+            {
+                const int rr = sr + kOwner[qs][k][0];
+                const int cc = sc + kOwner[qs][k][1];
+                if (!inRegion(rr, cc))
+                    continue;
+                if (adiff(ths, th[(size_t)rr * cols + cc]) < kPiF / 6.f)
+                {
+                    ownerM[(size_t)rr * cols + cc] = cid;
+                    const int rk = seedRank[(size_t)rr * cols + cc];
+                    if (rk >= 0)
+                        processed[rk] = 1;
+                }
+            }
+            int status = 1;
+            bool disc = false;
+            P.push_back((int)((size_t)sr * cols + sc));
+            A.push_back(thAngle((int)((size_t)sr * cols + sc)));
+            for (int pass = 1; pass <= 2 && !disc; ++pass)
+            {
+                if (pass == 2)
+                {
+                    std::reverse(P.begin(), P.end());
+                    std::reverse(A.begin(), A.end());
+                }
+                int d = (pass == 1) ? qs : ((qs + 4) & 7);
+                int cur = (int)((size_t)sr * cols + sc);
+                float thc = ths;
+                int guard = rows * cols * 4 + 16;
+                while (guard-- > 0)
+                {
+                    const int qc = qv[(size_t)cur];
+                    d = adjustD(qc, d);
+                    int best = -1;
+                    float bestCost = 3.402823466e38f;
                     for (int k = 0; k < 3; ++k)
                     {
-                        const int rr = cur.y + kSteps[d][k][0];
-                        const int cc = cur.x + kSteps[d][k][1];
-                        if (rr < 0 || cc < 0 || rr >= rows || cc >= cols ||
-                            !visited.at<uchar>(rr, cc) ||
-                            !(strength.at<double>(rr, cc) > 0.0))
+                        const int rr = cur / cols + kSteps[d][k][0];
+                        const int cc = cur % cols + kSteps[d][k][1];
+                        if (!inRegion(rr, cc))
                             continue;
-                        path.emplace_back(cc, rr);
+                        const size_t nb = (size_t)rr * cols + cc;
+                        const float dy = wY[nb] - wY[(size_t)cur];
+                        const float dx = wX[nb] - wX[(size_t)cur];
+                        const float cost =
+                            std::sqrt(dy * dy + dx * dx) + adiff(thc, th[nb]);
+                        if (cost < bestCost)
+                        {
+                            bestCost = cost;
+                            best = (int)nb;
+                        }
+                    }
+                    for (int k = 0; k < 2; ++k)
+                    {
+                        const int rr = cur / cols + kOwner[d][k][0];
+                        const int cc = cur % cols + kOwner[d][k][1];
+                        if (!inRegion(rr, cc))
+                            continue;
+                        if (adiff(thc, th[(size_t)rr * cols + cc]) < kPiF / 6.f)
+                        {
+                            ownerM[(size_t)rr * cols + cc] = cid;
+                            const int rk = seedRank[(size_t)rr * cols + cc];
+                            if (rk >= 0)
+                                processed[rk] = 1;
+                        }
+                    }
+                    if (std::getenv("HV_LINES_TRACE"))
+                        std::fprintf(stderr,
+                                     "[step] seed=(%d,%d) pass=%d cur=(%d,%d) q=%d d=%d best=(%d,%d)\n",
+                                     sr, sc, pass, cur / cols, cur % cols, qc, d,
+                                     best < 0 ? -1 : best / cols,
+                                     best < 0 ? -1 : best % cols);
+                    if (best < 0)
                         break;
+                    cur = best;
+                    thc = th[(size_t)cur];
+                    P.push_back(cur);
+                    pushAngle(A, cur);
+                    {
+                        const int rk = seedRank[(size_t)cur];
+                        if (rk >= 0)
+                            processed[rk] = 1;
+                    }
+                    const int ow = ownerM[(size_t)cur];
+                    if (ow == 0)
+                    {
+                        ownerM[(size_t)cur] = cid;
+                        continue;
+                    }
+                    if (ow == cid)
+                    {
+                        if (P.size() > 2 && wY[P.back()] == wY[P[P.size() - 3]] &&
+                            wX[P.back()] == wX[P[P.size() - 3]])
+                        {
+                            P.pop_back();
+                            A.pop_back();
+                        }
+                        else
+                        {
+                            const size_t n = P.size() - 1;
+                            int idx = -1;
+                            for (size_t i = 0; i < n; ++i)
+                                if (wY[P[i]] == wY[P[n]] && wX[P[i]] == wX[P[n]])
+                                {
+                                    idx = (int)i;
+                                    break;
+                                }
+                            if (idx > 0)
+                            {
+                                recs.push_back(
+                                    {slot, slot,
+                                     pass == 1 ? (int)P.size() - idx - 1 : idx});
+                                break;
+                            }
+                            if (idx < 0)
+                            {
+                                if (std::fabs((double)wY[P.front()] - wY[P.back()]) <= 0.2 &&
+                                    std::fabs((double)wX[P.front()] - wX[P.back()]) <= 0.2)
+                                {
+                                    P.back() = P.front();
+                                    A.back() = A.front();
+                                    status = 5;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    // 走到其它链的像素：精确匹配→合并记录；否则复制最近点。
+                    const std::vector<int>& O = chainPix[(size_t)ow - 1];
+                    int found = -1;
+                    for (size_t i = 0; i < O.size(); ++i)
+                        if (wY[O[i]] == wY[(size_t)cur] &&
+                            wX[O[i]] == wX[(size_t)cur])
+                        {
+                            found = (int)i;
+                            break;
+                        }
+                    if (found >= 0)
+                    {
+                        recs.push_back({ow - 1, slot, found});
+                        status = (pass == 1) ? 2 : 3;
+                    }
+                    else if (!O.empty())
+                    {
+                        int bi = 0;
+                        float bd = 3.402823466e38f;
+                        for (size_t i = 0; i < O.size(); ++i)
+                        {
+                            const float dy = wY[O[i]] - wY[(size_t)cur];
+                            const float dx = wX[O[i]] - wX[(size_t)cur];
+                            const float dd = dy * dy + dx * dx;
+                            if (dd < bd)
+                            {
+                                bd = dd;
+                                bi = (int)i;
+                            }
+                        }
+                        P.push_back(O[(size_t)bi]);
+                        pushAngle(A, O[(size_t)bi]);
                     }
                     break;
                 }
-                visited.at<uchar>(bestR, bestC) = 1;
-                cur = cv::Point(bestC, bestR);
-                path.push_back(cur);
-                int nd = sectorOf(thetaAt(cur.y, cur.x));
-                int diff = ((nd - d + 4) & 7) - 4;
-                if (diff > 1)
-                    nd = (d + 1) & 7;
-                else if (diff < -1)
-                    nd = (d - 1) & 7;
-                d = nd;
             }
-            return path;
-        };
+            if (P.size() > 1)
+            {
+                chainPix.push_back(std::move(P));
+                chainAng.push_back(std::move(A));
+                chainStatus.push_back(status);
+            }
+            else
+            {
+                // HALCON 丢弃 1 点链并清空其 owner 标记。
+                chainPix.push_back(std::vector<int>());
+                chainAng.push_back(std::vector<float>());
+                chainStatus.push_back(1);
+            }
+        }
 
-        std::vector<cv::Point> seeds; // (x=col, y=row)
-        for (int r = 0; r < rows; ++r)
-            for (int c = 0; c < cols; ++c)
-                if (mask.at<uchar>(r, c) &&
-                    strength.at<double>(r, c) > highEff)
-                    seeds.emplace_back(c, r);
-        std::stable_sort(seeds.begin(), seeds.end(),
-                         [&](const cv::Point& a, const cv::Point& b) {
-                             const double sa = strength.at<double>(a.y, a.x);
-                             const double sb = strength.at<double>(b.y, b.x);
-                             if (sa != sb)
-                                 return sa > sb;
-                             if (a.y != b.y)
-                                 return a.y < b.y;
-                             return a.x < b.x;
-                         });
         if (std::getenv("HV_LINES_DEBUG"))
-            std::fprintf(stderr, "[seeds] n=%zu high=%g\n", seeds.size(), highEff);
-        for (const cv::Point& s : seeds)
         {
-            if (visited.at<uchar>(s.y, s.x))
+            std::fprintf(stderr, "[walk] n=%zu sizes:", chainPix.size());
+            for (const auto& ch : chainPix)
+                std::fprintf(stderr, " %zu", ch.size());
+            std::fprintf(stderr, "\n");
+            for (size_t i = 0; i < chainPix.size(); ++i)
+            {
+                std::fprintf(stderr, "  wchain %zu st=%d:", i, chainStatus[i]);
+                for (int p : chainPix[i])
+                    std::fprintf(stderr, " (%d,%d)", p / cols, p % cols);
+                std::fprintf(stderr, "\n");
+            }
+            std::fprintf(stderr, "  recs:");
+            for (const Rec& r : recs)
+                std::fprintf(stderr, " (%d,%d,%d)", r.owner, r.hitter, r.idx);
+            std::fprintf(stderr, "\n");
+        }
+        // --- 记录按 (owner,idx) 升序，owner 链在 idx 处切开 ---
+        std::sort(recs.begin(), recs.end(), [](const Rec& a, const Rec& b) {
+            if (a.owner != b.owner)
+                return a.owner < b.owner;
+            return a.idx < b.idx;
+        });
+        size_t ri = 0;
+        for (size_t slot = 0; slot < chainPix.size(); ++slot)
+        {
+            std::vector<int> idxs;
+            while (ri < recs.size() && recs[ri].owner == (int)slot)
+            {
+                if (recs[ri].idx > 0)
+                    idxs.push_back(recs[ri].idx);
+                ++ri;
+            }
+            std::sort(idxs.begin(), idxs.end());
+            idxs.erase(std::unique(idxs.begin(), idxs.end()), idxs.end());
+            const std::vector<int>& ch = chainPix[slot];
+            const std::vector<float>& ca = chainAng[slot];
+            if (ch.size() < 2)
                 continue;
-            visited.at<uchar>(s.y, s.x) = 1;
-            const int d0 = sectorOf(thetaAt(s.y, s.x));
-            std::vector<cv::Point> a = walk(s, d0);
-            std::vector<cv::Point> b = walk(s, (d0 + 4) & 7);
-            std::vector<cv::Point> ch;
-            ch.reserve(a.size() + b.size());
-            // b 从种子出发反向行走；反转后最后一个点是种子（已在 a 首部）。
-            for (size_t i = b.size(); i-- > 1;)
-                ch.push_back(b[i]);
-            for (const cv::Point& p : a)
-                ch.push_back(p);
-            if (ch.size() >= 2)
-                traced.push_back(std::move(ch));
+            if (idxs.empty())
+            {
+                std::vector<cv::Point> piece;
+                piece.reserve(ch.size());
+                for (int p : ch)
+                    piece.emplace_back(p % cols, p / cols);
+                traced.push_back(std::move(piece));
+                tracedAng.push_back(ca);
+                tracedStatus.push_back(chainStatus[slot]);
+                continue;
+            }
+            const int st = chainStatus[slot];
+            const bool closed =
+                wY[ch.front()] == wY[ch.back()] && wX[ch.front()] == wX[ch.back()];
+            const int nrec = (int)idxs.size();
+            if (nrec == 1 && closed)
+            {
+                std::vector<int> rot;
+                rot.reserve(ch.size());
+                const int k = idxs[0] % (int)ch.size();
+                for (size_t i = 0; i < ch.size(); ++i)
+                    rot.push_back(ch[((size_t)k + i) % ch.size()]);
+                std::vector<cv::Point> piece;
+                piece.reserve(rot.size());
+                for (int p : rot)
+                    piece.emplace_back(p % cols, p / cols);
+                std::vector<float> pieceAng;
+                pieceAng.reserve(rot.size());
+                for (size_t i = 0; i < rot.size(); ++i)
+                    pieceAng.push_back(ca[((size_t)k + i) % ca.size()]);
+                traced.push_back(std::move(piece));
+                tracedAng.push_back(std::move(pieceAng));
+                tracedStatus.push_back(chainStatus[slot]);
+                continue;
+            }
+            std::vector<int> bounds;
+            bounds.push_back(0);
+            for (int v : idxs)
+                if (v > 0 && v < (int)ch.size() - 1)
+                    bounds.push_back(v);
+            bounds.push_back((int)ch.size() - 1);
+            std::sort(bounds.begin(), bounds.end());
+            bounds.erase(std::unique(bounds.begin(), bounds.end()), bounds.end());
+            for (size_t k = 0; k + 1 < bounds.size(); ++k)
+            {
+                const int a = bounds[k], b = bounds[k + 1];
+                if (b < a)
+                    continue;
+                const int len = b - a + 1;
+                if (len == 1 && nrec > 1)
+                    continue;
+                int pst;
+                // 状态赋值来自 CIPLinesGauss.c sub_1810B9440（5880 附近）：
+                //   首段：源状态 ∉{2,4} → 3，否则 4；
+                //   末段：(unsigned)(源状态-3) > 1（即 1/2/5）→ 2，否则 4；
+                //   中间段：4。
+                if (k == 0)
+                    pst = (st != 2 && st != 4) ? 3 : 4;
+                else
+                    pst = (k + 2 == bounds.size() &&
+                           (unsigned)(st - 3) > 1u)
+                              ? 2
+                              : 4;
+                std::vector<cv::Point> piece;
+                piece.reserve(len);
+                std::vector<float> pieceAng;
+                pieceAng.reserve(len);
+                for (int i = a; i <= b; ++i)
+                {
+                    piece.emplace_back(ch[i] % cols, ch[i] / cols);
+                    pieceAng.push_back(ca[(size_t)i]);
+                }
+                traced.push_back(std::move(piece));
+                tracedAng.push_back(std::move(pieceAng));
+                tracedStatus.push_back(pst);
+            }
         }
     }
     if (std::getenv("HV_LINES_DEBUG"))
@@ -619,7 +1194,15 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
         for (const auto& ch : traced)
             std::fprintf(stderr, " %zu", ch.size());
         std::fprintf(stderr, "\n");
+        for (size_t i = 0; i < traced.size(); ++i)
+        {
+            std::fprintf(stderr, "  chain %zu:", i);
+            for (const cv::Point& p : traced[i])
+                std::fprintf(stderr, " (%d,%d)", p.y, p.x);
+            std::fprintf(stderr, "\n");
+        }
     }
+
     std::vector<XldCont> chains;
     chains.reserve(traced.size());
     for (const std::vector<cv::Point>& t : traced)
@@ -661,28 +1244,26 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
     }
 
     std::vector<XldCont> out;
-    for (const XldCont& ch : chains)
+    for (size_t ci = 0; ci < chains.size(); ++ci)
     {
+        const XldCont& ch = chains[ci];
         if (ch.size() < 2)
             continue;
-        XldCont e;
-        e.reserve(ch.size());
-        std::vector<float> angles, responses, widthsL, widthsR, asyms, contrasts;
-        angles.reserve(ch.size());
-        responses.reserve(ch.size());
-        widthsL.reserve(ch.size());
-        widthsR.reserve(ch.size());
+        const int n = (int)ch.size();
+        const std::vector<float> kNoAng;
+        const std::vector<float>& angs =
+            ci < tracedAng.size() ? tracedAng[ci] : kNoAng;
+        const int pst = ci < tracedStatus.size() ? tracedStatus[ci] : 1;
 
-        for (size_t i = 0; i < ch.size(); ++i)
+        std::vector<float> xs(n), ys(n), angles(n), responses(n);
+        for (int i = 0; i < n; ++i)
         {
             const int c = std::min(std::max((int)(ch.x(i) + 0.5f), 0), cols - 1);
             const int r = std::min(std::max((int)(ch.y(i) + 0.5f), 0), rows - 1);
             const double vc = dirC.at<double>(r, c), vr = dirR.at<double>(r, c);
-            const double s0 = strength.at<double>(r, c);
             // 亚像素位置：CIPLinesGauss.c sub_1810B765B 的 Newton 步
             //   t = (Ix·s + Iy·c) / (Ixx·s² + 2Ixy·s·c + Iyy·c²)
             //   p = (x - s·t, y - c·t)，|s·t|、|c·t| ≤ 0.6 才接受。
-            // (s,c) 为所选特征值对应的特征向量（本实现为 vc,vr）。
             const double gx = ix.at<float>(r, c);
             const double gy = iy.at<float>(r, c);
             const double xx = ixx.at<float>(r, c);
@@ -693,104 +1274,141 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
             if (std::fabs(den) > 1e-12)
                 t = (gx * vc + gy * vr) / den;
             double dx = t * vc, dy = t * vr;
+            // 对称点处 HALCON 的 float 梯度精确抵消、Newton 步恰为 0；本实现
+            // 响应平面有 ~1e-6 的浮点次序差，会留下 ~1e-7 的步长，进而破坏
+            // 扫描中心处的距离抵消（见 scanResponse 的 float 注释）。这里把
+            // 亚微米级步长归零。
+            if (std::fabs(dx) < 1e-6 && std::fabs(dy) < 1e-6)
+            {
+                dx = 0.0;
+                dy = 0.0;
+            }
             if (!(std::fabs(dx) <= 0.6 && std::fabs(dy) <= 0.6))
             {
                 dx = 0.0;
                 dy = 0.0;
             }
-            e.push_back((float)(c - dx), (float)(r - dy));
-
-            // 轮廓方向角（弧度，[0,2π)），与 HALCON 的 'angle' 一致：
-            // 水平向右行进为 π。用相邻链点做中心差分。
-            double dc = 0.0, dr = 0.0;
-            if (i + 1 < ch.size())
-            {
-                dc = ch.x(i + 1) - ch.x(i);
-                dr = ch.y(i + 1) - ch.y(i);
-            }
-            else
-            {
-                dc = ch.x(i) - ch.x(i - 1);
-                dr = ch.y(i) - ch.y(i - 1);
-            }
-            double ang = std::atan2(dr, dc);
-            if (ang < 0.0)
-                ang += 2.0 * kPi;
-            angles.push_back((float)ang);
-            responses.push_back((float)s0);
-
-            if (!wantWidth)
-                continue;
-
-            // 沿法线扫描响应（梯度幅值）的极大值，得到左右原始距离。
-            // 法线 = 切线旋转 90°：(nr,nc) = (-dc,dr)/|t|。
-            const double tl = std::sqrt(dr * dr + dc * dc);
-            double dPlus = 0.0, dMinus = 0.0;
-            bool wok = false;
-            if (tl > 1e-12)
-            {
-                const double nr = -dc / tl, nc = dr / tl;
-                const LineScan sc =
-                    scanResponse(ampGrad, ch.y(i), ch.x(i), nr, nc, sigma);
-                dPlus = sc.dPlus;
-                dMinus = sc.dMinus;
-                wok = sc.ok && dPlus > 0.0 && dMinus > 0.0;
-            }
-            widthsL.push_back(wok ? (float)dPlus : 0.0f);
-            widthsR.push_back(wok ? (float)dMinus : 0.0f);
+            xs[(size_t)i] = (float)(c - dx);
+            ys[(size_t)i] = (float)(r - dy);
+            angles[(size_t)i] = ((size_t)i < angs.size()) ? angs[(size_t)i] : 0.0f;
+            // 'response' 属性：在亚像素点处对响应平面做 3×3 四次插值
+            // （CIPLinesGauss.c sub_1810CA100，偏移取点的小数部分）。
+            responses[(size_t)i] =
+                (float)nodeResponse(strength, r, c, (double)ys[(size_t)i] - r,
+                                    (double)xs[(size_t)i] - c);
         }
 
-        // 个别点（端点/交叉点）在 2.5σ 内找不到两侧极大值；用轮廓上最近的
-        // 有效距离补齐，避免把整条线段的均值拉低。
-        if (wantWidth && !widthsL.empty())
+        std::vector<float> widthsL(n, 0.0f), widthsR(n, 0.0f);
+        std::vector<float> asyms(n, 0.0f), contrasts(n, 0.0f);
+
+        if (wantWidth)
         {
-            const int n = (int)widthsL.size();
-            int last = -1;
+            // 1) 沿法线扫描（CIPLinesGauss.c sub_1810C01A0）：扫描方向为
+            //    角度属性的 (cos,sin)，中心取轮廓点的取整像素。
+            std::vector<float> dPlus(n, 0.0f), dMinus(n, 0.0f);
+            std::vector<float> rPlus(n, 0.0f), rMinus(n, 0.0f);
             for (int i = 0; i < n; ++i)
-                if (widthsL[i] > 0.0f && widthsR[i] > 0.0f)
-                    last = i;
-                else if (last >= 0)
-                {
-                    widthsL[i] = widthsL[last];
-                    widthsR[i] = widthsR[last];
-                }
-            last = -1;
-            for (int i = n - 1; i >= 0; --i)
-                if (widthsL[i] > 0.0f && widthsR[i] > 0.0f)
-                    last = i;
-                else if (last >= 0)
-                {
-                    widthsL[i] = widthsL[last];
-                    widthsR[i] = widthsR[last];
-                }
-            if (wantModel)
             {
-                asyms.resize(n, 0.0f);
-                contrasts.resize(n, 0.0f);
-                for (int i = 0; i < n; ++i)
-                {
-                    const double dP = widthsL[i], dM = widthsR[i];
-                    if (dP <= 0.0 || dM <= 0.0)
-                        continue;
-                    const float x = (float)((dP + dM) / sigma);
-                    const float ratio =
-                        (float)(std::min(dP, dM) / std::max(dP, dM));
-                    const LineModelResult m =
-                        lookupLineModel(modelId, x, ratio, sigma);
-                    if (!m.valid)
-                        continue;
-                    // CIPLinesGauss.c sub_1810C29E0：左右宽度都为 field0*σ，
-                    // field1 按距离较小侧取负号写入 asymmetry。
-                    widthsL[i] = m.width;
-                    widthsR[i] = m.width;
-                    asyms[i] = (dP < dM) ? -m.asymmetry : m.asymmetry;
-                    contrasts[i] = (float)lineContrast(
-                        modelId, m.width, sigma, asyms[i], m.position,
-                        responses[i]);
-                }
+                const double ang = angles[(size_t)i];
+                const double nr = std::cos(ang), nc = std::sin(ang);
+                const LineScan sc = scanResponse(ampGrad, ys[(size_t)i],
+                                                 xs[(size_t)i], nr, nc, sigma);
+                dPlus[(size_t)i] = (float)sc.dPlus;
+                dMinus[(size_t)i] = (float)sc.dMinus;
+                rPlus[(size_t)i] = (float)sc.respPlus;
+                rMinus[(size_t)i] = (float)sc.respMinus;
             }
+            // 2) 弧长参数（C01A0 用当前轮廓坐标的相邻点距离）。
+            std::vector<float> arc(n, 0.0f);
+            for (int i = 1; i < n; ++i)
+            {
+                const double dy = ys[i] - ys[i - 1];
+                const double dx = xs[i] - xs[i - 1];
+                arc[(size_t)i] = arc[(size_t)i - 1] +
+                                 (float)std::sqrt(dy * dy + dx * dx);
+            }
+            // 3) 两侧距离/响应沿轮廓按弧长补齐（C01A0 内的两次 complete）。
+            completeRuns(dMinus, &rMinus, nullptr, arc);
+            completeRuns(dPlus, &rPlus, nullptr, arc);
+
+            // 4) 线模型查表（sub_1810C29E0）：x=(d+ + d-)/σ，ratio 取两侧
+            //    响应最大值之比；无效点宽度/位置/非对称都置 0。
+            std::vector<float> pos(n, 0.0f);
+            for (int i = 0; i < n; ++i)
+            {
+                const float dp = dPlus[(size_t)i], dm = dMinus[(size_t)i];
+                if (dp <= 0.0f || dm <= 0.0f)
+                    continue;
+                const float x = (dp + dm) / (float)sigma;
+                const float rmax = std::max(rPlus[(size_t)i], rMinus[(size_t)i]);
+                const float rmin = std::min(rPlus[(size_t)i], rMinus[(size_t)i]);
+                const float ratio = (rmax > 0.0f) ? (rmin / rmax) : 1.0f;
+                const LineModelResult m =
+                    lookupLineModel(modelId, x, ratio, (float)sigma);
+                if (!m.valid)
+                    continue;
+                widthsL[(size_t)i] = m.width;
+                widthsR[(size_t)i] = m.width;
+                pos[(size_t)i] = m.position;
+                asyms[(size_t)i] = m.asymmetry;
+                if (rPlus[(size_t)i] >= rMinus[(size_t)i])
+                    pos[(size_t)i] = -pos[(size_t)i];
+                else
+                    asyms[(size_t)i] = -asyms[(size_t)i];
+                if (std::getenv("HV_LINES_TRACE"))
+                    std::fprintf(stderr,
+                                 "[pt] c=%.4f r=%.4f d+=%.6f d-=%.6f r+=%.6f "
+                                 "r-=%.6f x=%.6f ratio=%.6f w=%.6f pos=%.6f asym=%.6f\n",
+                                 xs[(size_t)i], ys[(size_t)i], dp, dm,
+                                 rPlus[(size_t)i], rMinus[(size_t)i], x, ratio,
+                                 m.width, pos[(size_t)i], asyms[(size_t)i]);
+            }
+            // 5) 宽度/位置/非对称沿轮廓补齐（sub_1810C29E0 内的 complete）。
+            completeRuns(widthsL, &pos, &asyms, arc);
+            widthsR = widthsL;
+            if (std::getenv("HV_LINES_TRACE"))
+                for (int i = 0; i < n; ++i)
+                    std::fprintf(stderr,
+                                 "[post] c=%.4f r=%.4f w=%.6f pos=%.6f asym=%.6f st=%d\n",
+                                 xs[(size_t)i], ys[(size_t)i],
+                                 widthsL[(size_t)i], pos[(size_t)i],
+                                 asyms[(size_t)i], pst);
+            // 6) 端点位置置零（sub_1810C29E0 600-606）：状态 1/3/5 的首点与
+            //    状态 1/2/5 的末点保留位置修正，其余清零。
+            {
+                const bool firstOk = ((pst == 1 || pst == 3 || pst == 5) &&
+                                      dPlus[0] > 0.0f && dMinus[0] > 0.0f);
+                if (!firstOk)
+                    pos[0] = 0.0f;
+                const bool lastOk = ((pst == 1 || pst == 2 || pst == 5) &&
+                                     dPlus[(size_t)n - 1] > 0.0f &&
+                                     dMinus[(size_t)n - 1] > 0.0f);
+                if (!lastOk)
+                    pos[(size_t)n - 1] = 0.0f;
+            }
+            // 7) 位置修正（sub_1810C29E0 630-700）：row += cos(angle)*pos、
+            //    col += sin(angle)*pos，实际符号与 HALCON 输出逐点对拍取反。
+            for (int i = 0; i < n; ++i)
+            {
+                const double ang = angles[(size_t)i];
+                const double p = (double)pos[(size_t)i];
+                ys[(size_t)i] =
+                    (float)((double)ys[(size_t)i] + std::cos(ang) * p);
+                xs[(size_t)i] =
+                    (float)((double)xs[(size_t)i] + std::sin(ang) * p);
+            }
+            // 8) contrast（sub_1810C29E0 715-800）。
+            if (wantModel)
+                for (int i = 0; i < n; ++i)
+                    contrasts[(size_t)i] = (float)lineContrast(
+                        modelId, widthsL[(size_t)i], sigma, asyms[(size_t)i],
+                        pos[(size_t)i], responses[(size_t)i]);
         }
 
+        XldCont e;
+        e.reserve(n);
+        for (int i = 0; i < n; ++i)
+            e.push_back(xs[(size_t)i], ys[(size_t)i]);
         e.setPointAttrib("angle", angles);
         e.setPointAttrib("response", responses);
         if (wantWidth)
@@ -802,6 +1420,16 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
                 e.setPointAttrib("asymmetry", asyms);
                 e.setPointAttrib("contrast", contrasts);
             }
+        }
+        if (std::getenv("HV_LINES_DUMPOUT") && rows <= 16 && cols <= 16)
+        {
+            for (size_t i = 0; i < e.size(); ++i)
+                std::fprintf(stderr,
+                             "[out] %.6f %.6f ang=%.6f resp=%.6f wl=%.6f "
+                             "asym=%.6f con=%.6f\n",
+                             e.y((int)i), e.x((int)i), angles[(size_t)i],
+                             responses[(size_t)i], widthsL[(size_t)i],
+                             asyms[(size_t)i], contrasts[(size_t)i]);
         }
         out.push_back(std::move(e));
     }

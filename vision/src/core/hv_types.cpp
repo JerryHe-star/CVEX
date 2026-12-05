@@ -1,4 +1,5 @@
 #include "hv_types.h"
+#include "buffer_pool.h"
 
 #include <algorithm>
 #include <cmath>
@@ -624,6 +625,7 @@ int pixelTypeCvType(PixelType type) noexcept
 Image Image::create(PixelType type, int width, int height, bool zeroInit)
 {
     checkDim(width, height, "Image::create");
+    ensureImageBufferPool();
     Image img;
     img.type_ = type;
     switch (type)

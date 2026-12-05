@@ -9,7 +9,8 @@ add_executable(vision_tests
     core_types_test.cpp
     region_test.cpp
     region_ops2_test.cpp
-    region_contour_test.cpp)
+    region_contour_test.cpp
+    bench_cli.cpp)
 
 target_include_directories(vision_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(vision_tests PRIVATE vision_core)

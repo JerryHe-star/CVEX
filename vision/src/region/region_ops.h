@@ -29,7 +29,13 @@ namespace hv {
 
 /// HALCON connection：按 connectivity（4/8，默认 8）拆分连通分量。
 /// 空 region 返回空数组。
-std::vector<Region> connection(const Region& region, int connectivity = 8);
+///
+/// maxConnection 对应 HALCON 的 set_system('max_connection', Num)：
+/// Num>0 时最多返回 Num 个分量，取**行优先连接顺序的前 Num 个**
+/// （不是按面积挑选）。证据（probe_maxconn，4 个分量 A/B/C/D，
+/// 面积 4/2/2/1）：mc=2 返回 A,B；mc=3 返回 A,B,C；mc=0 返回全部。
+std::vector<Region> connection(const Region& region, int connectivity = 8,
+                               int maxConnection = 0);
 
 /// HALCON union1：所有输入 region 的并集。空输入返回空 Region。
 Region union1(const std::vector<Region>& regions);

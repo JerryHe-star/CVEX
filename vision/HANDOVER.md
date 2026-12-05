@@ -1,7 +1,8 @@
 # vision 项目交接文档（HALCON 20.11 算子复刻）
 
-> 最后更新：2026-11-15（本轮：HALCON XL 对照 + get_region_contour
-> 整段走 / boundary / skeleton / threshold 优化 + 全量回归与基准重测）
+> 最后更新：2026-11-29（本轮：edges_sub_pix 'shen' 改用真实的
+> Shen-Castan 递归指数滤波 + facet 选点，随机图 golden 纳入测试；
+> 详见 §11 与 doc/todo.md §F）
 > 代码根目录：`D:\Repos\ThirdParty\shape_based_matching\vision`
 > 反编译/探针资产：`D:\Repos\ThirdParty\rea\_work\`
 >
@@ -262,12 +263,16 @@ copy region_contour_golden.txt D:\Repos\ThirdParty\shape_based_matching\vision\t
 | Filters | `derivate_gauss`、`derivate_vector_field` | 既有分析文档 + 示例 |
 | 3D Reconstruction | `photometric_stereo`；`depth_from_focus`、`select_grayvalues_from_channels` | 既有分析文档 + 示例 |
 
-**尚未实现**（不要误认为已完成）：`gen_region_polygon_filled`、
-`sort_region`、`rank_region`、`expand_region`、`interjacent`、
-`partition_rectangle`、`select_shape_std`；`connection` 的
-`max_connection`；`region_features` 的 `neighborhood=4` 口径；
-XLD 侧 `gen_polygons_xld`、`split_contours_xld`、`select_contours_xld`、
-`smooth_contours_xld`。
+**尚未实现**（不要误认为已完成）：`gen_region_polygon_filled`；
+`region_features` 的 `neighborhood=4` 口径；`sort_region` 的并列键顺序
+（`'character'` 已实现，见 §11.7）；`select_shape_std` 的 `'rectangle2'`；
+`select_contours_xld` 的 `maximum_extent`；
+XLD 侧 `split_contours_xld`。
+
+**已实现**（同批，见 §11）：`sort_region`（6 点模式）、`rank_region`、
+`partition_rectangle`、`select_shape_std`（2 模式）、
+`select_contours_xld('contour_length')`、`smooth_contours_xld`、
+`gen_polygons_xld('ramer')`、`length_xld`。
 
 ### 2.2 精度对拍口径
 
@@ -413,8 +418,8 @@ bench_halconxl.exe bench_shapes.txt 5
 | 算子 | 实现 | 精度 | 速度（4.2 MP，单线程 vs XL 默认线程） |
 |---|---|---|---|
 | `distance_transform` | `hv::distanceTransform`（`src/region/distance_transform.*`） | 3 metric × 2 `Foreground` 共 **2304/2304** 值 + 9×9 单种子 **81/81** | city-block 14.3 vs 11.0 ms（**1.30×**）；chessboard 15.4 vs 12.9（**1.19×**）；octagonal 17.5 vs 16.7（**1.04×**） |
-| `estimate_noise` | `vision_matching` 的 `match::shapeMatch::EstimateNoise` | 四方法均已实现：`foerstner` / `immerkaer` 逐值（结构图+UNI/LOW；GAU 的 immerkaer 差 0.31%）；`least_squares` 纯噪声图 0.1–0.9%、结构带 4.1%；`mean` P10 逐值、P25 2.6%、P50 7.5% | foerstner 50.3 vs 49.7 ms（**1.01×**）；immerkaer 14.0 vs 5.1（**2.72×**） |
-| `edges_sub_pix` | `hv::edgesSubPix`（`src/filter/edges_sub_pix.*`），8 个 Filter 名称均可调用 | STEP 12 点：sobel/shen/mshen 逐点，其余 <5e-3 px；BLOB shen 1 链/21 点逐点；BLOB plain sobel 的 facet 精确路径（20 链/68 点）未实现 | 只有 XL：canny 34.4、sobel 22.0、deriche2 45.6、lanser2 48.2、shen 40.7 ms |
+| `estimate_noise` | `vision_matching` 的 `match::shapeMatch::EstimateNoise` | 四方法均已实现：`foerstner` 逐值；`immerkaer` 结构图/UNI/LOW 逐值（GAU 差 0.31%）；`least_squares` 结构带 P10 逐值、P25/P50 rel≤0.001（内部 worker 逐位验证；仅剩 amp 最后 3.7% 的 ±1）、纯噪声 ≤0.005；**`mean` 已逐值闭环（结构图 P10/25/50 rel=0.000，UNI/GAU/LOW 0.000–0.004）**：byte CD 表（45°=4/3）+ 导数轴递推/prologue + 选区 1px 裁剪 | foerstner 50.3 vs 49.7 ms（**1.01×**）；immerkaer 14.0 vs 5.1（**2.72×**） |
+| `edges_sub_pix` | `hv::edgesSubPix`（`src/filter/edges_sub_pix.*`），8 个 Filter 名称均可调用（2026-11-29：'shen' 已改用 Shen-Castan 递归指数滤波 g[d]=sign(d)E^(|d|-1)、s[d]=(1-E)²/(1+E)E^|d| + facet 选点，随机图 golden 4/4 为 1 链/16 点，位置误差 <=2.2e-2 px；'sobel_fast' 随机图 4/4 链数/点数/逐点坐标 <=2e-6 一致，仅开链方向归一到遍历歧义） | STEP 12 点：sobel/shen/mshen 逐点，其余 <5e-3 px；BLOB shen 1 链/21 点（同一圆环，循环对齐 <0.05 px）；随机图 shen 4 例 1 链/16 点（<=3e-2 px，含开口链方向归一化）；BLOB sobel_fast 1 链/13 点逐点逐序（<=2e-6）；BLOB plain sobel 的 facet 精确路径（20 链/68 点）未实现 | 只有 XL：canny 34.4、sobel 22.0、deriche2 45.6、lanser2 48.2、shen 40.7 ms |
 | `gen_contours_skeleton_xld` | `hv::genContoursSkeletonXld`（`src/region/contour_skeleton.*`） | T 形 3 条/32 点、`Length` 过滤；大/小 T 与 ops4 SKEL 逐点 | 未做 4.2 MP 计时；XL 3.77 ms（len=1） |
 
 `distance_transform` 的 octagonal 权重本轮已反推闭环（4 邻域 1、对角 2、
@@ -819,9 +824,9 @@ CONT 2000/2000、外轮廓像素集 2000/2000、distance_contour 2021/2021。
   5. 行内 run 多时 `pairBits`/span 查询用二分（一行几十个 run 的复杂形状）。
   基准集 300 个形状与 HALCON **逐点哈希 301/301 一致**
   （`bench_cont_probe` vs `bench_cont_vision`，行/列 FNV）。
-- 尚未实现：`gen_region_polygon_filled`、`sort_region`、
-  `rank_region`、`expand_region`、`interjacent`、`partition_rectangle`、
-  `select_shape_std`。
+- 尚未实现：`gen_region_polygon_filled`；`expand_region('region')` 重叠拆分；
+  `interjacent('mixed')`；
+  `sort_region` 的并列键顺序；`select_shape_std('rectangle2')`。
 - **已实现**（曾误记为未实现，别再重复做）：XLD `border`、`border_holes`、
   `gen_contour_region_xld` 三种模式全部已闭环。
 
@@ -926,9 +931,10 @@ CONT 2000/2000、外轮廓像素集 2000/2000、distance_contour 2021/2021。
 13. **`get_region_contour` 约 2.6×**（64–129 vs 23–25 µs/区域）：
    已从 bbox 位图改成 run 行索引 + 4 邻域状态机；后续可再按 HALCON
    的“逐行 run 起点/终点数组”重写，把 walking 也降成 O(run)。
-14. **轮廓/生成未实现部分**：`gen_region_polygon_filled`、`sort_region`、
-    `rank_region`、`expand_region`、`interjacent`、`partition_rectangle`、
-    `select_shape_std`。
+14. **轮廓/生成未实现部分**：`gen_region_polygon_filled`；
+    `expand_region` 的 Mode='region' 重叠拆分；
+    `interjacent('mixed')`；`sort_region` 的并列键顺序；
+    `select_shape_std('rectangle2')`；`split_contours_xld`。
 
 ---
 
@@ -1076,19 +1082,32 @@ CONT 2000/2000、外轮廓像素集 2000/2000、distance_contour 2021/2021。
     4 MP 上 city-block 1.30×、chessboard 1.19×、octagonal 1.04×（§2.5）。
 11b. [x] `edges_sub_pix`：已实现 `src/filter/edges_sub_pix.*`，8 个
     Filter 名称均可调用；STEP 12 点 sobel/shen/mshen 逐点、其余
-    <5e-3 px，BLOB shen 逐点。剩余：plain `'sobel'` 的
+    <5e-3 px，BLOB shen 逐点。`'shen'` 2026-11-29 已改为真实的
+    Shen-Castan 递归指数滤波（IPFFVShEFilter/IPFFVShSFilter，
+    xdest_fsize(3,mode) 权重；g/s 核经探针逐点拟合），随机图 golden
+    （tests/data/edges_rand_golden.txt）4/4 为 1 链/16 点、位置误差
+    <=2.2e-2 px；残差为振幅 uint2 量化的 ±1 与开链点序（测试对两方向
+    取较小误差）。`'sobel_fast'` 已完整复刻
+    （整数 Sobel÷4 → IPB3SobelXYNMS → IPThinning → HRLSeg 段级
+    High 过滤 → sub_180EB85A0 的 3×3 Newton 亚像素），BLOB 1 链/13 点
+    逐点逐序 <=2e-6；随机图 golden 4/4 链数/点数/逐点坐标 <=2e-6
+    （开链方向归一到遍历歧义）。剩余：plain `'sobel'` 的
     `IPEdgesSubPix + IPEdgesFacet` 精确路径（BLOB 20 链/68 点）。
 11c. [x] `gen_contours_skeleton_xld` 公开算子：已搬到
     `src/region/contour_skeleton.*`，shapeMatch 改为调用
     `hv::genContoursSkeletonXld`；ops4 SKEL 逐点。
 11d. [x] `estimate_noise` 的 `least_squares` / `mean`（mode 2/3）：
-    `least_squares` 按 `sub_18111A257` 校准（纯噪声 0.1–0.9%）；
-    `mean` P10 逐值、P25 2.6%、P50 7.5%（残差为内部 amp 的
-    边界 prologue/合入舍入）。
-12. 继续常用区域算子：`gen_region_polygon_filled`、`sort_region`、
-    `rank_region`、`expand_region`、`interjacent`、`partition_rectangle`、
-    `select_shape_std`；XLD `gen_polygons_xld`、`split_contours_xld`、
-    `select_contours_xld`、`smooth_contours_xld`。
+    `least_squares` 已按 `sub_18111A220` 逐指令复刻（3×3 平面拟合 +
+    m1b 选区 `amp<=round(low)` + 1px 裁剪），结构带 P10 逐值、
+    P25/P50 rel≤0.001；**`mean` 已逐值闭环**：
+    byte 图走 `IPFBVDEAmpPhi` 的 CD 表（flag≠0，45°=4/3）与导数轴
+    递推（`F/B` 状态 + αk<π 截断 prologue），选区在腐蚀前裁剪 1px；
+    结构图 P10/25/50 与 UNI/GAU/LOW 全部 rel≤0.004（多数 0.000）。
+12. 继续常用区域算子：`gen_region_polygon_filled`、`interjacent`、
+    `expand_region('region')`；XLD `split_contours_xld`
+    （`sort_region`/`rank_region`/`partition_rectangle`/`select_shape_std`/
+    `gen_polygons_xld`/`select_contours_xld`/`smooth_contours_xld`
+    已实现）。
 13. `max_connection`、`neighborhood=4` 对 `region_features` 的影响
     （目前固定 8）。
 14. 空输入/空 region 的全局系统参数语义（可选）。
@@ -1124,3 +1143,693 @@ CONT 2000/2000、外轮廓像素集 2000/2000、distance_contour 2021/2021。
 - [ ] `git diff` 只包含预期文件（本仓库可能不是 git repo，按实际检查）
 - [ ] 删除临时日志/损坏的探针文件
 - [ ] golden 数据与探针源码保持一致（重新生成后要 copy 到 `tests/data/`）
+
+---
+
+## 10. 2026-11-23 追加：HALCON 算子逐值进展
+
+### 已闭环（本轮/近期）
+- `estimate_noise`：`foerstner`/`immerkaer` 全部 golden 逐值（1e-6
+  断言）。关键修正：mode 0/1 先按灰度直方图选带（端箱计数比 >2 内移）
+  再 3×3 腐蚀；GAU 图带 [14,243]、N=3832 → immerkaer 37.692092614
+  = golden；foerstner seed 同区域。`least_squares`/`mean` 的 3×3
+  平面拟合、byte CD 表、导数轴递推、选区 1px 裁剪均已逐指令复刻，
+  剩余 ≤0.5% 仅来自 deriche2 amp 的内部滤波。
+- `smooth_image('deriche2')`：byte 随机图 0 失配；real 路径逐值
+  ≤1.53e-5（含首/末 2 行 +3.4% 边界增益）。
+- `smooth_image` real 扩展（2026-11-23）：`gauss` real 用未量化 double
+  高斯核，逐值 ≤1.53e-5；`deriche1` real 最大差 7.3e-3（~5e-5 相对，
+  集中在边界）；`deriche2` real 逐值 ≤1.53e-5。golden：
+  `tests/data/smooth_real_{gauss,der1,der2}_golden.txt`。
+- `edges_sub_pix('sobel_fast')` BLOB：1 链/13 点逐点逐序 ≤2e-6。
+- plain `sobel` facet 的点公式：44 个唯一点逐值（max 6.7e-7）；
+  但当前管线输出只覆盖其中 **32 个**（骨架链过滤漏掉 12 个分支点，
+  2026-11-28 实测），这是链化残余的量化。
+
+### 未闭环（按阻塞点）
+1. **内部 `IPFBVDEAmpPhi`**：hook 发现其入参 a2/a3 是预计算的 float
+   平面；**a3 = 我们的 gx（转置）逐值一致**，a2 仍未识别。该层阻塞
+   deriche2 amp 的 197/4096 ±1 → `least_squares`/`mean` 的最后残差。
+2. **链化时序**：`lines_gauss` 的 walk 使用 3 候选移动表（已确认与
+   我们的 kSteps 完全一致）+ 12 方向 owner/successor 表（0x36EFFA0，
+   已 dump）；golden BLOB 为 **14 链/44 点**（successor-map 原型可达
+   14 链/41 点，链长仍差）。需完整移植 `sub_1810CD600` 的
+   owner/rank/交点拼接（LABEL_229 的链拼接、短链剪枝）。
+3. **D 的 plain sobel 链化**：golden 20 链/68 点已完全分解为
+   12 段外弧 + 4 内侧边 + 4 对角臂；12 方向表在 theta=atan2(a,b)+
+   197.5° 偏移下覆盖全部 48 条 golden 边，但多出 34 条，需 walk 裁剪。
+4. `edges_sub_pix` 其余 filter（canny/deriche1/deriche2/lanser1/
+   lanser2）为近似，复杂图未逐链对拍。
+
+## 11. 2026-11-26 追加：sobel_amp / intensity / 性能 / lines_gauss float 复刻
+
+### 11.1 sobel_amp（`src/filter/sobel_amp.{h,cpp}`）
+- **支持输入**：byte / int2 / uint2 / real（HALCON 对 int1/int4 报 error
+  9001，本实现抛 invalid_argument）。输出类型：byte 的 x/y → int1、
+  其余 byte；int2/uint2 的 x/y → int2（gx>>2 饱和 [-32768,32767]）、
+  其余与输入同类型；real → real。
+- **Size 3**：gx/gy = 3×3 Sobel（mirror-101）。
+  - byte：x/y=(gx>>2) 饱和；sum_abs=(|gx|+|gy|)>>2；sum_sqrt=
+    `(int)(hypot+0.5)>>2`（2026-11-25 修正，旧实现 trunc(hypot/4) 只在
+    8 宽探针下无区分度）；thin_* = 可分 NMS（|gx| 沿列、|gy| 沿行），
+    比较/取值用原始幅值，输出 >>2。
+  - int2/uint2：x/y=(gx>>2) 饱和；sum_abs=(|gx|+|gy|)>>2；sum_sqrt=
+    `(int)(hypot+0.5)>>2`；thin_* 用 q(v)=(v+3)>>2 量化后做 NMS。
+  - real：x/y = 原始 gx/gy（**不除 4**）；sum_abs=(|gx|+|gy|)/4；
+    sum_sqrt=hypot/4；thin 用 |gx|/4 比较与输出。
+- **Size 5/7/9/11/13**（2026-11-25 闭环）：HALCON 参考手册的等价管线
+  `G=gauss_image(I,Size-2); E=sobel_amp(2G,FilterType,3)`。gauss_image 的
+  1D 整数核（分母 2 的幂）：
+  3:[247,530,247]/1024、5:[11,62,110,62,11]/256、
+  7:[19,57,111,138,111,57,19]/512、
+  9:[140,340,635,920,1050,…]/5120、
+  11:[420,900,1620,2440,3140,3440,…]/20480。
+  byte 走整幅 2D 求和后一次 floor(s/D²+0.5)；int2/uint2 走纵向+横向
+  两遍、每遍 floor(s/D+0.5)。整数类型把 ×2 折进宽中间量：
+  x/y=(2gx)>>2、sum_abs=(2|gx|+2|gy|)>>2、sum_sqrt=round(hypot(gx,gy))>>1、
+  thin 用 (2v)>>2（byte）/ ((2v+3)>>2)（16 位）；real 的 x/y 不乘 2、
+  幅度类乘 2（sum_abs=(|gx|+|gy|)/2）。
+- **golden**：`tests/data/sobel_types_golden.txt`（byte/int2/uint2/real ×
+  6 种 FilterType × Size 3/5/7/9/11/13 × 8×8/16×16/32×32）。整型全部
+  逐值；real+Size>3 为 float32 末位（≤2.5e-5 相对，测试容差 5e-5）。
+  已知残余：thin_* 的首/末行 HALCON 依赖越界读（UB），本实现 mirror-101，
+  golden 断言第 1..h-2 行。
+- 性能（9344×7000 byte，16 线程）：x/y/sum_abs/sum_sqrt 10–11 ms、
+  thin 12–13 ms（HALCON 17–94 ms）；实现要点：可分两阶段（每源行只做
+  一次横向预计算）、线程本地行缓冲、AVX2、`hv::Image` 输出缓冲池
+  （`src/core/buffer_pool.*`，默认 256MB，`HV_NO_BUFFER_POOL=1` 关闭）。
+- **注意**：byte sum_sqrt 的 SIMD 路径曾漏掉 `_mm256_packs_epi32` 的
+  lane 重排（0xD8），宽度 ≥16 时输出错位；已在 2026-11-25 修正。
+
+### 11.2 intensity（`src/region/intensity.{h,cpp}`）
+- Mean=Σv/n；Deviation=√(max(0,(Σv²−Σv·Mean)/n))（总体标准差）；n=0 →
+  (0,0)；多通道按通道。区域可越界（裁到图像域）。
+- 单通道快路径（免 `k % channels`），byte 用 AVX2（sad_epu8 求 Σv、
+  madd_epi16 求 Σv²）；新增多区域重载 `intensity(regions, image)`
+  （按区域并行，顺序与输入一致）。9344×7000 上 100 个矩形一次调用
+  2.9 ms（HALCON 7.3 ms）。
+- golden：`tests/data/sobel_intensity_golden.txt` 的 INTENSITY 段（含
+  越界/单点/空集），与 HALCON 差 ≤1e-12。
+
+### 11.3 基准工具
+`vision_tests bench [--w --h --iters --op all|sobel|intensity|file|alloc|
+copy|copy2|par] [--input 图片]`；`--op file` 在真实图上跑 6 种 sobel 与
+10×10=100 个矩形的 intensity（一次多区域调用 + 逐个循环对照）。
+`BENCH_THREADS` 可设线程数。HALCON 侧对照探针见
+`_work/rt_probe/gauss_probe/probe_bench_file.cpp`。
+
+### 11.4 lines_gauss 的 float 复刻（2026-11-26）
+- 扫描 `scanResponse` 的 3×3 模板改为 HALCON 的 **float 分组求和**
+  （`((top-mid)-mid+bot)` 等），特征向量旋转（q/w/s/inv/cr/cc2、h1/h2
+  更新）改为 float；8 ulp 内的 h1/h2 视为相等；亚微米 Newton 步归零。
+  效果：对称交叉点 (4,4) 中心样本的投影距离现在精确为 0（与 HALCON
+  一致），其余 42/44 点的位置/属性不变。
+- 剩余：BLOB 的 2 个属性点（(4,4)/(2.97,4.05)，width 2.451 vs 0.9379）
+  仍差；根因是 HALCON 在这两点的 d± 直接命中模型表 x≈2.15，而本实现的
+  d±=0 被 completeRuns 用邻居补齐。闭环需响应平面 a5 与 HALCON 逐位
+  一致（内部导数滤波器的 float 次序，尚未复刻）。
+
+### 11.5 partition_rectangle（2026-11-26）
+`hv::partitionRectangle`（`src/region/partition.{h,cpp}`，接入
+`vision_tests region` 的 `partition.*` golden）：
+- 以 region 包围盒为基准，**逐轴**判断：extent < 1.5·Size → 该轴不切；
+  否则 n = (int)(extent/Size + 0.5)；
+- 分界点 = 包围盒起点 + (int)(k·extent/n + 0.5)，末段终点取包围盒终点；
+- 每个网格单元与 region 求交，**空单元也输出**，行优先；
+- golden：`tests/data/partition_golden.txt`（L 形/正方形/偏移/单行 6 种
+  region × 23 组尺寸，逐 patch 逐 run 0 差异）。
+
+### 11.6 select_shape_std（部分，2026-11-26）
+`hv::selectShapeStd`（`src/region/select_shape_std.{h,cpp}`）：
+- `'max_area'`：返回面积最大者，并列取输入顺序第一个；
+- `'rectangle1'`：`100·area/rect > Percent`（严格；等号排除——fill=0.5 在
+  P=50、0.8 在 P=80、1.0 在 P=100 均排除），rect 为 smallest_rectangle1
+  面积；空 bbox 不通过；
+- `'rectangle2'`：未复刻（HALCON 内部的 rect2 与非凸区域的公开
+  smallest_rectangle2 不同，L 形内部等效面积 386 vs 公开栅格化 361），
+  抛 invalid_argument；
+- golden：`tests/data/select_shape_std_golden.txt`（5 种 region × 12 个
+  Percent × 2 模式 + 空 region，逐 run 0 差异）。
+
+### 11.7 sort_region（部分，2026-11-26）
+`hv::sortRegion`（`src/region/sort_region.{h,cpp}`）：
+- 参考点：first_point=(row1, 首个游程 cb)、last_point=(row2, **最后游程
+  cb**——实测列排序用 cb 而非文档所说的最高列 ce；5×101 块 + (1,50)
+  单点的列序按 cb 0<50 而非 ce 100>50)、upper_left/right/lower_left/right
+  = bbox 四角；
+- 'row' 先 row 后 col、'column' 先 col 后 row；'true' 递增、'false' 两个键
+  同时递减；空 region 剔除；golden 24 组合逐 run 0 差异（region 集无并列键）；
+- **'character'（2026-11-27 已实现）**：按“文本行”排序——'row' 下若两
+  region 的**行区间重叠 ≥2 像素**（min(row2)−max(row1)+1≥2）视为同一行，
+  比较首点 cb，否则比较 row1；'column' 对称（列重叠≥2 → 比 row1，否则
+  比 cb）；相等则稳定保持输入顺序。探针 `probe_sortchar2.cpp` 的 d 扫描
+  （3 行高：d=1 按列、d≥2 按行；9 行 vs 3 行容差 7）验证该阈值。
+  golden `tests/data/sort_region_character_golden.txt`（8 组布局整体平移
+  去重 → 32 region × 4 组合逐 run 0 差异）。
+- 残余：并列键顺序（HALCON 内部不稳定排序，全等键 n=2..9 的置换不规则，
+  需移植 HSort）；'character' 的 golden 已用平移布局规避并列键。
+
+### 11.8 rank_region（2026-11-26）
+`hv::rankRegion`（`src/region/rank_region.{h,cpp}`）：
+- Width/Height 规整：<3 → 3，偶数 → +1（探针 1/0/-1→3、2→3、4→5）；
+- 对平面上每个 (r,c≥0)：cnt = Height×Width 窗口内输入 region 像素数，
+  cnt ≥ Number 入选；Number ∈ [1, W·H]（越界 HALCON error 1303）；
+- 输出可含输入 region 外的像素（3×3、N=1 即 Chebyshev 膨胀），但坐标
+  裁剪到 ≥0（贴边 2×2 的 9×9 输出 bbox 从 (0,0) 起）；空 region → 空；
+- 实现：纵向滑窗（按行游程增量）+ 横向滑窗，纯整数；golden
+  `tests/data/rank_region_golden.txt`（7 region × 15 组参数，105 项逐 run
+  0 差异）。
+
+### 11.9 select_contours_xld（部分，2026-11-26）
+`hv::selectContoursXld`（`src/region/select_contours_xld.{h,cpp}`）：
+- 仅 `'contour_length'`：长度 = Σ 相邻点欧氏距离（`XldCont::length()`，
+  闭合含末→首），条件 `Min1 ≤ L ≤ Max1`（含端点）；Min1>Max1 抛异常
+  （对应 HALCON error 1303）；
+- golden `tests/data/select_contours_xld_golden.txt`（6 条轮廓 × 38 组区间
+  + 长度，44 项 0 差异）。
+- 2026-11-28：**direction / curvature / closed / open 已复刻**
+  （`select_contours_xld_features_golden.txt`，15 组 0 差异）：
+  direction = π−θ_TLS，dir/dir+π 任一落入窗口（端点包含、支持跨 2π）；
+  curvature mean=Σ|d|/n、std 为 |d| 的样本标准差，0/0 表示判据失效；
+  closed 首尾距≤Max1、open 首尾距>Min1，闭合轮廓首尾距按 0；
+  闭合轮廓回归追加首点。仅 maximum_extent 未复刻。
+- 同轮调研（未实现，已记 todo）：`gen_region_polygon_filled` 取整规则未解。
+- **`interjacent('border'/'medial_axis')`（2026-11-27 已实现）**：见 §11.16。
+- **`expand_region('image')`（2026-11-28）**：见 §11.15。
+
+### 11.10 length_xld / maximum_extent 调研（2026-11-26）
+- `hv::lengthXld`（`src/region/xld_features.{h,cpp}`）：逐轮廓弧长，与
+  `select_contours_xld('contour_length')` 同源，golden 逐项 ≤1e-9。
+- `maximum_extent` 调研：反编译 `HXLDSelectCont`（sub_182CECBD1，
+  CIPXLDCont.c:16993+）显示它维护 8 个极值索引 R13[0..7]，极值比较用
+  **截断整数坐标**（vcvttss2si）且严格越界才更新，最后对 R13[i] 与
+  R13[(i+3)%8] 调 euklid 取最大（Haralick 8 极值点）。但随机 11 点轮廓
+  的 HALCON 实测 3.064639 既不等于全点两两最大 3.639966，也不等于截断
+  极值两两最大 3.491481，R13 的更新语义未解出（反例已记 todo）。
+
+### 11.11 smooth_contours_xld（2026-11-26，已实现）
+`hv::smoothContoursXld`（`src/region/xld_features.{h,cpp}`）：
+- NumRegrPoints 必须为奇数且 ≥3（1/2/4 → error 1301）；
+- 半径 r=(k-1)/2；开轮廓窗口 [max(0,i-r), min(n-1,i+r)]；闭合轮廓按 n
+  取模环绕且 r 上限 (n-1)/2（n=4 的 k=5 与 k=3 输出相同、n=5/6 的
+  k=7 与 k=5 相同）；闭合输出末尾重复首点（n→n+1）；
+- 窗口内正交最小二乘拟合（θ=½·atan2(2Σuv, Σ(u²−v²))，均值 m），当前点
+  投影到过 m 的直线；
+- golden `tests/data/smooth_contours_xld_golden.txt`（7 种轮廓 × k=3/5/7，
+  17 项逐点 ≤1e-6；随机 10 条轮廓 × k=3/5/7 = 30 项另存
+  `smooth_contours_xld_random_golden.txt`，全过）。
+
+### 11.12 gen_polygons_xld('ramer')（2026-11-26，已实现）
+`hv::genPolygonsXld`（`src/region/xld_features.{h,cpp}`）：
+- Alpha 必须 > 0（0/-1 → error 1302）；距离为**到线段**的距离（投影落在
+  端点外时取端点距离；backtrack 探针 α=2.05 保留、2.3 合并）；
+- 每次取"首次达到最大距离"的点切分（并列取先出现的，tie/pentagon 探针）；
+  开放轮廓端点固定；1/2 点轮廓原样返回；
+- 闭合轮廓：先以首点 p0 的最远点（并列取先）作初始切分点，再对两段链
+  分别 RDP；输出点列以 p0 结尾（对应 HALCON npts=nseg+1）；
+- 实现注意：第二段链的 keep 数组按 x2 的绝对下标（0..n）索引，
+  rdpMark 写入绝对下标（早期按段内下标会漏点并越界）；
+- golden `tests/data/gen_polygons_xld_golden.txt`（生成器
+  `_work/rt_probe/gauss_probe/gen_polyapprox_golden.cpp`；10 种轮廓 ×
+  23 组 α，点数与点列逐项 ≤1e-6，23 项全 PASS）。
+
+### 11.13 facet 链化（2026-11-27 架构已解码）与 split_contours_xld（2026-11-26 调研）
+- **filter 映射**：`edges_sub_pix` 的 'sobel' 内部值 = **4**（facet 精确
+  路径），'sobel_fast' = **21**（fast 路径）；`create_shape_model` 的
+  `IPMatchShape.c:51613` 用 `IPEdgesSubPix(...,4,1.0,1.0,1.0,...)`
+  → 建模链路必经 facet。剩余缺口只在链化 `sub_180EA9FC0`（0x3ca0）。
+- **内部调用基建**：`HPGetComp` + `HPGetImage` 取内部图像结构
+  （低 32 位=type，[1]=data）；`DBFetchDRegion` 取内部 HrlRegion
+  （nRuns@+4、runs@+280）；`sub_181067680` 可按 RVA 调用成功（rc=2）
+  并 dump 5 平面。输入须为 real 图、区域先内缩 2px。探针
+  `_work/rt_probe/gauss_probe/probe_facet_planes.cpp`。
+- **链化常量表**（RVA 0x36E1ED0）：0.5/1/3/-1/FLT_MAX/9/π/2π/255/
+  65535/1.27324/π/2/π/6/0.6，与 |Δθ|<π/6、0.6 阈值一致。
+- **链化架构（2026-11-27）**：本机 CPU 掩码不全，走非 AVX2 的
+  `sub_180EC7660`（RVA 0xEC7660；钩子实测 0xEC3640 从未被调用）。
+  `sub_180EA9FC0` 先建分量表并排序，链化主体在 7660：
+  1) 分量 region 膨胀 7 + 裁剪，`IPFRLThresh(H, DBL_MAX)` 后
+     `HRLConnectedComponents`（8 连通）；
+  2) 每像素 24 字节记录 {r16,c16,double H,flag}，按 H 降序 `HQSort`
+     （comparator sub_180E96D20），写 4/8 字节 rank 映射；
+  3) 按 H 降序取种子；θ = atan2(o3,o2) 折叠 [0,π)；
+  4) 种子用 4 方向表（0x36E1D00，8 项 2 候选）连两端，
+     条件 |Δθ| < π/6；
+  5) 续走用 8 方向表（0x36E1D80，8 码 × 3 候选，主方向 45° 步进，
+     从 (1,0) 起逆时针）；code=round(4θ/π)∈0..4，按上一步方向重映到
+     0..7（0↔4、1↔5、2↔6、3↔7）；打分=距离+折叠角差，取最小；
+  6) 输出 `HAllocXLDCont` + row/col 4 字节拷贝，附 "angle"（θ+π/2
+     归一到 [0,2π)）与 "response" 属性；
+  7) 链尾对被链上点 3×3~5×5 邻域（reflect-101）清 H/rank。
+  未定：链缓冲的逐点追加在伪代码中不可见（只见 index 0 与反转/拷贝）、
+  `sub_180E96D20` 比较器、7660 的 a20 结构体（hook 实测
+  [0]=轮廓数组指针、[1]/[3] 含容量 100）。钩子探针
+  `_work/rt_probe/gauss_probe/probe_hook_chain.cpp` 首次调用参数正确
+  （a13/a14=12，a15/a16/a18=20/40/3 为 double），但 trampoline 对
+  首 12 字节含 RIP 相对指令的函数不可靠（后续重入参数为垃圾），
+  需要改用 VEH/硬件断点才能稳定取中间状态。
+- **split_contours_xld 阻塞**：HALCON 20.11 仅提供 legacy 原型，
+  C++ legacy 调用在本机无限挂起（probe_split.cpp，需 taskkill），
+  HDevEngine 路线 exit 127；语义无法取得，暂不复刻。
+
+### 11.15 expand_region（Mode='image'，2026-11-28）
+`hv::expandRegion`（`src/region/expand_region.{h,cpp}`）：
+- 域 = 所有输入 region ∪ ForbiddenArea 的 [0..maxRow2] × [0..maxCol2]
+  （探针：仅 2x2 区域时只向上/左扩张、右/下被域边界截断；加一面
+  (0,8)-(20,9) 的禁区墙后，向下可扩到 maxRow2=20）。
+- 每个输出 region_i = 域内、不在禁区、与 region_i 的 4 连通 BFS 距离
+  ≤ Iterations 的像素；冲突取距离更小者，距离相同取**下标更小**者
+  （tie3/vert2 探针）；BFS 不能穿过禁区（墙后像素不分配）。
+- Iterations=0 原样返回；负数 error 1301；'maximal' 迭代到收敛（域内全分配）；
+  空 region → 空输出且不参与域。
+- Mode='region'：官方文档明确“不扩张，只拆分重叠 region”。不重叠时输出=
+  输入（已实现）；重叠时抛异常。2026-11-28 调研：单步规则「独占部分 ∪
+  邻接独占部分的重叠像素（多 region 取小下标），其余丢弃」可解释
+  h1..h5/v1..v3/c1..c4，但随机用例 r6 的 4 个重叠像素全部被丢弃，
+  规则仍缺条件，未实现。
+- golden：`tests/data/expand_region_golden.txt`（8 组输入 × 23 CASE，含
+  maximal 与 region 无重叠）+ `tests/data/expand_region_random_golden.txt`
+  （随机 12 组，含重叠/禁区/2-4 个 region），生成器
+  `_work/rt_probe/gauss_probe/gen_expand_golden.cpp`、`gen_expand_rand.cpp`。
+- 2026-11-28：改为 HALCON 的**全局波前模型**（标签平面 i+1/-1 →
+  重叠释放为自由 → 行优先入队 → 下/左/右/上 先到先得、不覆盖），固定
+  23 组 + 随机 12 组共 35 组 golden 全部逐 run 一致。
+
+### 11.16 interjacent('border' / 'medial_axis')（2026-11-27）
+`hv::interjacent`（`src/region/interjacent.{h,cpp}`）：
+- HALCON 20.11 实测与文档不一致：n=1 时输出 = boundary(region,'inner')；
+  n≥2 时**只处理前 n-1 个**输入 region（最后一个被忽略），输出 =
+  skeleton(union1(boundary(r_i,'inner')))（5×5 方块各 12 像素，n=2/3/4
+  面积 12/24/36）。
+- 'medial_axis'：skeleton(complement(union1(Regions)))，complement 相对
+  **128×128 的 full 域** (0,0)-(127,127)；4 组探针面积/bbox 完全一致
+  （88/115/133/98/94）。该模式没有 n-1 现象（所有 region 都参与 union）。
+- 'mixed'：文档管线（erosion1 cross → union1 → complement → skeleton）
+  实测面积 108，而 interjacent('mixed') = 83，内部实现与文档不符，
+  未复刻，抛异常。
+- golden `tests/data/interjacent_golden.txt`（7 组输入 × border/medial_axis，
+  14 项）+ `interjacent_random_golden.txt`（10 组随机 × 2 模式，20 项），
+  共 34 项逐 run 0 差异；生成器
+  `_work/rt_probe/gauss_probe/gen_interj_golden.cpp`、`gen_interj_rand.cpp`。
+
+### 11.14 回归状态
+`vision_tests region` PASS all（含 sobel/intensity/lines/edges 全部
+golden）；`matchTest --selftest` PASS；`ctest` 5/5。
+
+### 11.17 edges_sub_pix('sobel') facet 链化闭环（2026-11-29）
+- `src/filter/facet_chain.{h,cpp}` 新增 `buildFacetChains`：完整复刻
+  sub_180EC7660 的 HQSort 选种（0x7F8610）、T8/T4 方向表 + remap、
+  float32 代价、owner 标记、端点连接（精确 row 匹配 / 最近点复制 /
+  记录）与两臂反转拼接，最后用 `sliceFacetChainsByRecords` 切分。
+- `src/filter/edges_sub_pix.cpp` 的 sobel 分支改为构造 5 个 float32
+  facet 平面（方向用 sub_180EA8F40 的半角闭式：
+  t=0.5*(p4-p2)/p3, r=sign(t)(sqrt(1+t²)-|t|), mask=|p2-p3r|>|p4+p3r|,
+  (o2,o3)=mask?(1,-r):(r,1)），不再用骨架链。
+- 12×12 BLOB：`edges_sub_pix('sobel',1,20,40)` = 20 链 / 68 点，与
+  esf2_out.txt 逐链逐点 ≤1e-6；STEP sobel 12 点不变。
+- 新 golden `tests/data/facet_walk_blob_golden.txt`（5 平面 + 20 链）；
+  新测试 `facet_chain.walk.*`、`edges_sub_pix.blob.sobel.*`。
+- 回归：`vision_tests region` PASS all、`matchTest --selftest` PASS、
+  `ctest` 5/5。
+
+#### 11.17.1 sobel_fast 开链方向（同日）
+- 证据：`check_fast_dir` 对 edges_rand_golden 的 18 条 sobel_fast 开链，
+  不按梯度反转时 18/18 与 HALCON 同向；按梯度反转 5 条反向。
+- 修改：fast 路径 `revFast=false`（方向 = 骨架链固有方向）；
+  `edgesSubPixRandomGoldenTest` 的 sobel_fast 改为逐点逐序断言。
+
+#### 11.17.2 其余精确滤波入口（同日探针）
+- probe_ipedges：shen→IPEdges filter=3；deriche1/lanser1→1（a10=0/1）；
+  deriche2/lanser2→2（a10=0/1）；canny 不调用 IPEdges。
+- 链路 amp 是 float32 `sqrt(gx²+gy²)`（deriche2 64×64 上差 0.014 mean /
+  0.063 max），不是整数度 sec 表；残差来自导数轴递推，待逐值复刻。
+- facet/滤波 worker 均走标量分支（CPU 掩码=1）。
+
+#### 11.17.3 facet 链语义最终修正（同日）
+- 标量 HQSort 0x7F96E0 的 median-of-3 为三次比较交换（旧两次版在
+  deriche2 的相等幅值组排列不同）；facet_chain.cpp/lines_gauss.cpp 已修。
+- T4 标记改到 append/owner 检查之前；臂 1 回种子闭环时跳过臂 2；
+  记录门限改为 amp>=High。三处均由 deriche2 BLOB 的探针对拍证实。
+- 修正后 deriche2 离线模型与 HALCON 的 5 个种子/5 条原始链一致
+  （13 点环链逐点相同）；残余为内部 DS 滤波 float32 递推差（~2e-4），
+  需逐位复刻后才能闭环其余滤波。
+
+#### 11.17.4 内部 DS 滤波 byte/real 路径差异（同日晚）
+- probe_edges_real：real 输入 edges_image('deriche2') 的 real amp 与
+  自算 float32 hypot 在 4096/4096 像素上 ≤1e-5（公开 real 路径已逐位）。
+- 但 edges_sub_pix(byte) 的链路 amp 与该 hypot 差 mean 0.014/max 0.063
+  （相对 ~1e-3，随角度增大），说明 byte 输入走 byte 专用 DS 实现；
+  这是其余滤波（及 mean 分位）残差的根因，下一步按
+  sub_181864760 的 byte 分支逐位复刻。
+
+#### 11.17.5 byte AmpPhi 精确获取（同日晚）
+- 直接调用导出 IPEdges（0x1444600）：a11=1 输出 gx/gy，a11=0 输出
+  byte AmpPhi 的 amp；后者与 edges_sub_pix 链路 a4 逐位相同。
+- 自算导数（double→float32）与内部 gx/gy 全部 4096 像素差 ≤9.2e-6。
+- byte amp 不是 hypot：与 sqrt(gx²+gy²) 差 ±2e-3 且非 r 单值；
+  标量 sub_18183AA40 预生成 0..135° sec 表，逐像素合成待解码。
+- 新 golden：tests/data/deriche2_byte_amp_golden.txt（INPUT/GX/GY/AMP）。
+
+#### 11.17.6 AmpPhi 公式解出；deriche1/2、lanser1/2 接入（2026-11-29 夜）
+- **推翻 11.17.5 的“sec 表/非 hypot 待解”结论**：amp 合成是
+  `φ=atan2(gx,gy)` 折到 [0,π]、`idx=trunc(φ·1000)`、查 3143 项
+  毫弧度表，按 φ∈[π/4,3π/4] 选 gx 或 gy 相乘（float32 存储）。
+  表由 `a=i·π/3142`、`1/cos`/`1/sin`/`−1/cos` 三分段生成，与 dump
+  逐位相同；lanser 标志选第二张表（`amp_phi_lanser_table.inc`）。
+- deriche2 byte AmpPhi 验收：HALCON float32 梯度重放 3552/4096 逐位、
+  其余 ≤1 ulp；自算 double 梯度端到端 max 1.14e-5。
+- **deriche2/lanser2 进入 facet 链**：BLOB 8 链/28 点（1.16e-5）、
+  9 链/29 点（3.73e-5）；STEP 1.1e-3 / 4.4e-4。
+- **deriche1/lanser1 幅值**：`deriche1Gradients/deriche1Amplitude`
+  （平滑 `(1+α|k|)E^{|k|}`、导数 `kE^{|k|}` 奇核递推），STEP 4.6e-5；
+  BLOB deriche1 1 链/21 点，逐点最大 3.3e-3（对角步进插入 L 角像素
+  (4,3) 等的 facet 位置；见 §G.7 的 2026-11-30 补记）；lanser1 的链
+  lanser1 走 16 像素（跳过 4 个内角像素），已按环序输出：17 点、
+  maxd 7.8e-3（`edges_sub_pix.lanser1.blob.*`）。
+- **探针 bug**：`probe_ipedges_blob` 对纯数字输入误跳 10 字符，12×12
+  结果错位；修正后内部/公开 amp 逐点一致（≤0.05），旧“双峰/排列”
+  观察作废。
+- 新测试：`deriche2.byteamp.*`、`deriche1.amplitude`、
+  `edges_sub_pix.deriche2/lanser2/deriche1.blob.*`；golden
+  `deriche2_byte_amp_golden.txt`、`deriche1_amp_golden.txt`、
+  `der2_lanser2_blob_edges_golden.txt`。
+
+#### 11.17.7 随机噪声图回归与 facet 平面核验（2026-11-30 夜）
+- 新增 `edges_rand2_golden.txt`（5 滤波 × 4 例 16×16 噪声图）与
+  `edgesSubPixRand2GoldenTest`：deriche2/lanser2 链数/点数 4/4 一致、
+  点差 1.4e-2～3.5e-2；sobel 3/4 结构一致、1 例缺一条低对比水平段；
+  deriche1/lanser1 的 HRLSeg 段级分裂未复刻（仅记录）。
+- `probe_chain_case0`（hook 0xEC7660）取到 sobel case0 的 HALCON 输入
+  平面：valid/dir/row/col 覆盖**两列（2 像素宽带）**，我们的
+  Hessian+Newton 只有 1 像素脊；amp 疑似由调用方另算、种子列表经
+  a4 传入。行走语义本身在 BLOB 上已对齐，差在平面生成。
+- deriche1/lanser1 闭合环路径：deriche1 21 点（3.3e-3）、lanser1
+  17 点（7.8e-3），已纳入断言。
+
+#### 11.17.8 facet 链化三修正；五类滤波噪声图闭环（2026-12-01）
+- **0.6 阈值**：facet worker 的 |t·a|/|t·b| 上限由 case0 的 HALCON
+  平面反推（接受 0.5894/拒绝 0.6149）。
+- **按 8 连通分量建种子**：记录 = 分量内 amp>=High、行优先 + HQSort；
+  无 [2,h-3] 内缩（STEP 记录含首末行；case0 水平弱边各自成链）。
+- **开链端点退出前补一次 T4 标记**（避免 STEP 端点旁的 2 点伪链）。
+- 结果：随机噪声图上 sobel/deriche2/lanser2 点差 ≤6e-6，
+  deriche1/lanser1 ≤2e-4（链数/点数 4/4 一致）；canny 仍为近似。
+- deriche1/lanser1：闭合环走环序路径，开放边改走同一 facet 管线
+  （probe_chain_bp2_d1 证明其 BLOB 也调用 7660）。
+
+#### 11.17.9 canny/mshen（2026-12-01 续）
+- canny 映射 Filter→4，仍走 7660（probe_chain_case5_canny）；
+  实现改为 gauss+Sobel÷4+facet（补上漏掉的 ÷4），随机图 4/4 结构一致、
+  点差 1.6–3.2e-2；HALCON 的 Gaussian 导数滤波器仍未复刻。
+- mshen = shen + 'm' 标志（v9=1/a10=1）：gx/gy 与 shen 相同，仅幅值
+  修正；拟合 amp_m = amp_s·(1+sin(2θ_q)/3)（θ_q 为 shen 的量化方向角），
+  残差 ~2%，随机图 3/4 结构一致，mshen 幅值表未 dump。
+
+#### 11.17.10 合并模式：shen/mshen/canny 闭环（2026-12-01 续）
+- hook 7660 对照确认记录有两类语义：float 路径（sobel/deriche2/
+  lanser2/canny）flag=1 → 切分且保留 attach 链；uint2 路径
+  （shen/deriche1/lanser1）flag=0 → 只用主链、attach 链并入。
+- `FacetChainResult` 增加 `merged`；shen 改走 facet 链 + 合并模式：
+  BLOB 0.14→0.0107 px，随机图 4/4 结构一致；mshen 4/4 结构一致
+  （点差 ≤7e-2）；canny 4/4 结构一致（≤3.2e-2）。
+- 7 类滤波的随机噪声图 golden 全部纳入断言。
+
+#### 11.17.11 canny 幅值闭环（2026-12-01 续）
+- canny amp = 2·hypot(derivate_gauss x/y, sigma=Alpha)：derivate_gauss
+  的阶跃峰值为 Δ/2，×2 后与 HALCON 一致；随机噪声图 4/4 例结构一致、
+  点差 ≤5.7e-5，STEP 0。edges_sub_pix 的 canny 已是精确路径（仅
+  derivate_gauss 的 float32 末位差）。
+
+#### 11.17.12 shen/mshen 幅值公式解码（2026-12-01 夜）
+- IPShCorrection（0x1878840）生成 181 项表：shen T=1/max(|cos|,|sin|)，
+  mshen T45=1.87086（dump 于 shcorr_mshen_0.txt），与 alpha 无关。
+- 逐像素 deg 用 3 张 atan 表（比例 64/8/1，阈值 2.15/7.12/95.5），
+  分量选择 46..134；probe 重放 shen 144/144 逐值。
+- 但我们的 gx/gy 与 HALCON double 差 ~1e-4，查表量化放大后 BLOB
+  点差反而变差，故保持 hypot（0.0107）与 mshen 拟合式（≤7e-2）；
+  剩余需先逐位复刻 ShS 滤波。
+
+#### 11.17.13 shen/mshen 闭环（2026-12-01 夜，续）
+- 关键更正：facet 输入 amp 是**未量化 float32**（内部 IPEdges 的
+  float 输出）；`edges_image` 的公开 Amp 才是 uint2。取消 uint2 取整
+  后随机图点差从 1e-2 降到 1e-4 级。
+- ShS/ShE 递推（`E=exp(-α)`、prologue 截断 `floor(9.21034/α)`、
+  reflect-101，见 `edges_sub_pix.cpp` 头部注释）用 double 实现；
+  gx/gy 输出按 float32 取整。
+- `shsAmplitude` 按 IPShEAmpPhi 公式（x0=gy、x1=gx、三张 atan 表
+  截断查表、46..134 分量选择、IPShCorrection 表）计算幅值。
+- 验收：STEP shen/mshen 3.8e-6；BLOB shen 对齐 2e-6；随机 shen
+  ≤4.8e-4；mshen 4 例 ≤6.8e-3。测试容差收紧（STEP 1e-5、
+  BLOB ring 1e-5、随机 shen 1e-3、rand2 mshen 1e-2）。
+- 残余：边框 ~9 px 内的 amp 受递推 prologue 的 worker 内部处理影响，
+  与 HALCON 差至 0.05，导致随机图点差 ~5e-4。（该结论已被 §11.17.14
+  取代：amp 实际已逐像素一致。）
+
+#### 11.17.14 shen/mshen 幅值与 facet 位置的最终解码（2026-12-01 深夜）
+- 用 probe_hook_she（hook 0x187F8E0 AVX amp worker）确认：a2=−smx^T、
+  a3=gx^T；worker 逐列用 a2 做 ShE 递推得 gy（与我们差 ≤1e-4）。
+- 幅值门限：run 起点（图像 row=h−1）用单门限 |gy|<0.5→|gx|；主循环
+  用双门限 |gx|<0.5→|gy|、|gy|<0.5→|gx|，否则 r=gx/gy 查表。
+- atan 表由 probe_sh_tables dump（`src/filter/sh_atan_tables.inc`）；
+  1x 表 i=36..38 为 89（解析 round 为 88），必须用 dump 表。
+- 重放 HALCON 的 facet amp 平面：256/256 逐值一致（≤1e-5）。
+- 验收：STEP 3.8e-6、BLOB shen 1e-6、随机 shen ≤7.8e-5、rand2 mshen
+  ≤2.5e-5；容差收紧为 STEP 1e-5 / BLOB ring 2e-6 / 随机 shen 1e-4 /
+  rand2 mshen 1e-4。
+- 唯一残差：随机 shen (3,8) 点 7.8e-5（golden row=3.0，特征向量
+  Newton 给 2.99992）。近垂直法向（p3=−0.0088、λ 差 60.8）使半角
+  r=sqrt(1+t²)−|t|（t≈3450）对平面末位极敏感：HALCON 的平面
+  （p3=0xbc1063ff/p4=0xc279d5ae）使 r 下溢为 0，我们 double 求和取整
+  差 1/4 ulp → r=2.44e-4。sub_181067680 用 FMA/rcpps；本轮已把方向
+  平面改为 double 求和后取 float（与 HALCON 差从 5 ulp 缩到 1–4 ulp）。
+  要压到 1e-6 需逐位复刻其 FMA/rcpps 平面次序。
+
+#### 11.17.15 deriche1/lanser1 BLOB 残差定位（2026-12-02 凌晨）
+- `HV_DER1_NORING=1` + `HV_DER1_U2=1`（uint2 幅值走 runFacet）：
+  deriche1 得到 1 链/21 点，maxd=3.33e-3，与环序路径相同；lanser1
+  仍需环序路径的 4 个内角跳过（17 点）。
+- 结论：BLOB 的 3.3e-3/7.8e-3 不是环序走法造成的，而是内部 DS
+  幅值与 HALCON 的 uint2 amp 差（mean 0.0037 / max 0.031），量化后
+  个别像素差 1，facet 平面随之偏移。闭环需先复刻 IPFFVDSFilter 的
+  float32 递推/prologue。
+- 本轮把 deriche1Line 改为精确 prologue（xdest_fsize(1,0) 权重
+  w[k]=(1+αk)E^k，镜像卷积初始化状态），替换 pad-32 近似：mean 仍为
+  0.003715（改前 0.00371526），内区 0.00390 > 边界 0.00240——证明
+  误差在内部 float32 累加，不在边界。闭环需复刻 DS worker 的 float32
+  运算次序。
+
+#### 11.17.16 DS/VDE worker 挂钩（2026-12-02）
+- probe_hook_vds（hook sub_181864760）在 deriche1 BLOB 上命中 16 次，
+  a2 输入平面内容不是灰度图，来源未解。
+- probe_hook_vde_amp（VEH 钩 IPFFVDEAmpPhi）dump 到幅值 worker 的
+  a2≈−24…、a3≈0.02… 两个中间平面；我们的 gx 与公开 uint2 amp row0
+  一致，说明 VDE worker 消费的是 DS 滤波自己的中间平面（非 gx/gy）。
+- 公开 real ampf_deriche1 == ampf_lanser1，而 uint2 两者不同（lanser
+  表只影响 uint2）；facet a4 平面与公开 real amp 差 mean 0.0218。
+- 下一步：解出这两个中间平面的构造（DS 滤波输出归一化），再拟合
+  float32 递推次序。
+- VDE worker 输出平面 a8 与公开 float amp 在有效像素一致（0/8.99/
+  19.515…），即 a2/a3 是真实输入。最佳比例拟合 scale=1.00002883、
+  缩放后残差不变（0.00375 vs 0.00371）——排除归一化系数问题，误差
+  为分布式 ~3e-4 相对，来自递推形式/prologue。
+- 新增 BLOB uint2 amp golden（`der1lan1_blob_amp_golden.txt`）与
+  测试：deriche1 exact 132/144、max 1；lanser1 exact 44/144、max 14。
+  HALCON 的 lanser1 amp 比 deriche1 大 0–15.6%，而我们的
+  `amp_phi_lanser_table.inc` 修正反而小于 sec——lanser AmpPhi 的
+  索引/用法需重新解码。
+- 隐含系数（amp_lan/|comp|）：φ=45° 为 1.5816（sec 1.4142，+11.8%）、
+  33.2° 为 1.3476（sec 1.1945）、12.5° 为 1.0532（sec 1.0243）、
+  90° 为 1.0。dump 表 idx785=1.3327 小于 sec，无法解释；lanser1 的
+  差异很可能来自不同的梯度滤波（Lanser 递推），需实现/验证
+  sub_181864760 的 lanser 分支。
+- **更正**：dump 内部 facet amp 平面（probe_chain_bp2_d1/lan1）后
+  发现 lanser1 的内部 amp **小于** deriche1（0.943 比值），与我们的
+  lanser 表一致——公开 uint2 amp_lanser1 是另一条计算，不是 facet
+  输入；lanser 表对内部路径正确，无需单独的 Lanser 递推。新增
+  `der1lan1_blob_facetamp_golden.txt` 与断言：deriche1 mean
+  0.0112/max 0.0274、lanser1 mean 0.0106/max 0.0243。
+
+#### 11.17.17 facet 边界与 lines_gauss 交点残差（2026-12-02）
+- facet 平面边界：用 shen 的平面 dump 在 (0,5) 验证，5 个平面与
+  **reflect-101** 逐值一致（diff 0），零边界差 18.8——facet 平面边界
+  规则即 reflect-101，本实现正确（G.1 的“border=0”顾虑不适用于平面）。
+- lines_gauss 仅剩的两点（44 点中）：d=1.39e-3，沿法线方向，位于
+  链交叉点；按 sub_1810B765B 的 float32 半角+Newton 重写后位置完全
+  不变且覆盖率略降（已回退）——残差来自导数平面（derivate_gauss vs
+  内部 IPFGauss，~1e-6..4e-6），需先定位内部导数滤波器的 CPU mask。
+
+#### 11.17.18 sobel_amp sum_sqrt 性能优化（2026-12-02）
+- byte sum_sqrt 的 AVX2 内核改用 `vpmaddwd` 精确计算 gx²+gy²
+  （unpack 交错 + madd_epi16 → int32 平方和，再 cvt+sqrt），去掉 4 次
+  float 乘法和一次 permute。单线程 1024² 0.497→0.36 ms（-27%），
+  16 线程 0.131→0.123 ms；全部 sobel golden 与回归保持通过。
+
+#### 11.17.19 facet 五平面精确 float32 序列（2026-12-02，shen 闭环）
+- **方法**：`probe_facet_lab`（gauss_probe）以 inline hook 截获
+  `sub_181067680`（RVA 0x1067680），调用前用哨兵 −12345 预填 5 个
+  输出平面；函数只写 region 内像素，未写位置保持哨兵 → 得到精确的
+  “已计算”掩膜（shen 16×16 上 136 个像素）。用 PATTERN 环境变量替换
+  输入 amp 平面做受控脉冲/随机实验。
+- **反推结果**（全部 float32 顺序，见 `edges_sub_pix.cpp` `runFacet`）：
+  - `Ir = ((a20−a00)+(a21−a01)+(a22−a02))·(1/6f)`；
+  - `Ic = (colR−colL)·(1/6f)`，`colX=(top+mid)+bottom`；
+  - `p2 = ((q0+q1)+q2)·(1/3f)`，`q=(top−2·mid)+bottom`；
+  - `p3 = ((a00−a20)−(a02−a22))·k4f`，
+    `k4f = nextafter(0.25f,0) = 0.2499999850988388f`；
+  - `p4 = ((colL−colC)+(colR−colC))·(1/3f)`。
+- **验证**：Ir/Ic/p2/p3 在 136 个已计算像素上逐值 136/136 一致；
+  p4 119/136（其余 1–2 ulp），(3,8) 与全部链点点精确。
+- **位置**：同一 float32 半角方向（`nrm` 一次 Newton 精化，
+  mask 分支 `(a,b)=(nrm,−r·nrm)` 否则 `(r·nrm,nrm)`）+ Newton 步
+  `H=(p2a+2p3b)a+p4b²`、`L=Ir·a+Ic·b`、`t=L/H`、
+  `row=r−t·a, col=c−t·b`。近垂直边上 `r` 在 float32 下溢为 0，
+  随机 shen 的 (3,8) 由 2.99992 变为精确 3.0。
+- **效果**：STEP shen 3.8e-6→**4.3e-7**；随机 shen 7.8e-5→**≤8e-6**；
+  BLOB shen 2e-6；sobel/deriche2/lanser2 随机图 ≤2e-6。全量回归
+  1435 PASS、matchTest --selftest PASS、ctest 5/5。
+
+#### 11.17.20 estimate_noise mean/least_squares：byte amp 表闭环（2026-12-02）
+- **根因**：`IPEdge.c sub_181448BC0` 按输入像素类型分派 amp worker——
+  byte 图（`*a2==1`）走 `IPFBVDEAmpPhi`（sub_181839160），real 图走
+  `IPFFBVDEAmpPhi`。前者用 `IPCDCorrection` 的 91 项整度修正表
+  `T[deg]`（45°=4/3、0°/90°=1），后者用 3143 项毫弧度 sec 表。
+- **解码**（IPRecFilter.c 11776–11796）：`ratio=min/max` → 字节表 →
+  `T[d]`，`d=round(φ·180/π)` 折到 [0°,90°]，`comp` 按
+  φ∈[45°,135°] 取 gx 否则 gy；`amp=trunc(|comp·coef|+0.5)`。
+- **验证**：64×64 结构图上，T 路径与 HALCON byte amp 逐值
+  **3962/4096**（±1 共 133、±2 共 1），thr=24/39/63 的选区只差
+  1–2 像素。mean P10/P25 逐位一致（35.793792/36.969760）、P50
+  49.135674（rel 3.2e-6）；least_squares P25/P50 rel ≤1.1e-3；
+  noise2 UNI 全逐值。
+- **实现**：`deriche2Amplitude(..., cdByteTable=true)` 选择 T 表；
+  `selectHomogeneous` 改用它；`edges_sub_pix` 的 facet 链路仍用
+  sec 表（a4 golden 不变）。
+- **结果**：matchTest --selftest 0 失败（此前 7 项）、
+  vision_tests region PASS all、ctest 5/5。
+
+#### 11.17.21 interjacent('mixed') 复刻（2026-12-03）
+- 反编译 CIPInterjacent（sub_1827EEC40，CIPTransRegs.c:1060-1102）：
+  管线与文档一致（erosion1(cross,1) → union1 → complement(128×128) →
+  skeleton），差异在两点：**只处理前 n-1 个输入**（最后一个忽略），
+  且 erosion1 以结构元 bbox 中心 (1,1) 对齐当前像素（偏移应为
+  (-1,0),(0,-1..1),(1,0)）。早期实测面积 108 vs 83 即由此而来。
+- n=1 时并集为空 → skeleton(full 128×128) = 中心 2 像素。
+- 新增 golden：`interjacent_mixed_golden.txt`（7 组固定，含
+  touch/overlap/dot）+ `interjacent_mixed_random_golden.txt`（10 组随机），
+  17 项逐 run 0 差异。测试 `vision_tests region` 全绿。
+
+#### 11.17.22 edges_sub_pix('sobel') BLOB 链集合闭环（2026-12-03）
+- 本实现与 HALCON 20.11（probe_esf2）在 12×12 BLOB 上均为 **20 链/68 点**；
+  按“无序链集合 + 允许反向”逐点比较：68 点 max 1e-6，链长分布完全相同。
+  （此前 doc 记录的“1 链/21 点、近似”已过时。）
+- 唯一残余：20 条链的**输出顺序**（HALCON 的 HRLSort/连接记录顺序）尚未
+  复刻；测试 `edges_sub_pix.multi.BLOB.sobel.*` 按集合断言，golden 追加
+  `EDGESUBMULTI` 段到 `tests/data/subpix_golden.txt`（来源 probe_esf2）。
+- 顺带：interjacent('mixed') 同日闭环（见 §11.17.21）。
+
+#### 11.17.23 edges_sub_pix 吞吐：热点 getenv 与阶段剖析（2026-12-03）
+- 新增 `vision_tests bench --op edges`（与 HALCON 侧
+  `probe_bench_edges.cpp` 同图同参）。
+- 剖析（512×512 blister_albedo，单线程）：pre(灰度+Sobel) 2–3ms、
+  amp 滤波器 6–7ms、facet 五平面 13–14ms、**链构建 44–62ms**、
+  XldCont 构造 4–6ms（修复后）。
+- **主因不是 SIMD**：`runFacet` 的每条链、`buildFacetChains` 的每个
+  8 连通分量都在调用 `std::getenv("HV_FACET_DEBUG"/"HV_FACET_TRACE")`，
+  密集图上有 2 万+ 条链/分量，MSVC 的 getenv 每次扫描环境块 →
+  占总时间 40–60%。改为每次调用只读一次后：sobel 135.8→61.9ms、
+  deriche2 149.6→86.6ms、lanser2 167.1→65.4ms、shen 90.1→65.6ms、
+  deriche1 93.2→83.1ms。
+- 同时删除 deriche1/deriche2/lanser2/canny 路径里未被使用的
+  smoothImage+Sobel+magnitude 预处理（结果不变，测试全绿）。
+- 现状（512² 真实图，默认线程）：我们 62–87ms vs HALCON 17–35ms；
+  单线程对齐后为 HALCON 的 1.0–1.35×（deriche1 约 2.1×）。
+  剩余瓶颈是串行链构建与未并行化；HALCON 的多线程带来 1.7–2.4×。
+
+#### 11.17.24 edges_sub_pix 并行化与再提速（2026-12-04）
+- 相对本轮开始（同一 512×512 真实图、默认线程）：
+  sobel 135.8→39.7ms、shen 90.1→20.4、deriche2 149.6→26.2、
+  deriche1 93.2→27.8、lanser2 167.1→27.6ms（3.4–6.1×）。
+- 与 HALCON 20.11 默认线程（32.2/22.6/30.2/15.8/28.4ms）：
+  shen 0.90×、deriche2 0.87×、lanser2 0.97×（我们更快），
+  sobel 1.23×、deriche1 1.76×。
+- 改动：
+  1. facet 五平面、sel 阈值、shen 幅值合成、deriche1 量化、通用 NMS
+     全部加 OpenMP（逐像素互不依赖）；
+  2. 链化按 **8 连通分量并行**（分量 owner 不相交、链/记录局部化后按
+     分量顺序合并，输出顺序与串行一致）；
+  3. 分量像素改为单缓冲 + begin/end 区间，去掉数万个小 vector；
+  4. 去掉 st.on（直接用 planes.valid）、并行 raw 转换与按记录切分、
+     result.raw 改为 move；
+  5. deriche1 复用同一次梯度的幅值合成（原先重复两次 TF 递推）。
+- 阶段（sobel，512²）：facet 3ms、链 prep ~7ms、并行行走+合并 ~2ms、
+  raw 2.5ms、slice 4ms、XldCont ~5ms；HALCON 同级总耗时 32ms。
+
+#### 11.17.25 9344×7000 大图基准与内存/缓冲优化（2026-12-04）
+- 输入 `E:\test\fusion_result_20261122_220635.bmp`（9344×7000 = 65.4 MPix，
+  24bpp → 灰度），Alpha=1、Low=20、High=40。
+- 我们（默认线程）：sobel 1.94s / shen 3.68s / deriche2 3.12s /
+  deriche1 6.58s / lanser2 3.19s。
+- HALCON 20.11 默认：0.98 / 1.70 / 1.50 / 1.44 / 1.37s（1.9–4.6× 于我们）；
+  HALCON `thread_num=1`：2.08 / 4.01 / 4.74 / 4.34 / 4.52s
+  → 我们单线程等价下除 deriche1（1.5×）外均更快（0.66–0.93×）。
+- 说明：大图上 HALCON 的收益主要来自 **float32 平面 + AVX2（一次 4 条线）
+  + 多线程**；我们的递推是 double + 标量（每线串行），在 65 MPix 上受
+  内存带宽限制，默认线程下被其 2–3× 并行度拉开。
+- 本轮改动：
+  1. `deriche2Line` 的 F/B 改为线程局部缓冲复用，去掉逐行分配/清零；
+  2. `deriche2DerivAxis` 去掉逐行 `assign(0)`（用到的下标本行都会重写）；
+  3. 平滑/求导改为逐轴“平滑→求导→释放”，峰值为 3 张全尺寸 double 平面
+     （原 5 张，省 ~1GB@65MP），结果逐位不变。
+- 负结果（已回退）：为列方向递归先做 `cv::transpose` 再按行处理——65 MPix
+  的 double 转置各约 1.2s，净变慢（deriche2 3.0→5.9s），已还原。
+
+#### 11.17.26 大图再提速：deriche1 重复梯度与缓冲复用（2026-12-04）
+- 发现 deriche1/lanser1 的非闭合 facet 路径在 `runFacet(...)` 参数里
+  再次调用 `deriche1Amplitude(src)`——内部又跑一遍平滑+求导（65 MPix
+  上约 2.5s）。改为复用前面已算好的 gx/gy
+  （`deriche1AmplitudeFromGradients`），大图 deriche1 6.58→4.18s。
+- `deriche1Line` 的 y/z 状态改为线程局部复用、W 按 alpha 缓存（原先
+  每行 2 次分配 + 每行 20 次 `std::pow`）；4.18→3.92s。
+- 现状（9344×7000，默认线程）：sobel 1.75s / shen 3.57s / deriche2
+  3.06s / deriche1 3.92s / lanser2 3.17s；HALCON 默认
+  0.98/1.70/1.50/1.44/1.37s（1.8–2.7×），HALCON 单线程
+  2.08/4.01/4.74/4.34/4.52s（我们 0.65–0.90×）。
+- 512² 真实图（20 次中位）：sobel 41.3 / shen 23.2 / deriche2 28.3 /
+  deriche1 23.8 / lanser2 28.8ms；HALCON 32.2/22.6/30.2/15.8/28.4
+  → shen/deriche2/lanser2 持平或更快，sobel 1.28×、deriche1 1.51×。
+- 并行缩放（大图）：我们 OMP 1.2–2.5×，HALCON ~2.0–3.0×；差距来自
+  HALCON 的 float32 平面 + AVX2 跨线向量化。
+
+#### 11.17.27 列方向按 8 列分块 gather（2026-12-04）
+- 大图上真正的带宽瓶颈是**列方向递归的跨步访问**：每个 8B 元素独占一条
+  64B cache line。把列方向（S_x/S_y、D_y 等 axis=0）改成按 8 列一组：
+  每行读 8 个连续 double（整条 cache line 用满）→ gather 成 8 条连续行
+  → 原有单线递归 → 散回。算术与单线版本逐位相同。
+- 应用范围：`deriche2DerivAxis`、`deriche2Amplitude::smoothLineAxis`、
+  `deriche1DerivAxis`、`deriche1Gradients::smoothAxis`、
+  `shsSmoothAxis`/`shsDerivAxis`（shen/mshen）。deriche2Line 去掉逐行清零；
+  deriche1Gradients 也改为逐轴“平滑→求导→释放”。
+- sobel 路径：不再生成 gx*0.25/gy*0.25 两张中间图，幅值循环内直接
+  `fabs(g*0.25)`（2 的幂缩放逐位相同）并加 OMP。
+- 9344×7000 结果（默认线程）：sobel 1.45s、shen 2.26s、deriche2 2.22s、
+  deriche1 3.19s、lanser2 2.34s；HALCON 默认 0.98/1.70/1.50/1.44/1.37
+  （1.33–2.21×），HALCON 单线程 2.08/4.01/4.74/4.34/4.52（我们
+  0.47–0.73×，即单线程等价下快 1.4–2.1×）。
+- 512²：37.9/21.0/28.1/24.3/26.1ms；shen/deriche2/lanser2 已快于
+  HALCON 默认（0.92–0.93×），sobel 1.18×、deriche1 1.54×。
+
+注（2026-12-04 复测）：65 MPix 连续多次运行后机器负载/热量会显著影响
+绝对耗时（同一二进制 ±10–20%）。建议用**同一时间窗内的 A/B** 对比。
+最近一次 512² 交替测量（各 20 次）：sobel 43.8 vs HALCON 37.5ms（1.17×）、
+shen 24.1 vs 26.9（0.90×）、deriche2 34.3 vs 35.6（0.96×）、
+deriche1 30.7 vs 20.5（1.50×）、lanser2 34.2 vs 38.0（0.90×）。
+
+#### 11.17.28 平滑轴直读 byte 源（2026-12-04）
+- `deriche2Amplitude`/`deriche1Gradients` 原先先把 byte 源整幅 `convertTo`
+  成 CV_64F（65 MPix 上 523MB 写 + 两遍读），平滑轴再读这张图。改为平滑
+  轴直接从 byte 源逐像素转 double（与 convertTo 逐位相同），删掉整张
+  src64：省一次全图转换与约 1GB 读流量。
+- 分块大小 kG 做过 8/16/32 扫描：差异在运行噪声内（本机连续大图运行
+  会使绝对耗时波动 10–20%），保留 8。
+- golden 数值不变（3899/4096、1783/4096、deriche1.blobfacet 均值/最大
+  与之前一致）。

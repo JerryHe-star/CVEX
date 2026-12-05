@@ -4,9 +4,14 @@
 
 namespace hv {
 
-std::vector<Region> connection(const Region& region, int connectivity)
+std::vector<Region> connection(const Region& region, int connectivity,
+                               int maxConnection)
 {
-    return connectedComponents(region, connectivity);
+    std::vector<Region> out = connectedComponents(region, connectivity);
+    // set_system('max_connection', N)：只保留行优先连接顺序的前 N 个。
+    if (maxConnection > 0 && (int)out.size() > maxConnection)
+        out.resize((size_t)maxConnection);
+    return out;
 }
 
 Region union1(const std::vector<Region>& regions)

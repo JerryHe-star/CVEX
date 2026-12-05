@@ -9,59 +9,77 @@
 // light 时 response = -λ_sel、dark 时 = +λ_sel；各向异性处该支可能为
 // 正曲率，使响应变号并被排除，这是追踪区域只在脊线附近的根因。
 //
-// 追踪语义（反编译 0x1836F0020/0x1836F0024 方向表 + 实测 Low/High 扫描）：
-//   · 种子 = 响应 > High 的像素，按响应降序处理；
-//   · 方向 = 所选特征向量的垂线（行/列坐标 45° 一档：0=下、2=右、4=上、
-//     6=左）；每步只考察该方向的 3 个邻域候选，且邻域方向与当前方向的
-//     夹角不超过 π/6；方向索引每步只允许 ±1 档变化；
-//   · Low 对输出区域无影响（HALCON 实测 low=1..7 输出完全相同），因此
-//     追踪区域取正响应像素，Low 只参与滞后掩膜；
-//   · 链在已访问的交叉点处收尾（该点同时属于多条链，HALCON 的 BLOB
-//     中心 2×2 像素各出现 4 次）。
-//   · 候选代价按反编译 sub_1810CA720：两个特征向量平面的欧氏差
-//     sqrt(Δa²+Δb²) + 角度罚项 2·Δθ（早期用 |Δstrength|+2Δθ，
-//     改为向量差后 BLOB 链数 9→10，更接近 golden 的 12 条）。
-//   · 种子顺序：响应降序（HQSort 比较器按 float response，已证实），
-//     实测升序/行优先/列优先都会降低覆盖率与点数。golden 的 44 点按
-//     相邻性还原为 12 条链（sizes=3,7,3,4,2,4,6,3,4,2,3,3，含一条
-//     闭合环），当前实现 10 链/42 点。
+// 追踪语义（2026-11-24 依据 sub_1810B9440/1810CD600 逐值复刻；
+// 证据见 _work/rt_probe/gauss_probe 的 probe_hook_lwalk2 / probe_veh /
+// probe_walkdump，及 doc/todo.md §E）：
+//   · 分类图 a4 = ridge/NMS 通过 ? (response>High ? 2 : 1) : 0；
+//     BLOB 与 STEP 上与该平面逐像素一致（STEP 响应非零但 a4 全零）。
+//   · 种子 = a4==2 的像素，按 float response 降序 HQSort。HQSort 的
+//     tie 顺序按 0x7F8660 反汇编复刻：显式栈、mid=(n-1)/2、
+//     先 (mid,first) 再 (last,mid) 选轴、以轴值双指针划分、
+//     区间元素数 <=5 插入排序；对 HALCON 的响应平面可复现其 24 个
+//     种子的精确顺序。
+//   · 方向：theta = modpi(atan2(dirR, -dirC))，q = floor(4θ/π+0.5)
+//     ∈{0..4}；pass1 d=q，pass2 d=(q+4)%8；每步按 q 的 5 分支把 d
+//     校正为 4/5/6/7/0；移动候选为 0x36F0020 表（8×3）。
+//   · 代价 = walk 点平面 (Y=r-t·dirR, X=c-t·dirC) 的欧氏距离 +
+//     min(|Δθ|, π-|Δθ|)（与 sub_1810CD600 的 subss/atan2 序列一致）。
+//   · 所有权：owner 平面（链 id）与 seed-rank 平面。种子与每步用
+//     0x36EFFA0 表预标记两邻域（夹角 < π/6），并把其种子项标记已用；
+//     走到他人像素：在对方链点列中找精确同点 → 记录 {owner,hitter,idx}
+//     并结束；找不到 → 把对方最近点复制进本链（merge copy）再结束；
+//     走到自己预标记的像素执行去重/闭环分支。
+//   · 每种子两遍相反方向（pass2 先反转点列），记录排序后把 owner 链
+//     在 idx 处切开，切点像素在相邻两段各出现一次（golden 的
+//     28 唯一点/44 点即由此产生）。
 //   · dark 路径（probe_lines_dark，16×16 暗线 200−150·G(1.5)）：
-//     HALCON light=0、dark=1 链/16 点、col=7.5290；本实现位置逐值
-//     正确，但在对称暗线两侧各起一条链（7.5290/7.4710），属已知的
-//     种子/visited 链分裂差异；12×12 暗斑也能检出（链更碎）。
-//   · 反编译（sub_1810CA720）：种子为 class==2 像素，每项
-//     {row,col,response,used}；walk 维护逐像素 owner（链 id）与
-//     seed-rank 平面，链踏入某像素时把该像素上的未用种子标记 used
-//     （“链抢占种子”，不是全局 visited）。初始步用表 0x1836EFFA0
-//     （8 轴×2 个反向步）；后续步用 0x1836F0020/24（8×3，与本实现
-//     的 kSteps 完全一致）。owner/rank 的接受条件尚未解析。
+//     HALCON light=0、dark=1 链/16 点、col=7.5290；本实现一致。
+//   · 角度属性：angle = wrap2pi(modpi(θ) + π/2)，θ 为该像素的 modpi 方向
+//     （sub_1810CD600 4370-4385/4700-4760）；链内后续点在上式基础上按
+//     “离上一点更近”选择是否 +π（平局取 +π），种子不翻转。与 HALCON 的
+//     44 个 'angle' 属性逐值一致（除共享交点处两条链各取相反分支）。
 //
-// 验证状态：
+// 验证状态（2026-11-24 宽度阶段逐值复刻后）：
 //   · 12×12 阶跃图：0 条（HALCON 也是 0）；
-//   · 12×12 高斯斑：10 链/42 点，HALCON 44 点（按相邻性还原为 12 条链）；
-//     亚像素位置按
-//     sub_1810B765B 的 Newton 步计算后，36/44 个点与 HALCON 逐值一致
-//     （<1e-4），其余 8 个各向异性点偏差 <0.01px；44/44 在 0.5px 内。
-//     链的分裂位置仍与 HALCON 不同。
+//   · 12×12 高斯斑：14 链/44 点，与 HALCON 的 14 链/44 点逐链一致；
+//     其中 42/44 个输出点与 golden 差 ≤2e-6（float 意义上的逐值），
+//     仅 1 条链的 2 个点（C3 的 (4,4)/(2.97,4.05)）差约 1–2e-3 px。
+//   · 全部属性：response 与 golden 差 ≤4e-6（nodeResponse：在亚像素点处
+//     对响应平面做 3×3 四次插值，即 sub_1810CA0C0/sub_1810CA100）；
+//     angle ≤2e-6；其余 42 个点的 width/asymmetry/contrast 逐值一致。
+//   · 唯一残余：C3 链的 2 个点（(4,4) 与 (2.97,4.05)）width 2.451 vs
+//     golden 0.937931、position -0.00766 vs 0.00905，坐标差 1–2e-3 px。
+//     2026-11-26 根因定位：HALCON 在这两点的 d± 直接命中模型表边界
+//     （x≈2.15 → width 0.9379）；本实现的 d± 为 0，被 completeRuns 用
+//     邻居 (5,5) 的 2.451 补齐。扫描端的 float 复刻已加强（3×3 模板
+//     按 HALCON 的 float 分组、特征向量旋转用 float、亚微米 Newton 步与
+//     8 ulp 内的 h1/h2 视为相等），中心样本的 dist 现在精确为 0、其余
+//     42/44 点不变；这两点要闭环需先让响应平面 a5 与 HALCON 逐位一致。
 //
 // XLD 点属性（ExtractWidth/LineModel）：
-//   · angle、response 与 HALCON 语义一致（angle 为轮廓切向角，[0,2π)；
-//     response 为线中心处的二阶方向导数 |λ|）。
-//   · width_left/width_right：沿法线用 HALCON 的 3×3 模板 + Newton/四次
-//     修正（CIPLinesGauss.c sub_1810C01A0）在左右两侧求响应（梯度幅值）
-//     极大值，得到原始距离 dL,dR；x=(dL+dR)/σ、ratio=min/max 后查三张
-//     41×21×8 模型表（line_model_tables.inc，直接从 halcon.dll 导出）
-//     双线性修正，宽度 = field0*σ（两侧相同）。field1 给出 asymmetry。
+//   · angle、response 与 HALCON 语义一致：angle 为轮廓方向角 [0,2π)；
+//     response 为响应平面在亚像素点处的 3×3 四次插值（见下）。
+//   · width_left/width_right（2026-11-24 逐值复刻 sub_1810C01A0 +
+//     sub_1810C29E0）：沿该像素的角度方向 (cos,sin) 用 3×3 模板 + Newton/
+//     四次修正求两侧响应极大值，得到原始距离 d± 与响应 r±（中心样本不
+//     参与取极大，侧数组初值 0，只有 resp>当前值才更新）；先用弧长插值
+//     补齐两侧距离/响应中的 0（complete junctions），再以 x=(d+ + d-)/σ、
+//     ratio=min(r+,r-)/max(r+,r-) 查 41×21×8 模型表：宽度=field0*σ（两侧
+//     相同）、asymmetry=field1、position=field2*σ；r+ ≥ r- 时 position 取
+//     负号，否则 asymmetry 取负号。随后按弧长插值补齐 width/position/
+//     asymmetry 的 0 区间，并按链状态把首点（状态 1/3/5）与末点（1/2/5）
+//     之外的 position 清零；最后 XLD 坐标做 row += cos(angle)*position、
+//     col += sin(angle)*position 的位置修正（BLOB 上 42/44 点与 golden
+//     逐值一致，误差 ≤2e-6）。
 //   · contrast：按 sub_1810C29E0 的三种线模型公式（bar-shaped/parabolic/
 //     gaussian，含 Φ/G/G'/G''）由 response、宽度、asymmetry 计算。
 //   · 逐值验证：tests/data/lines_attrs_golden.txt（GAU1.5/GAU2 剖面 ×
 //     σ=1/1.5/2 × 三种模型，18 组）width/contrast/response 相对误差
 //     <1e-6、asymmetry 绝对误差 <1e-6；region_test 的 lines_gauss.attrs.*
 //     覆盖。对应反编译为 _work/lines_c01a0_typed.c / lines_c29e0_typed.c。
-//   · 仍存在的检测层差异：链的分裂/合并位置尚未逐点对齐
-//     （10 链 vs golden 还原的 12 条链）。
-//     模型表 field2 是位置修正量，但在 HALCON 中只参与 contrast 公式；
-//     输出点坐标由 sub_1810B765B 的 Newton 步决定（已实现）。
+//   · 仍存在的检测层差异：见上方“残余”（a5 的 1e-6 级差异导致的 tie
+//     顺序、角点最终坐标的点修正）。模型表 field2（position）在 HALCON
+//     中除 contrast 外还由宽度阶段 sub_1810BB520 用于点修正，尚未复刻。
 #pragma once
 
 #include "hv_types.h"

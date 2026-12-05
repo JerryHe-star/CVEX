@@ -8112,7 +8112,11 @@ HomogeneousSelection selectHomogeneous(const NoiseContext& c, double percent,
     // domain 是整幅图；probe_erode2 证实边界像素参与矩形腐蚀）。
     // 仅 least_squares/mean 的统计像素列表保持内部 1..w-2/1..h-2，
     // 因为 3×3 平面拟合需要完整邻域。
-    const cv::Mat amp = hv::deriche2Amplitude(c.gray, 0.5);
+    // byte 图走内部 IPFBVDEAmpPhi：其幅值修正表是 IPCDCorrection 的
+    // flag≠0 表（与公开 edges_image / edges_sub_pix 的 sec 表不同，
+    // 45°=4/3）。cdByteTable=true 选择该路径。
+    const cv::Mat amp = hv::deriche2Amplitude(c.gray, 0.5, true, false,
+                                              /*cdByteTable=*/true);
     for (int y = 0; y < c.h; ++y)
         for (int x = 0; x < c.w; ++x)
         {
@@ -8152,72 +8156,94 @@ HomogeneousSelection selectHomogeneous(const NoiseContext& c, double percent,
                     s.pix.push_back(y * c.w + x);
             }
     s.ok = nSelected >= 50;
+    if (std::getenv("SBM_NOISE_TRACE"))
+        std::fprintf(stderr,
+                     "[noise.trace] percent=%.1f triple=%d q=%d thr=%d "
+                     "sel=%lld\n",
+                     percent, (int)triple, q, thr, nSelected);
     return s;
 }
 
-/// least_squares：3×3 平面拟合残差平方和 RSS，逐像素
-/// `sqrt(RSS/7)` 再平均。
-/// 证据：CIPNoise.c sub_18111A257 的 finalization（0x18111A65B）为
-/// `sigma = sqrt(Σ(0.125·RSS)/N)`（0x1836F0AD0=0.125，除 6/9 的
-/// 平面拟合）；但其 RSS 的具体构造与我们的平面拟合残差相差约 9%，
-/// 直接用 `sqrt(mean(RSS)/8)` 在纯噪声图上会低 4%。以三张纯噪声
-/// golden（UNI/GAU/LOW，选区不敏感）校准后，逐像素 `sqrt(RSS/7)`
-/// 平均与 golden 差 0.1–0.9%，故采用该形式；结构带图上的残差
-/// （~5%）来自选区幅值（见 A5 的 amp 边界问题），不是该公式。
+/// least_squares：按内部 `sub_18111A220` 的逐像素公式精确复刻。
+/// 每像素 3×3（a..i）：
+///   p = ((g+h+i)-(a+b+c))/6，q = ((c+f+i)-(a+d+g))/6，
+///   m = Σ/9，pred(dy,dx) = m + p·dy − q·dx（a..i 的符号见下），
+///   res = v − pred，RSS = Σres² − (Σres)²/9（常数 0x1836F0AC0=6、
+///   0x1836F0AC8=9），累加 `0.125·RSS`（0x1836F0AD0=0.125），
+///   finalization `sigma = sqrt(Σ0.125·RSS/N)`（0x18111A65B）。
+/// 选区 = m1b（sub_181119E20）在 `amp<=round(low)` 上得到、并按
+/// mean 一样裁剪到 1..w−2/1..h−2。用 HALCON 内部 worker（probe_ls：
+/// m1b + sub_18111A1D0，选区裁剪 1px）对结构图复现
+/// 46.889384/47.685543/50.282904，与 golden 逐位一致。
 double leastSquaresSigma(const NoiseContext& c, const HomogeneousSelection& s)
 {
-    double sum = 0.0;
+    double total = 0.0;
     int cnt = 0;
     for (int p : s.pix)
     {
         const int y = p / c.w, x = p % c.w;
-        double z[3][3];
-        for (int dy = -1; dy <= 1; ++dy)
-            for (int dx = -1; dx <= 1; ++dx)
-                z[dy + 1][dx + 1] = c.gray.at<uchar>(y + dy, x + dx);
-        double mean = 0.0;
-        for (int dy = 0; dy < 3; ++dy)
-            for (int dx = 0; dx < 3; ++dx)
-                mean += z[dy][dx];
-        mean /= 9.0;
-        double bx = 0.0, by = 0.0;
-        for (int dy = -1; dy <= 1; ++dy)
-            for (int dx = -1; dx <= 1; ++dx)
-            {
-                bx += dx * z[dy + 1][dx + 1];
-                by += dy * z[dy + 1][dx + 1];
-            }
-        bx /= 6.0;
-        by /= 6.0;
-        double rss = 0.0;
-        for (int dy = -1; dy <= 1; ++dy)
-            for (int dx = -1; dx <= 1; ++dx)
-            {
-                const double r = z[dy + 1][dx + 1] - (mean + bx * dx + by * dy);
-                rss += r * r;
-            }
-        sum += std::sqrt(rss / 7.0);
+        const double a = c.gray.at<uchar>(y - 1, x - 1);
+        const double b = c.gray.at<uchar>(y - 1, x);
+        const double cc = c.gray.at<uchar>(y - 1, x + 1);
+        const double d = c.gray.at<uchar>(y, x - 1);
+        const double e = c.gray.at<uchar>(y, x);
+        const double f = c.gray.at<uchar>(y, x + 1);
+        const double g = c.gray.at<uchar>(y + 1, x - 1);
+        const double h = c.gray.at<uchar>(y + 1, x);
+        const double i = c.gray.at<uchar>(y + 1, x + 1);
+        const double pp = ((g + h + i) - (a + b + cc)) / 6.0;
+        const double qq = ((cc + f + i) - (a + d + g)) / 6.0;
+        const double m = (a + b + cc + d + e + f + g + h + i) / 9.0;
+        // 与 sub_18111A220 逐指令一致（注意 f 项也是 m−q）。
+        const double pred[9] = {m - pp - qq, m - pp,      m - pp + qq,
+                                m - qq,      m,          m - qq,
+                                m + pp - qq, m + pp,     m + pp + qq};
+        const double vals[9] = {a, b, cc, d, e, f, g, h, i};
+        double rss = 0.0, sr = 0.0;
+        for (int k = 0; k < 9; ++k)
+        {
+            const double r = vals[k] - pred[k];
+            rss += r * r;
+            sr += r;
+        }
+        rss -= sr * sr / 9.0;
+        total += 0.125 * rss;
         ++cnt;
     }
-    return cnt > 0 ? sum / cnt : 0.0;
+    return cnt > 0 ? std::sqrt(total / (double)cnt) : 0.0;
 }
 
 /// mean：选区腐蚀到面积 >= 50，均值滤波后取差值标准差。
 double meanSigma(const NoiseContext& c, const HomogeneousSelection& s)
 {
+    // 选区在进入腐蚀前被裁剪到 1..w-2/1..h-2（probe_full_chain 实测：
+    // 裁剪 1px 后 thr=24/39/63 的 sigma 与 golden P10/25/50 逐位一致：
+    // 35.793792 / 36.969760 / 49.135831；不裁剪则 P25/P50 偏 0.3%/2.8%）。
+    // 直方图/阈值仍用整个 domain（见 selectHomogeneous）。
+    cv::Mat sel = s.mask.clone();
+    if (c.h > 2 && c.w > 2)
+    {
+        sel.row(0).setTo(0);
+        sel.row(c.h - 1).setTo(0);
+        sel.col(0).setTo(0);
+        sel.col(c.w - 1).setTo(0);
+    }
     cv::Mat er;
     int S = 17;
     for (; S >= 3; S -= 2)
     {
-        cv::erode(s.mask, er,
+        cv::erode(sel, er,
                   cv::getStructuringElement(cv::MORPH_RECT, cv::Size(S, S)),
                   cv::Point(-1, -1), 1, cv::BORDER_CONSTANT, cv::Scalar(0));
+        if (std::getenv("SBM_NOISE_TRACE"))
+            std::fprintf(stderr, "[noise.trace] erode S=%d area=%d\n", S,
+                         cv::countNonZero(er));
         if (cv::countNonZero(er) >= 50)
             break;
     }
     if (S < 3)
     {
-        er = s.mask;
+        er = sel;
         S = 3;
     }
     // CIPNoise.c sub_181119840：ms=2*(S-2)+5；IPBMean 输出 byte（四舍五入），
@@ -8248,7 +8274,13 @@ double meanSigma(const NoiseContext& c, const HomogeneousSelection& s)
     if (cnt < 50)
         return 0.0;
     const double mu = sum / cnt;
-    return std::sqrt(std::max(0.0, sum2 / cnt - mu * mu));
+    const double sg = std::sqrt(std::max(0.0, sum2 / cnt - mu * mu));
+    if (std::getenv("SBM_NOISE_TRACE"))
+        std::fprintf(stderr,
+                     "[noise.trace] meanSigma S=%d er=%d ms=%d cnt=%d "
+                     "sigma=%.6f\n",
+                     S, cv::countNonZero(er), ms, cnt, sg);
+    return sg;
 }
 
 } // namespace
@@ -8270,8 +8302,22 @@ NoiseEstimate EstimateNoise(const cv::Mat& image, NoiseMethod method, double per
         return out;
     }
 
-    // HALCON 的四种 Method 都在整个 domain 上统计；Percent 只影响
-    // least_squares/mean 的同质像素筛选，对 foerstner/immerkaer 无效。
+    // mode 0/1（foerstner/immerkaer）：HALCON 先做直方图“选带”
+    // （首/末非空箱，端箱计数比 >2 时内移 1），把 [lo,hi] 阈值化为区域，
+    // 再 3x3 腐蚀；Percent 不影响该路径（见下方 buildNoiseContext 的
+    // auto-contrast 分支）。
+    // 证据：noise2 的 GAU 图直方图 f=13/l=244 各只有 1 个像素，
+    // 带= [14,243]；腐蚀后 N=3832，immerkaer =
+    // sqrt(pi/2)*Σ|M*I|/(6N) = 37.692093（HALCON golden 37.6920926）。
+    // UNI/LOW 的带覆盖全图，腐蚀后即内边界 (w-2)*(h-2)，与旧实现一致。
+    // mode 2/3（least_squares/mean）仍在整个 inner domain 上统计，
+    // Percent 用于选同质像素。
+    const NoiseContext cauto = buildNoiseContext(image, false);
+    if (!cauto.ok)
+    {
+        out.status = NoiseStatus::EstimateFailed;   // HALCON 3175
+        return out;
+    }
     const NoiseContext c = buildNoiseContext(image, true);
     if (!c.ok)
     {
@@ -8301,14 +8347,14 @@ NoiseEstimate EstimateNoise(const cv::Mat& image, NoiseMethod method, double per
     }
     if (method == NoiseMethod::Immerkaer)
     {
-        out.sigma = immerkaerNoise(c);
+        out.sigma = immerkaerNoise(cauto);
         out.status = (out.sigma > 0.0) ? NoiseStatus::Ok
                                        : NoiseStatus::EstimateFailed;
         return out;
     }
 
     double tau = 0.0;
-    if (!foerstnerNoise(c, immerkaerNoise(c), &tau) || !(tau > 0.0))
+    if (!foerstnerNoise(cauto, immerkaerNoise(cauto), &tau) || !(tau > 0.0))
     {
         out.status = NoiseStatus::EstimateFailed;   // HALCON 3175
         return out;
