@@ -1,10 +1,12 @@
-﻿#include "boundary.h"
+#include "boundary.h"
 
 #include "region_primitives.h"
 
 #include <algorithm>
 #include <cstdint>
+#include <chrono>
 #include <cstring>
+#include <cstdio>
 #include <stdexcept>
 #include <vector>
 
@@ -87,12 +89,20 @@ Region boundaryInner(const Region& region, const RowSpans& idx)
             acc.clear();
             return;
         }
-        size_t k = b;
         for (const auto& seg : acc)
         {
-            while (k < e && runs[k].ce - 1 < seg.first)
-                ++k;
-            for (size_t m = k; m < e && runs[m].cb + 1 <= seg.second; ++m)
+            // 行内 run 按 cb 升序且不重叠 ⇒ ce 也升序；
+            // 二分找第一个 ce-1 >= seg.first 的 run，避免从行首扫。
+            size_t lo2 = b, hi2 = e;
+            while (lo2 < hi2)
+            {
+                const size_t mid = (lo2 + hi2) / 2;
+                if (runs[mid].ce - 1 < seg.first)
+                    lo2 = mid + 1;
+                else
+                    hi2 = mid;
+            }
+            for (size_t m = lo2; m < e && runs[m].cb + 1 <= seg.second; ++m)
             {
                 const int32_t l = std::max(seg.first, runs[m].cb + 1);
                 const int32_t r = std::min(seg.second, runs[m].ce - 1);
@@ -137,8 +147,9 @@ Region boundaryInner(const Region& region, const RowSpans& idx)
             else
             {
                 acc.emplace_back(lo, hi);
+                // acc 已是本行腐蚀区间；与本行再求交是恒等，
+                // 省掉（减少 1/3 次 intersectSpans）。
                 intersectSpans(int64_t(y) - 1);
-                intersectSpans(y);
                 intersectSpans(int64_t(y) + 1);
             }
             int32_t c = A.cb;
@@ -225,6 +236,7 @@ Region boundaryOuter(const Region& region, const RowSpans& idx)
         }
         if (!pushed)
         {
+            size_t n1 = 0, n12 = 0;
             for (int32_t dy = -1; dy <= 1; ++dy)
             {
                 size_t rb, re;
@@ -232,9 +244,24 @@ Region boundaryOuter(const Region& region, const RowSpans& idx)
                     continue;
                 for (size_t k = rb; k < re; ++k)
                     raw.push_back(Span{runs[k].cb - 1, runs[k].ce + 1});
+                if (dy == -1)
+                    n1 = raw.size();
+                else if (dy == 0)
+                    n12 = raw.size();
             }
-            std::sort(raw.begin(), raw.end(),
-                      [](const Span& x, const Span& z) { return x.cb < z.cb; });
+            // 三段各自按 cb 有序，两次归并代替 std::sort。
+            if (n1 > 0 && n12 > n1)
+                std::inplace_merge(
+                    raw.begin(), raw.begin() + n1, raw.begin() + n12,
+                    [](const Span& x, const Span& z) { return x.cb < z.cb; });
+            if (n12 > 0 && raw.size() > n12)
+                std::inplace_merge(
+                    raw.begin(), raw.begin() + n12, raw.end(),
+                    [](const Span& x, const Span& z) { return x.cb < z.cb; });
+            else if (n1 > 0 && n12 == 0 && raw.size() > n1)
+                std::inplace_merge(
+                    raw.begin(), raw.begin() + n1, raw.end(),
+                    [](const Span& x, const Span& z) { return x.cb < z.cb; });
         }
 
         // 合并 raw -> spans
@@ -280,7 +307,7 @@ Region boundaryOuter(const Region& region, const RowSpans& idx)
 
 } // namespace
 
-Region boundary(const Region& region, const std::string& type)
+static Region boundaryImpl(const Region& region, const std::string& type)
 {
     if (type != "inner" && type != "outer" && type != "inner_filled")
         throw std::invalid_argument("boundary: unknown type '" + type + "'");
@@ -290,23 +317,36 @@ Region boundary(const Region& region, const std::string& type)
         return Region();
 
     Region out;
-    if (type == "inner")
+    const bool bprof2 = std::getenv("HV_BOUND_PROF") != nullptr;
+    const auto t1 = std::chrono::steady_clock::now();
+    if (type == "inner" || type == "outer")
     {
         RowSpans idx;
         idx.build(region);
-        return boundaryInner(region, idx);
-    }
-    if (type == "outer")
-    {
-        RowSpans idx;
-        idx.build(region);
-        return boundaryOuter(region, idx);
+        const auto t2 = std::chrono::steady_clock::now();
+        Region r2 = (type == "inner") ? boundaryInner(region, idx)
+                                      : boundaryOuter(region, idx);
+        if (bprof2)
+            std::fprintf(stderr,
+                         "[bound.prof] %s idx=%.3f body=%.3f runs=%zu outRuns=%zu\n",
+                         type.c_str(),
+                         std::chrono::duration<double, std::milli>(t2 - t1).count(),
+                         std::chrono::duration<double, std::milli>(
+                             std::chrono::steady_clock::now() - t2).count(),
+                         region.runs().size(), r2.runs().size());
+        return r2;
     }
 
     // inner_filled：HRLToCont 的外轮廓点集（每个分量各自取环，孔不算）。
     // 点集不是按行有序的，直接排序合并要 50–60 µs；改用 bbox 位图 +
     // 整字跳零扫行（与 skeleton 的输出扫描同一套做法）更快。
+    const bool bprof = std::getenv("HV_BOUND_PROF") != nullptr;
+    const auto tb0 = std::chrono::steady_clock::now();
     const std::vector<cv::Point2i> pts = outerContourPixels(region);
+    if (bprof)
+        std::fprintf(stderr, "[bound.prof] contour pts=%zu %.3f ms\n", pts.size(),
+                     std::chrono::duration<double, std::milli>(
+                         std::chrono::steady_clock::now() - tb0).count());
     if (pts.empty())
         return out;
     const BBox bb = region.bbox();
@@ -350,6 +390,18 @@ Region boundary(const Region& region, const std::string& type)
         }
     }
     return Region(std::move(outRuns), true);
+}
+
+Region boundary(const Region& region, const std::string& type, int clipWidth,
+                int clipHeight)
+{
+    Region out = boundaryImpl(region, type);
+    // HALCON 的 boundary 默认 clip_region='true'：结果裁到当前图像域。
+    // 'outer' 在区域贴边时会向外扩 1 像素（512² 上约 2*(w+h)-4 个），
+    // 不裁会与 HALCON 相差一圈（COMPARE_REPORT 的 symdiff=1927 即此）。
+    if (clipWidth > 0 && clipHeight > 0 && !out.empty())
+        out.clip(clipWidth, clipHeight);
+    return out;
 }
 
 } // namespace hv

@@ -459,6 +459,389 @@ void convCols(const cv::Mat& src, cv::Mat& dst, const Kernel& ker,
     }
 }
 
+// ---- 单行横向 / 按行纵向卷积（供「一个并行区跑完两趟」复用） ----
+// 内层代码与 convRows / convCols 逐字一致（累加顺序不变）⇒ 输出逐位可复现。
+void convRow1(const float* s, float* d, int cols, const Kernel& ker,
+              const int* padIdx, float* pad)
+{
+    const int half = ker.half;
+    const float* kp = ker.kf.data();
+    const bool even = (ker.order % 2) == 0;
+    const float k0 = kp[half];
+
+    const int np = cols + 2 * half;
+    for (int p = 0; p < np; ++p)
+        pad[p] = s[padIdx[p]];
+
+    int c = 0;
+#if defined(__AVX2__)
+    if (even)
+    {
+        for (; c + 16 <= cols; c += 16)
+        {
+            __m256 acc0 = _mm256_mul_ps(
+                _mm256_set1_ps(k0), _mm256_loadu_ps(&pad[c + half]));
+            __m256 acc1 = _mm256_mul_ps(
+                _mm256_set1_ps(k0),
+                _mm256_loadu_ps(&pad[c + half + 8]));
+            for (int j = 1; j <= half; ++j)
+            {
+                const __m256 kv = _mm256_set1_ps(kp[half + j]);
+                const __m256 a0 = _mm256_loadu_ps(&pad[c + half - j]);
+                const __m256 b0 = _mm256_loadu_ps(&pad[c + half + j]);
+                const __m256 a1 = _mm256_loadu_ps(&pad[c + half - j + 8]);
+                const __m256 b1 = _mm256_loadu_ps(&pad[c + half + j + 8]);
+                acc0 = _mm256_fmadd_ps(kv, _mm256_add_ps(a0, b0), acc0);
+                acc1 = _mm256_fmadd_ps(kv, _mm256_add_ps(a1, b1), acc1);
+            }
+            _mm256_storeu_ps(&d[c], acc0);
+            _mm256_storeu_ps(&d[c + 8], acc1);
+        }
+        for (; c + 8 <= cols; c += 8)
+        {
+            __m256 acc = _mm256_mul_ps(
+                _mm256_set1_ps(k0), _mm256_loadu_ps(&pad[c + half]));
+            for (int j = 1; j <= half; ++j)
+            {
+                const __m256 a = _mm256_loadu_ps(&pad[c + half - j]);
+                const __m256 b = _mm256_loadu_ps(&pad[c + half + j]);
+                acc = _mm256_fmadd_ps(_mm256_set1_ps(kp[half + j]),
+                                       _mm256_add_ps(a, b), acc);
+            }
+            _mm256_storeu_ps(&d[c], acc);
+        }
+    }
+    else
+    {
+        for (; c + 16 <= cols; c += 16)
+        {
+            __m256 acc0 = _mm256_setzero_ps();
+            __m256 acc1 = _mm256_setzero_ps();
+            for (int j = 1; j <= half; ++j)
+            {
+                const __m256 kv = _mm256_set1_ps(kp[half + j]);
+                const __m256 a0 = _mm256_loadu_ps(&pad[c + half - j]);
+                const __m256 b0 = _mm256_loadu_ps(&pad[c + half + j]);
+                const __m256 a1 = _mm256_loadu_ps(&pad[c + half - j + 8]);
+                const __m256 b1 = _mm256_loadu_ps(&pad[c + half + j + 8]);
+                acc0 = _mm256_fmadd_ps(kv, _mm256_sub_ps(a0, b0), acc0);
+                acc1 = _mm256_fmadd_ps(kv, _mm256_sub_ps(a1, b1), acc1);
+            }
+            _mm256_storeu_ps(&d[c], acc0);
+            _mm256_storeu_ps(&d[c + 8], acc1);
+        }
+        for (; c + 8 <= cols; c += 8)
+        {
+            __m256 acc = _mm256_setzero_ps();
+            for (int j = 1; j <= half; ++j)
+            {
+                const __m256 a = _mm256_loadu_ps(&pad[c + half - j]);
+                const __m256 b = _mm256_loadu_ps(&pad[c + half + j]);
+                acc = _mm256_fmadd_ps(_mm256_set1_ps(kp[half + j]),
+                                       _mm256_sub_ps(a, b), acc);
+            }
+            _mm256_storeu_ps(&d[c], acc);
+        }
+    }
+#endif
+    for (; c < cols; ++c)
+    {
+        float sum = even ? k0 * pad[c + half] : 0.0f;
+        if (even)
+        {
+            for (int j = 1; j <= half; ++j)
+                sum += kp[half + j] *
+                       (pad[c + half - j] + pad[c + half + j]);
+        }
+        else
+        {
+            for (int j = 1; j <= half; ++j)
+                sum += kp[half + j] *
+                       (pad[c + half - j] - pad[c + half + j]);
+        }
+        d[c] = sum;
+    }
+}
+
+void convCol1(float* d, int cols, const Kernel& ker, const float* s0,
+              const float* const* pneg, const float* const* ppos)
+{
+    const int half = ker.half;
+    const float* kp = ker.kf.data();
+    const bool even = (ker.order % 2) == 0;
+    const float k0 = kp[half];
+
+    int c = 0;
+#if defined(__AVX2__)
+    if (even)
+    {
+        for (; c + 16 <= cols; c += 16)
+        {
+            __m256 acc0 = _mm256_mul_ps(_mm256_set1_ps(k0),
+                                        _mm256_loadu_ps(s0 + c));
+            __m256 acc1 = _mm256_mul_ps(_mm256_set1_ps(k0),
+                                        _mm256_loadu_ps(s0 + c + 8));
+            for (int j = 1; j <= half; ++j)
+            {
+                const __m256 kv = _mm256_set1_ps(kp[half + j]);
+                const __m256 a0 = _mm256_loadu_ps(ppos[j] + c);
+                const __m256 b0 = _mm256_loadu_ps(pneg[j] + c);
+                const __m256 a1 = _mm256_loadu_ps(ppos[j] + c + 8);
+                const __m256 b1 = _mm256_loadu_ps(pneg[j] + c + 8);
+                acc0 = _mm256_fmadd_ps(kv, _mm256_add_ps(a0, b0), acc0);
+                acc1 = _mm256_fmadd_ps(kv, _mm256_add_ps(a1, b1), acc1);
+            }
+            _mm256_storeu_ps(d + c, acc0);
+            _mm256_storeu_ps(d + c + 8, acc1);
+        }
+        for (; c + 8 <= cols; c += 8)
+        {
+            __m256 acc = _mm256_mul_ps(_mm256_set1_ps(k0),
+                                       _mm256_loadu_ps(s0 + c));
+            for (int j = 1; j <= half; ++j)
+            {
+                const __m256 a = _mm256_loadu_ps(ppos[j] + c);
+                const __m256 b = _mm256_loadu_ps(pneg[j] + c);
+                acc = _mm256_fmadd_ps(_mm256_set1_ps(kp[half + j]),
+                                       _mm256_add_ps(a, b), acc);
+            }
+            _mm256_storeu_ps(d + c, acc);
+        }
+    }
+    else
+    {
+        for (; c + 16 <= cols; c += 16)
+        {
+            __m256 acc0 = _mm256_setzero_ps();
+            __m256 acc1 = _mm256_setzero_ps();
+            for (int j = 1; j <= half; ++j)
+            {
+                const __m256 kv = _mm256_set1_ps(kp[half + j]);
+                const __m256 a0 = _mm256_loadu_ps(ppos[j] + c);
+                const __m256 b0 = _mm256_loadu_ps(pneg[j] + c);
+                const __m256 a1 = _mm256_loadu_ps(ppos[j] + c + 8);
+                const __m256 b1 = _mm256_loadu_ps(pneg[j] + c + 8);
+                acc0 = _mm256_fmadd_ps(kv, _mm256_sub_ps(a0, b0), acc0);
+                acc1 = _mm256_fmadd_ps(kv, _mm256_sub_ps(a1, b1), acc1);
+            }
+            _mm256_storeu_ps(d + c, acc0);
+            _mm256_storeu_ps(d + c + 8, acc1);
+        }
+        for (; c + 8 <= cols; c += 8)
+        {
+            __m256 acc = _mm256_setzero_ps();
+            for (int j = 1; j <= half; ++j)
+            {
+                const __m256 a = _mm256_loadu_ps(ppos[j] + c);
+                const __m256 b = _mm256_loadu_ps(pneg[j] + c);
+                acc = _mm256_fmadd_ps(_mm256_set1_ps(kp[half + j]),
+                                       _mm256_sub_ps(a, b), acc);
+            }
+            _mm256_storeu_ps(d + c, acc);
+        }
+    }
+#endif
+    for (; c < cols; ++c)
+    {
+        float sum = even ? k0 * s0[c] : 0.0f;
+        if (even)
+        {
+            for (int j = 1; j <= half; ++j)
+                sum += kp[half + j] * (ppos[j][c] + pneg[j][c]);
+        }
+        else
+        {
+            for (int j = 1; j <= half; ++j)
+                sum += kp[half + j] * (ppos[j][c] - pneg[j][c]);
+        }
+        d[c] = sum;
+    }
+}
+
+// 横向卷积的直读版本：中间列直接从源行取数（不再逐行复制 pad），
+// 只有首尾各 half 列走 reflect101 标量。算术顺序与 convRow1 完全相同。
+void convRowFast(const float* s, float* d, int cols, const Kernel& ker)
+{
+    const int half = ker.half;
+    const float* kp = ker.kf.data();
+    const bool even = (ker.order % 2) == 0;
+    const float k0 = kp[half];
+
+    const int lo = half < cols ? half : cols;
+    const int hi = (cols - half) > lo ? (cols - half) : lo;
+
+    int c = 0;
+    for (; c < lo; ++c)
+    {
+        // 与 SIMD 路径用同一套舍入：先 mul 再 fma（否则边界列会差 1 ulp）。
+        float sum = even ? k0 * s[c] : 0.0f;
+        for (int j = 1; j <= half; ++j)
+        {
+            const float a = s[reflect101(c - j, cols)];
+            const float b = s[reflect101(c + j, cols)];
+            sum = std::fma(kp[half + j], even ? (a + b) : (a - b), sum);
+        }
+        d[c] = sum;
+    }
+
+#if defined(__AVX2__)
+    if (even)
+    {
+        for (; c + 16 <= hi; c += 16)
+        {
+            const float* base = s + c;
+            __m256 acc0 = _mm256_mul_ps(_mm256_set1_ps(k0),
+                                        _mm256_loadu_ps(base));
+            __m256 acc1 = _mm256_mul_ps(_mm256_set1_ps(k0),
+                                        _mm256_loadu_ps(base + 8));
+            for (int j = 1; j <= half; ++j)
+            {
+                const __m256 kv = _mm256_set1_ps(kp[half + j]);
+                const __m256 a0 = _mm256_loadu_ps(base - j);
+                const __m256 b0 = _mm256_loadu_ps(base + j);
+                const __m256 a1 = _mm256_loadu_ps(base - j + 8);
+                const __m256 b1 = _mm256_loadu_ps(base + j + 8);
+                acc0 = _mm256_fmadd_ps(kv, _mm256_add_ps(a0, b0), acc0);
+                acc1 = _mm256_fmadd_ps(kv, _mm256_add_ps(a1, b1), acc1);
+            }
+            _mm256_storeu_ps(d + c, acc0);
+            _mm256_storeu_ps(d + c + 8, acc1);
+        }
+        for (; c + 8 <= hi; c += 8)
+        {
+            const float* base = s + c;
+            __m256 acc = _mm256_mul_ps(_mm256_set1_ps(k0),
+                                       _mm256_loadu_ps(base));
+            for (int j = 1; j <= half; ++j)
+            {
+                const __m256 a = _mm256_loadu_ps(base - j);
+                const __m256 b = _mm256_loadu_ps(base + j);
+                acc = _mm256_fmadd_ps(_mm256_set1_ps(kp[half + j]),
+                                       _mm256_add_ps(a, b), acc);
+            }
+            _mm256_storeu_ps(d + c, acc);
+        }
+    }
+    else
+    {
+        for (; c + 16 <= hi; c += 16)
+        {
+            const float* base = s + c;
+            __m256 acc0 = _mm256_setzero_ps();
+            __m256 acc1 = _mm256_setzero_ps();
+            for (int j = 1; j <= half; ++j)
+            {
+                const __m256 kv = _mm256_set1_ps(kp[half + j]);
+                const __m256 a0 = _mm256_loadu_ps(base - j);
+                const __m256 b0 = _mm256_loadu_ps(base + j);
+                const __m256 a1 = _mm256_loadu_ps(base - j + 8);
+                const __m256 b1 = _mm256_loadu_ps(base + j + 8);
+                acc0 = _mm256_fmadd_ps(kv, _mm256_sub_ps(a0, b0), acc0);
+                acc1 = _mm256_fmadd_ps(kv, _mm256_sub_ps(a1, b1), acc1);
+            }
+            _mm256_storeu_ps(d + c, acc0);
+            _mm256_storeu_ps(d + c + 8, acc1);
+        }
+        for (; c + 8 <= hi; c += 8)
+        {
+            const float* base = s + c;
+            __m256 acc = _mm256_setzero_ps();
+            for (int j = 1; j <= half; ++j)
+            {
+                const __m256 a = _mm256_loadu_ps(base - j);
+                const __m256 b = _mm256_loadu_ps(base + j);
+                acc = _mm256_fmadd_ps(_mm256_set1_ps(kp[half + j]),
+                                       _mm256_sub_ps(a, b), acc);
+            }
+            _mm256_storeu_ps(d + c, acc);
+        }
+    }
+#endif
+    for (; c < cols; ++c)
+    {
+        float sum = even ? k0 * s[c] : 0.0f;
+        for (int j = 1; j <= half; ++j)
+        {
+            const float a = s[reflect101(c - j, cols)];
+            const float b = s[reflect101(c + j, cols)];
+            sum = std::fma(kp[half + j], even ? (a + b) : (a - b), sum);
+        }
+        d[c] = sum;
+    }
+}
+
+// 一次算子调用只开**一个** OpenMP 并行区：先整幅横向，再整幅纵向。
+// 两次 `omp for` 之间靠隐式 barrier 同步；算术与 convRows+convCols 完全相同。
+void convBoth(const cv::Mat& src, cv::Mat& dst, const Kernel& kx,
+              const Kernel& ky, const std::vector<int>& padIdx,
+              const std::vector<int>& rowIdx)
+{
+    const int rows = src.rows, cols = src.cols;
+    const int halfX = kx.half, halfY = ky.half;
+    const int k = 2 * halfY + 1;
+
+    cv::Mat tmp;
+    // 复用中间缓冲：每次调用重新分配 1.2MB 会反复触发缺页（实测占单次延迟很大一块）。
+    {
+        thread_local cv::Mat scratch;
+        if (scratch.rows != rows || scratch.cols != cols)
+            scratch.create(rows, cols, CV_32F);
+        tmp = scratch;
+    }
+    dst.create(src.size(), CV_32F);
+
+#ifdef _OPENMP
+#pragma omp parallel
+#endif
+    {
+        (void)padIdx;
+        std::vector<const float*> pneg((size_t)halfY + 1, nullptr);
+        std::vector<const float*> ppos((size_t)halfY + 1, nullptr);
+
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for (int r = 0; r < rows; ++r)
+            convRowFast(src.ptr<float>(r), tmp.ptr<float>(r), cols, kx);
+
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for (int r = 0; r < rows; ++r)
+        {
+            const int* ix = rowIdx.data() + (size_t)r * k;
+            for (int j = 1; j <= halfY; ++j)
+            {
+                pneg[j] = tmp.ptr<float>(ix[halfY - j]); // r + j
+                ppos[j] = tmp.ptr<float>(ix[halfY + j]); // r - j
+            }
+            convCol1(dst.ptr<float>(r), cols, ky, tmp.ptr<float>(ix[halfY]),
+                     pneg.data(), ppos.data());
+        }
+    }
+}
+
+// 索引表按 (n, half) 缓存（线程局部，避免每次调用重建 + 加锁）。
+const std::vector<int>& cachedPadIndex(int n, int half)
+{
+    thread_local std::map<std::pair<int, int>, std::vector<int>> tab;
+    const auto key = std::make_pair(n, half);
+    auto it = tab.find(key);
+    if (it == tab.end())
+        it = tab.emplace(key, makePadIndex(n, half)).first;
+    return it->second;
+}
+
+const std::vector<int>& cachedRowIndex(int n, int half)
+{
+    thread_local std::map<std::pair<int, int>, std::vector<int>> tab;
+    const auto key = std::make_pair(n, half);
+    auto it = tab.find(key);
+    if (it == tab.end())
+        it = tab.emplace(key, makeIndex(n, half)).first;
+    return it->second;
+}
+
 // 两通道融合：对 A/B 同时做同样的横向卷积。
 // 两个独立累加链既隐藏 FMA 延迟，又共享 pad 索引和并行区。
 void convRows2(const cv::Mat& A, const cv::Mat& B, cv::Mat& OA, cv::Mat& OB,
@@ -716,13 +1099,14 @@ void derivativePair(const cv::Mat& A, const cv::Mat& B, int ox, int oy,
 cv::Mat derivativeImage(const cv::Mat& src, int ox, int oy,
                         const DerivOptions& opt)
 {
-    cv::Mat tmp, out;
+    cv::Mat out;
     const Kernel& kx = getKernel(ox, opt.sigmaCol);
     const Kernel& ky = getKernel(oy, opt.sigmaRow);
 
     // 先列方向，再行方向。两者可交换；按 HALCON 的 x/y 语义分别取 sigmaCol/sigmaRow。
-    convRows(src, tmp, kx, makePadIndex(src.cols, kx.half));
-    convCols(tmp, out, ky, makeIndex(src.rows, ky.half));
+    // 第三十五轮：两趟合成一个并行区（唯一默认路径），索引表缓存。
+    convBoth(src, out, kx, ky, cachedPadIndex(src.cols, kx.half),
+             cachedRowIndex(src.rows, ky.half));
     return out;
 }
 

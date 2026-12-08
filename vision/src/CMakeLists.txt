@@ -16,6 +16,8 @@ add_library(vision_core STATIC
     filter/binomial_filter.cpp
     filter/gauss_filter.cpp
     filter/smooth_image.cpp
+    filter/zoom_image.cpp
+    filter/mean_image.cpp
     filter/edges_sub_pix.cpp
     filter/facet_chain.cpp
     filter/edge_mask_quantized.cpp
@@ -25,6 +27,7 @@ add_library(vision_core STATIC
     morphology/regionMorphology.cpp
     morphology/morph_core.cpp
     morphology/region_bridge.cpp
+    morphology/gray_morphology.cpp
     region/region_primitives.cpp
     region/region_ops.cpp
     region/fill_up.cpp
@@ -37,6 +40,8 @@ add_library(vision_core STATIC
     region/threshold.cpp
     region/distance_transform.cpp
     region/dyn_threshold.cpp
+    region/binary_threshold.cpp
+    region/domain_ops.cpp
     region/shape_trans.cpp
     region/intensity.cpp
     region/partition.cpp
@@ -49,7 +54,8 @@ add_library(vision_core STATIC
     region/xld_features.cpp
     region/region_features.cpp
     region/select_shape.cpp
-    region/select_shape_proto.cpp)
+    region/select_shape_proto.cpp
+    metrology/metrology.cpp)
 
 target_include_directories(vision_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/core
@@ -58,6 +64,7 @@ target_include_directories(vision_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/filter
     ${CMAKE_CURRENT_SOURCE_DIR}/morphology
     ${CMAKE_CURRENT_SOURCE_DIR}/region
+    ${CMAKE_CURRENT_SOURCE_DIR}/metrology
     ${OpenCV_INCLUDE_DIRS})
 
 target_link_libraries(vision_core PUBLIC ${OpenCV_LIBS})

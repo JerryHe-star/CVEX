@@ -78,17 +78,26 @@ Image smoothImage(const Image& src, const std::string& filter, double alpha);
 ///     内部 IPFBVDEAmpPhi（byte 表）structural 图像 3945/4096 逐值、
 ///     平均差 0.037、最大 2，直方图 low（P10/25/50）与 HALCON 同为
 ///     8/13/21。
-///   · **两条内部 AmpPhi 路径（2026-12-02 定案）**：HALCON 按输入类型
-///     分派（IPEdge.c）：byte 图调 IPFBVDEAmpPhi，real 图调
-///     IPFFBVDEAmpPhi。两者幅值表不同：
-///       - `edges_sub_pix` 的 facet 链路（real 化）用 3143 项毫弧度
-///         sec 表：`internalByteCorrect=true`（ampPhiFromGradients）；
-///       - `estimate_noise` 的 byte 链路用 IPCDCorrection 的 91 项整度
-///         修正表 T（45°=4/3、0°/90°=1）：`cdByteTable=true`。
-///     在 noise golden 的 64×64 结构图上，T 路径与 HALCON 内部 byte amp
-///     逐值 **3962/4096**（±1 共 133、±2 共 1），P10/P25/P50 的选区与
-///     HALCON 仅差 1–2 像素；mean/least_squares 的 P10/P25/P50 因此
-///     全部通过（mean P10/P25 逐值、P50 rel 3e-6）。
+///   · **两条内部 AmpPhi 路径（2026-12-06 修正）**：HALCON 的 IPEdges 有两个
+///     选择位——`type` 选输出平面类型（1=byte amp、2=float amp），`a10` 选
+///     幅值修正表（0=3143 项毫弧度 sec 表、1=IPCDCorrection 的 91 项整度
+///     表，45°=4/3、0°/90°=1）。probe_amp_file 的 oracle 实测：
+///       - `type=2, a10=0` → 与 sec 表（`internalByteCorrect=true`、
+///         `cdByteTable=false`）**逐值一致**（blister 262143/262144）；
+///       - `type=2, a10=1` → 与 CD 表（`cdByteTable=true`）94.5% 逐值，
+///         差 −1.4..+1.6（仅 float32 递推舍入）；
+///       - `type=1, a10=1` → CD 表四舍五入后 94.95%（blister）、96.73%
+///         （64×64，即 3962/4096），P20 分位 q 完全相同。
+///     两表互差 +3.07%（a10=0 更高），与 `edges_image` / `edges_sub_pix` 的
+///     公开结果无关（公开路径走 `internalByteCorrect=false` 的独立链路）。
+///   · **estimate_noise 用哪一个**：CIPNoise.c `sub_181119480` 的原始调用是
+///     `IPEdges(..., filter=2, type=1, alpha=0.5, 0, -1, -1, a10=1, a11=0, ...)`
+///     且 amp 平面由 `HTmpImage(..., 1 /*byte*/, ...)` 建为 byte 图 → 走的
+///     就是 **CD 表**，因此 `selectHomogeneous` 的 `cdByteTable=true` 是对的。
+///   · 在 noise golden 的 64×64 结构图上，CD 表与 byte amp oracle 逐值
+///     3962/4096（±1 共 133、±2 共 1），P10/P25/P50 的选区与 HALCON 仅差
+///     1–2 像素；mean/least_squares 的 P10/P25/P50 因此全部通过
+///     （mean P10/P25 逐值、P50 rel 3e-6）。
 ///     公开 edges_image/smooth_image 路径仍用整数度 sec（下方 else）。
 ///
 /// Alpha <= 0 → std::invalid_argument。src 必须是 CV_8U。
@@ -104,6 +113,33 @@ cv::Mat deriche2Amplitude(const cv::Mat& src, double alpha,
                           bool internalByteCorrect = false,
                           bool lanserTable = false,
                           bool cdByteTable = false);
+
+/// region 版 byte amp：只在 mask 非零像素上做 deriche2 递推（行/列都按
+/// region runs 独立递推，prologue 用 run 内 reflect-101），对应 HALCON
+/// `IPEdges(..., region, filter=deriche2, type=1, a10=1)` 的行为。
+/// estimate_noise 的 m1b/sub_181119480 用的是这种「region 版」幅值：
+/// 与全域版在 run 边界差很多（blister 上 6.5% 像素差 ±1..2、少数差 200+），
+/// 是 estimate_noise σ 最后 0.1–0.4% 残差的来源（见 todo §G.54）。
+/// src 必须 CV_8U；mask CV_8U 同尺寸（非 0 = 在区域内）。
+/// 诊断：region 版原始编导数（H 沿 axis，每个 run 段内 reflect-101）。
+cv::Mat deriche2DerivRawRegion(const cv::Mat& src, double alpha, int axis,
+                                const cv::Mat& mask);
+
+/// 诊断：worker 版 region amp（§G.124 破解的组合方式）。
+cv::Mat deriche2AmplitudeRegionWorker(const cv::Mat& src, double alpha,
+                                       const cv::Mat& mask);
+
+cv::Mat deriche2AmplitudeRegion(const cv::Mat& src, double alpha,
+                                const cv::Mat& mask, bool cdByteTable = true);
+
+/// 同上的「截断上下文重启」版本（第四十二轮 §G.56 推出的 HALCON 模型）：
+/// 每个 run 的 F/B 初值用 run **外**的真实样本做 prologue 卷积（图像边界
+/// reflect-101），run 内才用一阶递推；两遍可分离滤波都是如此。
+/// 与 `deriche2AmplitudeRegion` 的区别：后者把每个 run 当独立信号（段内
+/// reflect-101），本函数只在 run 边界「重启」，内部与全域递推一致。
+cv::Mat deriche2AmplitudeRegionCtx(const cv::Mat& src, double alpha,
+                                   const cv::Mat& mask,
+                                   bool cdByteTable = true);
 
 /// edges_image/edges_sub_pix 的 deriche1/lanser1 幅值（内部 AmpPhi）。
 /// 平滑核 s[k]=(1+α|k|)E^{|k|}，导数核 h[k]=kE^{|k|}（奇对称），

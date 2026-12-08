@@ -21,6 +21,33 @@ Region singlePixel(int32_t row, int32_t col)
     return r;
 }
 
+// shape_trans 的圆用连续半径栅格化（像素中心到圆心的欧氏距离 <= radius）。
+// 注意：公开算子 gen_circle 按 HALCON 的数字圆盘量化（直径 k=floor(2R)），
+// 两者语义不同；shape_trans 的 golden 由本函数复现。
+Region discContinuous(double row, double col, double radius)
+{
+    Region out;
+    if (!(radius > 0.0))
+        return out;
+    const double kEps = 1e-12;
+    const int32_t r1 = int32_t(std::ceil(row - radius));
+    const int32_t r2 = int32_t(std::floor(row + radius));
+    for (int32_t y = r1; y <= r2; ++y)
+    {
+        const double dy = double(y) - row;
+        const double hw2 = radius * radius - dy * dy;
+        if (hw2 < 0.0)
+            continue;
+        const double hw = std::sqrt(hw2);
+        const int32_t cb = int32_t(std::ceil(col - hw - kEps));
+        const int32_t ce = int32_t(std::floor(col + hw + kEps));
+        if (cb <= ce)
+            out.addRun(y, cb, ce);
+    }
+    out.setConvexPrimitive(true);
+    return out;
+}
+
 Region innerCenter(const Region& region)
 {
     const Region skel = thinRegion(region);
@@ -92,14 +119,14 @@ Region shapeTrans(const Region& region, const std::string& type,
         const CircleParams c = smallestCircle(region);
         if (region.empty())
             return Region();
-        out = genCircle(c.row, c.col, c.radius);
+        out = discContinuous(c.row, c.col, c.radius);
     }
     else if (type == "inner_circle")
     {
         const CircleParams c = innerCircle(region);
         if (region.empty())
             return Region();
-        out = genCircle(c.row, c.col, c.radius);
+        out = discContinuous(c.row, c.col, c.radius);
     }
     else if (type == "rectangle2")
     {

@@ -35,6 +35,14 @@ sliceFacetChainsByRecords(
     const std::vector<std::vector<std::pair<double, double>>>& raw,
     const std::vector<FacetChainRecord>& records);
 
+// 合并模式（uint2 amp 调用方：shen/deriche1/lanser1）：丢弃 < minAttachLen
+// 点的短原始链，其余原始链原样输出；连接记录不参与合并（BLOB 的 4 条 2 点
+// 角链被丢弃后为 21 点 golden；拼接实验会得到 26 点）。
+std::vector<std::vector<std::pair<double, double>>>
+mergeFacetChainsByRecords(
+    const std::vector<std::vector<std::pair<double, double>>>& raw,
+    const std::vector<FacetChainRecord>& records, size_t minAttachLen = 3);
+
 // ---------------------------------------------------------------------------
 // facet 链化行走（sub_180EC7660 的 walk + 端点连接，2026-11-29 解码）。
 //
@@ -73,6 +81,8 @@ struct FacetChainPlanes
     const float* row = nullptr;
     const float* col = nullptr;
     const unsigned char* valid = nullptr; // 非 0 = facet 有效像素
+    const float* ir = nullptr; // facet 一阶导数 Ir（v102 的输入）
+    const float* ic = nullptr; // facet 一阶导数 Ic
 };
 
 struct FacetChainResult
@@ -81,11 +91,12 @@ struct FacetChainResult
     std::vector<std::vector<std::pair<double, double>>> raw;
     // 切分后的链（float amp 调用方：sobel/deriche2/lanser2/canny）。
     std::vector<std::vector<std::pair<double, double>>> sliced;
-    // 合并后的链（uint2 amp 调用方：shen/deriche1/lanser1）：连接记录
-    // 不切分，出现在记录 attachChain 里的短链被并入主链、不再单独输出。
-    // 证据：probe_chain_bp2_shen / _d1（BLOB 的 7660 输出 5 链槽 +
-    // 3～4 条记录、flag=0，最终只输出主链 21 点）；而 sobel/deriche2 的
-    // 记录 flag=1、最终按记录切分并保留 attach 链。
+    // 合并后的链（uint2 amp 调用方：shen/deriche1/lanser1）：原始链中
+    // <3 点的短链丢弃，其余原样输出（连接记录不切分、不拼接）。
+    // 证据：probe_chain_bp2_shen（BLOB 的 7660 输出 5 个链槽 + 4 条记录、
+    // flag=0，最终只输出 21 点主链；4 条 2 点角链被丢弃）。密集图上按
+    // 旧的“丢弃 attach 链”只剩 30817 点，改为本规则后 52768 点，接近
+    // HALCON 的 57240（doc/COMPARE_REPORT.md）。
     std::vector<std::vector<std::pair<double, double>>> merged;
     std::vector<FacetChainRecord> records;
 };

@@ -277,6 +277,8 @@ double shsAmplitude(double gx, double gy, bool mshen, bool first)
 std::vector<XldCont> edgesSubPix(const Image& src, const std::string& filter,
                                  double alpha, double low, double high)
 {
+    // HV_FACET_SRC 诊断用：facet 输入图缓存。
+    cv::Mat gFacetSrcBuf;
     if (src.empty())
         return {};
 
@@ -541,7 +543,9 @@ std::vector<XldCont> edgesSubPix(const Image& src, const std::string& filter,
     // probe_chain_case0/probe_chain_bp2_d1；BLOB 与 16×16 噪声图逐点
     // ≤6e-6（tests/data/facet_walk_blob_golden.txt、edges_rand2_golden.txt）。
     auto runFacet = [&](const cv::Mat& amp, bool reversePoints,
-                        bool mergeAttach = false) -> std::vector<XldCont> {
+                        bool mergeAttach = false,
+                        const cv::Mat* facetSrc = nullptr)
+        -> std::vector<XldCont> {
         const bool prof = std::getenv("HV_EDGES_PROF") != nullptr;
         const bool dbgChain = std::getenv("HV_FACET_DEBUG") != nullptr;
         const auto profT0 = std::chrono::steady_clock::now();
@@ -577,9 +581,19 @@ std::vector<XldCont> edgesSubPix(const Image& src, const std::string& filter,
             r = std::min(std::max(r, 0), rows - 1);
             c = std::min(std::max(c, 0), cols - 1);
             // amp 已按 float32 取整；转回 float 即 HALCON 的输入平面值。
-            return (float)amp.at<double>(r, c);
+            return (float)(facetSrc ? facetSrc->at<double>(r, c)
+                                    : amp.at<double>(r, c));
         };
         const size_t np = (size_t)rows * cols;
+        // 诊断开关：shen/deriche1 走 uint2 amp 路径时，HALCON 的有效点规则
+        // 可能与 float amp 路径（sobel/deriche2）不同——密集图上点数只有
+        // HALCON 的 54%（COMPARE_REPORT.md）。HV_SHEN_RELAX=1 时跳过 H<0
+        // 与 |t|<=0.6 的筛选，用于定位有效掩膜差异。
+        const bool relaxShen = isShen && std::getenv("HV_SHEN_RELAX") != nullptr;
+        // 诊断：facet 亚像素偏移阈值（§G.59 实验用；默认 0.6）。
+        double facetTMax = 0.6;
+        if (const char* e9 = std::getenv("HV_FACET_TMAX"))
+            facetTMax = std::atof(e9);
         // HALCON facet worker 的 5 个平面（float32，行优先索引）：
         //   amp = |gx|+|gy|；dir = 半角公式给出的法向分量；row/col = 亚像素坐标。
         // 方向按 sub_180EA8F40（非 AVX 路径）的闭式复刻：
@@ -590,6 +604,7 @@ std::vector<XldCont> edgesSubPix(const Image& src, const std::string& filter,
         // ≤1 ULP（probe_facet_in2 的输入平面 + work_01 输出平面核对）。
         std::vector<float> fAmp(np, 0.0f), fDirU(np, 0.0f), fDirV(np, 0.0f),
             fRow(np, 0.0f), fCol(np, 0.0f);
+        std::vector<float> fIr2(np, 0.0f), fIc2(np, 0.0f);
         std::vector<unsigned char> fValid(np, 0);
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
@@ -661,11 +676,18 @@ std::vector<XldCont> edgesSubPix(const Image& src, const std::string& filter,
                 const double oU = (double)foU, oV = (double)foV;
                 const double L = oU * Ir + oV * Ic;
                 const double H = (oU * p2 + 2.0 * oV * p3) * oU + oV * oV * p4;
+                double t = 0.0;
                 if (!(H < 0.0))
-                    continue;
-                const double t = -L / H;
-                if (!std::isfinite(t))
-                    continue;
+                {
+                    if (!relaxShen)
+                        continue;
+                }
+                else
+                {
+                    t = -L / H;
+                    if (!std::isfinite(t))
+                        continue;
+                }
                 // sub_180EA75C0（facet worker）：亚像素偏移超过阈值的点
                 // 不写入 row/col（且 amp 平面在该像素被清零）。阈值由
                 // case0（16×16 噪声阶跃）的 HALCON 输入平面反推：
@@ -674,16 +696,55 @@ std::vector<XldCont> edgesSubPix(const Image& src, const std::string& filter,
                 // probe_chain_case0 的 a4 幅值平面在 10 个像素上被清零，
                 // 与 |t|>0.6 完全一致）。
                 const double dx = t * oV, dy = t * oU;
-                if (std::fabs(dx) > 0.6 || std::fabs(dy) > 0.6)
+                if (!relaxShen &&
+                    (std::fabs(dx) > facetTMax ||
+                     std::fabs(dy) > facetTMax))
                     continue;
                 const size_t pi = (size_t)r * cols + c;
                 fAmp[pi] = (float)amp.at<double>(r, c);
+                fIr2[pi] = fIr;
+                fIc2[pi] = fIc;
                 fDirU[pi] = foU;
                 fDirV[pi] = foV;
                 fRow[pi] = (float)((double)r + dy);
                 fCol[pi] = (float)((double)c + dx);
                 fValid[pi] = 1;
             }
+        if (std::getenv("HV_FACET_AMP_DUMP"))
+        {
+            const std::string pre = "build/facetamp_" + f;
+            auto dumpD = [](const std::string& fn, const cv::Mat& m) {
+                FILE* fd2 = std::fopen(fn.c_str(), "w");
+                if (!fd2)
+                    return;
+                for (int yy = 0; yy < m.rows; ++yy)
+                {
+                    for (int xx = 0; xx < m.cols; ++xx)
+                        std::fprintf(fd2, "%.9g ",
+                                     m.at<double>(yy, xx));
+                    std::fprintf(fd2, "\n");
+                }
+                std::fclose(fd2);
+            };
+            auto dumpF = [](const std::string& fn,
+                            const std::vector<float>& v, int w2,
+                            int h2) {
+                FILE* fd2 = std::fopen(fn.c_str(), "w");
+                if (!fd2)
+                    return;
+                for (int yy = 0; yy < h2; ++yy)
+                {
+                    for (int xx = 0; xx < w2; ++xx)
+                        std::fprintf(fd2, "%.9g ",
+                                     (double)v[(size_t)yy * w2 + xx]);
+                    std::fprintf(fd2, "\n");
+                }
+                std::fclose(fd2);
+            };
+            dumpD(pre + "_amp.txt", amp);
+            dumpF(pre + "_ir.txt", fIr2, cols, rows);
+            dumpF(pre + "_ic.txt", fIc2, cols, rows);
+        }
         // 链化：sub_180EC7660 的行走 + 端点连接 + 记录切分（facet_chain.h）。
         // 验收：tests/data/facet_walk_blob_golden.txt（HALCON 平面 →
         // 与 edges_sub_pix('sobel') 的 20 条链逐点一致）。
@@ -695,6 +756,8 @@ std::vector<XldCont> edgesSubPix(const Image& src, const std::string& filter,
         planes.row = fRow.data();
         planes.col = fCol.data();
         planes.valid = fValid.data();
+        planes.ir = fIr2.data();
+        planes.ic = fIc2.data();
         if (std::getenv("HV_FACET_PLANES"))
         {
             static int planeDumpId = 0;
@@ -739,10 +802,10 @@ std::vector<XldCont> edgesSubPix(const Image& src, const std::string& filter,
                     .count();
             std::fprintf(stderr,
                          "[edges.prof] facet=%.1fms chain=%.1fms valid=%zu "
-                         "chains=%zu\n",
+                         "chains=%zu records=%zu\n",
                          msPlanes, msChains,
                          std::count(fValid.begin(), fValid.end(), (unsigned char)1),
-                         res.raw.size());
+                         res.raw.size(), res.records.size());
         }
         if (std::getenv("HV_FACET_RAW"))
         {
@@ -764,6 +827,27 @@ std::vector<XldCont> edgesSubPix(const Image& src, const std::string& filter,
                              (double)r.row, (double)r.col);
         }
 
+        if (std::getenv("HV_FACET_DUMP_SEEDS"))
+        {
+            const std::string dst = "build/facet_seeds_" + f + ".txt";
+            std::remove(dst.c_str());
+            std::rename("build/facet_seeds.txt", dst.c_str());
+        }
+        if (std::getenv("SBM_DUMP_RAW"))
+        {
+            FILE* fr = std::fopen(
+                ("build/sbm_raw_" + f + ".txt").c_str(), "w");
+            if (fr)
+            {
+                for (const auto& ch : res.raw)
+                {
+                    for (const auto& q : ch)
+                        std::fprintf(fr, "%.6f %.6f\n", q.first, q.second);
+                    std::fprintf(fr, "-1 -1\n");
+                }
+                std::fclose(fr);
+            }
+        }
         std::vector<XldCont> out;
         const std::vector<std::vector<std::pair<double, double>>>& chains =
             mergeAttach ? res.merged : res.sliced;
@@ -848,7 +932,16 @@ std::vector<XldCont> edgesSubPix(const Image& src, const std::string& filter,
                                                                    ampT0)
                              .count());
         }
-        return runFacet(amp, false);
+        // 诊断：HV_FORCE_MERGE=1 / HV_FORCE_SLICE=1 强制切换记录切分模式。
+        const bool forceMerge = std::getenv("HV_FORCE_MERGE") != nullptr;
+        const bool forceSlice = std::getenv("HV_FORCE_SLICE") != nullptr;
+        const bool useGrayFacet =
+            std::getenv("HV_FACET_SRC") != nullptr &&
+            f != "sobel" && f != "shen";
+        if (useGrayFacet)
+            src.plane0().convertTo(gFacetSrcBuf, CV_64F);
+        return runFacet(amp, false, forceMerge && !forceSlice,
+                         useGrayFacet ? &gFacetSrcBuf : nullptr);
     }
     if (f == "canny")
     {
@@ -885,7 +978,7 @@ std::vector<XldCont> edgesSubPix(const Image& src, const std::string& filter,
                          std::chrono::duration<double, std::milli>(
                              std::chrono::steady_clock::now() - preT0)
                              .count());
-        return runFacet(mag, false, /*mergeAttach=*/true);
+        return runFacet(mag, false, !std::getenv("HV_FORCE_SLICE"));
     }
 
     cv::Mat mask = cv::Mat::zeros(rows, cols, CV_8U);
@@ -1464,11 +1557,13 @@ std::vector<XldCont> edgesSubPix(const Image& src, const std::string& filter,
         out.push_back(std::move(e));
     }
 
-    if (isShen && out.size() > 1)
+    if (isShen && out.size() > 1 && !std::getenv("HV_SHEN_KEEPSHORT"))
     {
         // facet 掩膜里孤立的 1–2 点碎片（例如 BLOB 四个角上各有一个
         // 2 点对角支链）HALCON 不单独输出（sub_180EC7660 的链化要求
         // 至少有 3 个脊点）。丢弃这些短链。
+        // HV_SHEN_KEEPSHORT=1 用于诊断：密集边缘图（如 512² 真实图）
+        // 上 HALCON 会输出大量 1–2 点链，本规则可能是点数偏少的原因之一。
         out.erase(std::remove_if(out.begin(), out.end(),
                                  [](const XldCont& c) { return c.size() < 3; }),
                   out.end());
@@ -1488,6 +1583,39 @@ std::vector<XldCont> edgesSubPix(const Image& src, const std::string& filter,
         }
     }
     return out;
+}
+
+cv::Mat shenAmplitudeMap(const Image& src, double alpha, bool mshen)
+{
+    if (src.empty())
+        return cv::Mat();
+    const double a = std::max(alpha, 0.01);
+    cv::Mat gray;
+    src.plane0().convertTo(gray, CV_64F);
+    cv::Mat smx, smy, gx, gy;
+    shsSmoothAxis(gray, smx, a, 1); // S_x
+    shsSmoothAxis(gray, smy, a, 0); // S_y
+    shsDerivAxis(smy, gx, a, 1);    // D_x S_y
+    shsDerivAxis(smx, gy, a, 0);    // D_y S_x
+    cv::Mat mag(gx.size(), CV_64F);
+    // 逐像素幅值原来是串行的：262144 次 shsAmplitude（表查值 + 插值）在大图上
+    // 是可见的固定开销。它是纯逐像素运算、与顺序无关，因此直接并行 +
+    // 把行指针/末行标志提出内层循环（结果逐位不变）。
+    const int rows = gx.rows, cols = gx.cols;
+    const int lastRow = rows - 1;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (int r = 0; r < rows; ++r)
+    {
+        const double* px = gx.ptr<double>(r);
+        const double* py = gy.ptr<double>(r);
+        double* pm = mag.ptr<double>(r);
+        const bool last = (r == lastRow);
+        for (int c = 0; c < cols; ++c)
+            pm[c] = (double)(float)shsAmplitude(px[c], py[c], mshen, last);
+    }
+    return mag;
 }
 
 } // namespace hv

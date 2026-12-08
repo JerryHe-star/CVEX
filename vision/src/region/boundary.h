@@ -18,6 +18,10 @@ namespace hv {
 
 /// HALCON boundary：type ∈ {"inner","outer","inner_filled"}。
 /// 未知 type 抛 std::invalid_argument（对应 HALCON 3406）。
-Region boundary(const Region& region, const std::string& type = "inner");
+/// clipWidth/clipHeight > 0 时按 HALCON 默认 clip_region='true' 把结果裁到
+/// [0,w-1]×[0,h-1]；'outer' 贴边时会外扩 1 像素，必须传图像尺寸才能与
+/// HALCON 逐 run 一致（不传则保留旧的无裁剪语义）。
+Region boundary(const Region& region, const std::string& type = "inner",
+                int clipWidth = 0, int clipHeight = 0);
 
 } // namespace hv

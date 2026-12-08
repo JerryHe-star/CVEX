@@ -66,8 +66,12 @@ endfunction()
 # src/    -> vision_core 静态库（HALCON 分类：3d_reconstruction / filter /
 #            morphology；公共 I/O 在 common）
 # tests/  -> vision_tests 测试程序，只链接 vision_core
+# 必须在 add_subdirectory 之前调用，否则子目录里的 add_test 不会注册。
+enable_testing()
+
 add_subdirectory(src)
 add_subdirectory(tests)
+add_subdirectory(apps)
 
 # ---------------------------------------------------------------- MFC 测试界面
 # MatchTool 的源码在仓库根目录 MatchTool/，这里只把 match_tool 目标接进 vision
@@ -92,7 +96,6 @@ elseif(MSVC AND WIN32)
     message(STATUS "VISION_BUILD_MATCH_TOOL=OFF：不构建 MFC 界面")
 endif()
 
-enable_testing()
 add_test(NAME morphology_selftest COMMAND vision_tests morph --selftest)
 add_test(NAME core_types_selftest COMMAND vision_tests types)
 add_test(NAME region_selftest COMMAND vision_tests region)

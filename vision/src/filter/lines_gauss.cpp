@@ -4,6 +4,7 @@
 #include "line_model_tables.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -16,6 +17,22 @@
 namespace hv {
 
 namespace {
+
+// 环境变量诊断开关：每个进程只读一次。热循环里逐像素 getenv 会扫描
+// 环境块（2 万+ 次），在 512² 图上占数十毫秒（edges_sub_pix 同类问题
+// 见 doc/todo.md §G.24）。
+const bool kLinesDebug = std::getenv("HV_LINES_DEBUG") != nullptr;
+const bool kLinesTrace = std::getenv("HV_LINES_TRACE") != nullptr;
+const bool kLinesDumpD = std::getenv("HV_LINES_DUMPD") != nullptr;
+const bool kLinesDumpPlanes = std::getenv("HV_LINES_DUMPPLANES") != nullptr;
+const bool kLinesDumpClass = std::getenv("HV_LINES_DUMPCLASS") != nullptr;
+const bool kLinesDumpOut = std::getenv("HV_LINES_DUMPOUT") != nullptr;
+const bool kLinesProf = std::getenv("HV_LINES_PROF") != nullptr;
+const int kLinesNmsMode = [ ] {
+    if (const char* e = std::getenv("HV_LG_NMS"))
+        return std::atoi(e);
+    return 0;
+}();
 
 double sampleBilinear(const cv::Mat& m, double r, double c)
 {
@@ -211,7 +228,7 @@ LineScan scanResponse(const cv::Mat& amp, double r, double c, double nr,
 
     double bestPlus = 0.0, bestMinus = 0.0;
     bool havePlus = false, haveMinus = false;
-    static const bool dbg = std::getenv("HV_LINES_DEBUG") != nullptr;
+    static const bool dbg = kLinesDebug;
     if (dbg)
         std::fprintf(stderr, "[scan] r=%.2f c=%.2f n=(%.3f,%.3f) steps=%d offs=%zu\n",
                      r, c, nr, nc, steps, offs.size());
@@ -456,6 +473,17 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
     const bool light = (lightDark == "light");
     const double highEff = std::max(low, high);
 
+    // 阶段耗时诊断（HV_LINES_PROF=1，默认关闭；与结果无关）。
+    const auto profClock = [] { return std::chrono::steady_clock::now(); };
+    const auto profT0 = profClock();
+    auto profMs = [&](const char* what, decltype(profClock()) t) {
+        if (!kLinesProf)
+            return;
+        const double ms =
+            std::chrono::duration<double, std::milli>(profClock() - t).count();
+        std::fprintf(stderr, "[lines.prof] %-8s %.1f ms\n", what, ms);
+    };
+
     DerivOptions opt;
     opt.sigmaCol = sigma;
     opt.sigmaRow = sigma;
@@ -470,6 +498,8 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
         !derivateGauss(in, "xy", opt, ixy, err) ||
         !derivateGauss(in, "yy", opt, iyy, err))
         throw std::runtime_error("lines_gauss: derivateGauss failed: " + err);
+    profMs("deriv", profT0);
+    const auto profHess = profClock();
 
     // 双精度梯度用于脊线判据（sampleBilinear 取 double）。
     cv::Mat ix64, iy64;
@@ -485,6 +515,12 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
     cv::Mat ptX(rows, cols, CV_64F, cv::Scalar(0));
     cv::Mat ptY(rows, cols, CV_64F, cv::Scalar(0));
 
+    // 逐像素 Hessian 分解：每行写入独立元素，可安全按行并行。
+    // 512² 真实图上这段约占 lines_gauss 总耗时的 1/4（其余是 5 次
+    // derivateGauss 与宽度阶段）。
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
     for (int r = 0; r < rows; ++r)
         for (int c = 0; c < cols; ++c)
         {
@@ -544,7 +580,9 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
         }
 
     // 沿垂直于线的方向做非极大抑制。
-    if (std::getenv("HV_LINES_DUMPD") && rows <= 16 && cols <= 16)
+    profMs("hess", profHess);
+    const auto profNms = profClock();
+    if (kLinesDumpD && rows <= 16 && cols <= 16)
     {
         for (int r = 0; r < rows; ++r)
             for (int c = 0; c < cols; ++c)
@@ -554,7 +592,7 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
                              iyy.at<float>(r, c));
     }
     cv::Mat keep = cv::Mat::zeros(rows, cols, CV_8U);
-    if (std::getenv("HV_LINES_DUMPPLANES") && rows <= 16 && cols <= 16)
+    if (kLinesDumpPlanes && rows <= 16 && cols <= 16)
     {
         for (int r = 0; r < rows; ++r)
             for (int c = 0; c < cols; ++c)
@@ -566,16 +604,50 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
                                  ptX.at<double>(r, c), ptY.at<double>(r, c));
     }
     int dbgPos = 0, dbgNms = 0, dbgRidge = 0;
+    // 逐像素 NMS + 脊线判据：写入 keep[r][c] 与线程私有计数（调试输出
+    // 仅在 HV_LINES_DEBUG 下发生；此时计数存在竞争，只用于人工排查）。
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
     for (int r = 0; r < rows; ++r)
         for (int c = 0; c < cols; ++c)
         {
             const double s = strength.at<double>(r, c);
             if (!(s > 0.0))
                 continue;
-            ++dbgPos;
+            if (kLinesDebug)
+                ++dbgPos; // 仅调试统计（并行下为近似值）
             const double vc = dirC.at<double>(r, c), vr = dirR.at<double>(r, c);
-            const double sf = sampleBilinear(strength, r + vr, c + vc);
-            const double sb = sampleBilinear(strength, r - vr, c - vc);
+            const int nmsMode = kLinesNmsMode;
+            double sf = 0.0, sb = 0.0;
+            if (nmsMode == 2 || nmsMode == 3)
+            {
+                // 把法线量化到 8/±4 方向，直接取整像素比较。
+                double ang = std::atan2(vr, vc);
+                const int nDir = (nmsMode == 3) ? 4 : 8;
+                const int k = (int)std::lround(ang / (3.14159265358979323846 /
+                                                  (double)nDir));
+                const double step = 3.14159265358979323846 / (double)nDir * k;
+                const int dr = (int)std::lround(std::sin(step));
+                const int dc = (int)std::lround(std::cos(step));
+                const int rr = r + dr, cc = c + dc;
+                const int rr2 = r - dr, cc2 = c - dc;
+                if (rr < 0 || rr >= rows || cc < 0 || cc >= cols ||
+                    rr2 < 0 || rr2 >= rows || cc2 < 0 || cc2 >= cols)
+                    continue;
+                sf = strength.at<double>(rr, cc);
+                sb = strength.at<double>(rr2, cc2);
+            }
+            else if (nmsMode == 4)
+            {
+                sf = sampleBilinear(strength, r + 0.5 * vr, c + 0.5 * vc);
+                sb = sampleBilinear(strength, r - 0.5 * vr, c - 0.5 * vc);
+            }
+            else
+            {
+                sf = sampleBilinear(strength, r + vr, c + vc);
+                sb = sampleBilinear(strength, r - vr, c - vc);
+            }
             // 脊线判据：沿法线的一阶方向导数在两侧必须异号（过零点），
             // 或两侧都为 0（宽线平顶）。阶跃边缘在响应极大处的两侧梯度
             // 同号非零，据此拒绝；不再用固定 5 点四次宽度判据（它会
@@ -590,25 +662,38 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
             const double am = std::fabs(gm), ap = std::fabs(gp);
             const bool ridge = (gm * gp <= 0.0) || (am < 1e-9) || (ap < 1e-9) ||
                                (std::fabs(g0) <= 0.5 * std::max(am, ap));
-            if (s >= sf && s >= sb)
+            const bool nmsOk =
+                (nmsMode == 1) ? true : (s >= sf && s >= sb);
+            if (nmsOk)
             {
-                ++dbgNms;
+                if (kLinesDebug)
+                    ++dbgNms;
                 if (ridge)
                 {
-                    ++dbgRidge;
+                    if (kLinesDebug)
+                        ++dbgRidge;
                     keep.at<uchar>(r, c) = 1;
                 }
-                else if (std::getenv("HV_LINES_DEBUG") && dbgNms < 40)
-                    std::fprintf(stderr,
-                                 "[rej] (%d,%d) gm=%g g0=%g gp=%g ratio=%g\n", r,
-                                 c, gm, g0, gp,
-                                 std::fabs(g0) / std::max(1e-9, std::max(std::fabs(gm), std::fabs(gp))));
+                else if (kLinesDebug)
+                {
+                    static thread_local int rejPrinted = 0;
+                    if (rejPrinted < 40)
+                    {
+                        ++rejPrinted;
+                        std::fprintf(
+                            stderr, "[rej] (%d,%d) gm=%g g0=%g gp=%g ratio=%g\n",
+                            r, c, gm, g0, gp,
+                            std::fabs(g0) /
+                                std::max(1e-9, std::max(std::fabs(gm),
+                                                        std::fabs(gp))));
+                    }
+                }
             }
         }
-    if (std::getenv("HV_LINES_DEBUG"))
+    if (kLinesDebug)
         std::fprintf(stderr, "[keep] pos=%d nms=%d ridge=%d\n", dbgPos, dbgNms,
                      dbgRidge);
-    if (std::getenv("HV_LINES_DUMPCLASS") && rows <= 16 && cols <= 16)
+    if (kLinesDumpClass && rows <= 16 && cols <= 16)
     {
         for (int r = 0; r < rows; ++r)
         {
@@ -625,6 +710,8 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
     }
 
     // 滞后：高阈值种子 + 8 邻域低阈值生长。
+    profMs("nms", profNms);
+    const auto profHyst = profClock();
     cv::Mat mask = cv::Mat::zeros(rows, cols, CV_8U);
     std::vector<cv::Point> stack;
     for (int r = 0; r < rows; ++r)
@@ -651,6 +738,8 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
                 }
             }
     }
+    profMs("hyst", profHyst);
+    const auto profChain = profClock();
 
     // ------------------------------------------------------------------
     // HALCON CIPLinesGauss.c sub_1810B9440/1810CA720 链化（逐值复刻）
@@ -694,6 +783,10 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
         std::vector<unsigned char> qv(np, 0);
         std::vector<float> wY(np, 0.f), wX(np, 0.f);
         std::vector<int> seedRank(np, -1);
+        // 分类图 + walk 点平面 + 方向码：逐像素独立，按行并行。
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
         for (int r = 0; r < rows; ++r)
             for (int c = 0; c < cols; ++c)
             {
@@ -749,6 +842,147 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
             for (int c = 0; c < cols; ++c)
                 if (cls[(size_t)r * cols + c] == 2)
                     seeds.push_back({r, c, (float)strength.at<double>(r, c)});
+        // 诊断：把 cls 图（a4）与响应（a5）写成与 probe_lwalk_img 同格式的
+        // 文本，用于与 HALCON 链化函数的真实入参逐像素对拍。
+        if (const char* pref = std::getenv("HV_LINES_DUMPMAP"))
+        {
+            char fn[512];
+            std::snprintf(fn, sizeof fn, "%s_a4.txt", pref);
+            if (FILE* o = std::fopen(fn, "w"))
+            {
+                std::fprintf(o, "%d %d\n", cols, rows);
+                for (int r = 0; r < rows; ++r)
+                {
+                    for (int c = 0; c < cols; ++c)
+                        std::fprintf(o, "%d ",
+                                     (int)cls[(size_t)r * cols + c]);
+                    std::fprintf(o, "\n");
+                }
+                std::fclose(o);
+            }
+            std::snprintf(fn, sizeof fn, "%s_a5.txt", pref);
+            if (FILE* o = std::fopen(fn, "w"))
+            {
+                std::fprintf(o, "%d %d\n", cols, rows);
+                for (int r = 0; r < rows; ++r)
+                {
+                    for (int c = 0; c < cols; ++c)
+                        std::fprintf(o, "%.9g ",
+                                     strength.at<double>(r, c));
+                    std::fprintf(o, "\n");
+                }
+                std::fclose(o);
+            }
+            // keep = NMS ∩ 脊线判据（本实现的近似），用于与 HALCON 的 cls
+            // 支持集直接对比。
+            std::snprintf(fn, sizeof fn, "%s_keep.txt", pref);
+            if (FILE* o = std::fopen(fn, "w"))
+            {
+                std::fprintf(o, "%d %d\n", cols, rows);
+                for (int r = 0; r < rows; ++r)
+                {
+                    for (int c = 0; c < cols; ++c)
+                        std::fprintf(o, "%d ",
+                                     keep.at<uchar>(r, c) ? 1 : 0);
+                    std::fprintf(o, "\n");
+                }
+                std::fclose(o);
+            }
+            // 分解出 NMS-only 与 ridge-only，用于定位 HALCON 支持集到底等于
+            // 哪一个谓词（串行重算，仅诊断路径）。
+            std::snprintf(fn, sizeof fn, "%s_nms.txt", pref);
+            FILE* on = std::fopen(fn, "w");
+            std::snprintf(fn, sizeof fn, "%s_ridge.txt", pref);
+            FILE* orr = std::fopen(fn, "w");
+            if (on && orr)
+            {
+                std::fprintf(on, "%d %d\n", cols, rows);
+                std::fprintf(orr, "%d %d\n", cols, rows);
+                for (int r = 0; r < rows; ++r)
+                {
+                    for (int c = 0; c < cols; ++c)
+                    {
+                        const double s = strength.at<double>(r, c);
+                        int isN = 0, isR = 0;
+                        if (s > 0.0)
+                        {
+                            const double vc = dirC.at<double>(r, c);
+                            const double vr = dirR.at<double>(r, c);
+                            const double sf =
+                                sampleBilinear(strength, r + vr, c + vc);
+                            const double sb =
+                                sampleBilinear(strength, r - vr, c - vc);
+                            isN = (s >= sf && s >= sb) ? 1 : 0;
+                            const double gm =
+                                sampleBilinear(ix64, r - vr, c - vc) * vc +
+                                sampleBilinear(iy64, r - vr, c - vc) * vr;
+                            const double gp =
+                                sampleBilinear(ix64, r + vr, c + vc) * vc +
+                                sampleBilinear(iy64, r + vr, c + vc) * vr;
+                            const double g0 =
+                                sampleBilinear(ix64, r, c) * vc +
+                                sampleBilinear(iy64, r, c) * vr;
+                            const double am = std::fabs(gm);
+                            const double ap = std::fabs(gp);
+                            isR = (gm * gp <= 0.0) || (am < 1e-9) ||
+                                          (ap < 1e-9) ||
+                                          (std::fabs(g0) <= 0.5 * std::max(am, ap))
+                                      ? 1
+                                      : 0;
+                        }
+                        std::fprintf(on, "%d ", isN);
+                        std::fprintf(orr, "%d ", isR);
+                    }
+                    std::fprintf(on, "\n");
+                    std::fprintf(orr, "\n");
+                }
+            }
+            if (on)
+                std::fclose(on);
+            if (orr)
+                std::fclose(orr);
+            // 亚像素点平面与 Hessian 行列式：用于检验“细分点归属本像素”
+            // 这类 HALCON 可能的判据。
+            const char* extra[3] = {"ptx", "pty", "det"};
+            for (int ei = 0; ei < 3; ++ei)
+            {
+                std::snprintf(fn, sizeof fn, "%s_%s.txt", pref, extra[ei]);
+                FILE* oe = std::fopen(fn, "w");
+                if (!oe)
+                    continue;
+                std::fprintf(oe, "%d %d\n", cols, rows);
+                for (int r = 0; r < rows; ++r)
+                {
+                    for (int c = 0; c < cols; ++c)
+                    {
+                        double v = 0.0;
+                        if (ei == 0)
+                            v = ptX.at<double>(r, c);
+                        else if (ei == 1)
+                            v = ptY.at<double>(r, c);
+                        else
+                        {
+                            const double xx = ixx.at<float>(r, c);
+                            const double xy = ixy.at<float>(r, c);
+                            const double yy = iyy.at<float>(r, c);
+                            v = xx * yy - xy * xy;
+                        }
+                        std::fprintf(oe, "%.9g ", v);
+                    }
+                    std::fprintf(oe, "\n");
+                }
+                std::fclose(oe);
+            }
+        }
+        if (kLinesProf)
+        {
+            size_t keepPx = 0;
+            for (size_t i = 0; i < np; ++i)
+                if (keep.data[i])
+                    ++keepPx;
+            std::fprintf(stderr, "[lines.prof] seeds=%zu keepPx=%zu\n",
+                         seeds.size(), keepPx);
+        }
         {
             // 与 0x7F8660 一致的显式栈版本（LIFO；先压较大的区间、
             // 继续处理较小的一侧）。
@@ -813,7 +1047,7 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
         }
         for (size_t i = 0; i < seeds.size(); ++i)
             seedRank[(size_t)seeds[i].r * cols + seeds[i].c] = (int)i;
-        if (std::getenv("HV_LINES_TRACE"))
+        if (kLinesTrace)
         {
             std::fprintf(stderr, "[seeds]");
             for (const Seed& sd : seeds)
@@ -958,7 +1192,7 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
                                 processed[rk] = 1;
                         }
                     }
-                    if (std::getenv("HV_LINES_TRACE"))
+                    if (kLinesTrace)
                         std::fprintf(stderr,
                                      "[step] seed=(%d,%d) pass=%d cur=(%d,%d) q=%d d=%d best=(%d,%d)\n",
                                      sr, sc, pass, cur / cols, cur % cols, qc, d,
@@ -1070,7 +1304,7 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
             }
         }
 
-        if (std::getenv("HV_LINES_DEBUG"))
+        if (kLinesDebug)
         {
             std::fprintf(stderr, "[walk] n=%zu sizes:", chainPix.size());
             for (const auto& ch : chainPix)
@@ -1087,6 +1321,44 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
             for (const Rec& r : recs)
                 std::fprintf(stderr, " (%d,%d,%d)", r.owner, r.hitter, r.idx);
             std::fprintf(stderr, "\n");
+        }
+        // 诊断：分类像素的链覆盖情况。HALCON 的 lines_gauss 输出点数应接近
+        // 其 keep 集（512² 上是 26695）；若 unclaimed 很大，说明 walk 存在
+        // “走进死胡同/被他人 owner 挡住”导致的大片未覆盖。
+        if (kLinesProf)
+        {
+            std::vector<char> inChain(np, 0);
+            size_t chainPtsUnique = 0, multiPts = 0;
+            for (const auto& ch : chainPix)
+                for (int p : ch)
+                {
+                    if (!inChain[(size_t)p])
+                    {
+                        inChain[(size_t)p] = 1;
+                        ++chainPtsUnique;
+                    }
+                    else
+                        ++multiPts;
+                }
+            size_t clsPx = 0, claimed = 0, cls2 = 0, emptyChains = 0;
+            for (const auto& ch : chainPix)
+                if (ch.empty())
+                    ++emptyChains;
+            for (size_t p = 0; p < np; ++p)
+                if (cls[p])
+                {
+                    ++clsPx;
+                    if (cls[p] == 2)
+                        ++cls2;
+                    if (inChain[p])
+                        ++claimed;
+                }
+            std::fprintf(stderr,
+                         "[lines.prof] clsPx=%zu (cls2=%zu) claimed=%zu "
+                         "unclaimed=%zu chainPtsUnique=%zu multiPts=%zu "
+                         "emptyChains=%zu\n",
+                         clsPx, cls2, claimed, clsPx - claimed, chainPtsUnique,
+                         multiPts, emptyChains);
         }
         // --- 记录按 (owner,idx) 升序，owner 链在 idx 处切开 ---
         std::sort(recs.begin(), recs.end(), [](const Rec& a, const Rec& b) {
@@ -1188,7 +1460,7 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
             }
         }
     }
-    if (std::getenv("HV_LINES_DEBUG"))
+    if (kLinesDebug)
     {
         std::fprintf(stderr, "[trace] n=%zu sizes:", traced.size());
         for (const auto& ch : traced)
@@ -1205,6 +1477,16 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
 
     std::vector<XldCont> chains;
     chains.reserve(traced.size());
+    profMs("walk", profChain);
+    if (kLinesProf)
+    {
+        size_t pts = 0;
+        for (const auto& t : traced)
+            pts += t.size();
+        std::fprintf(stderr, "[lines.prof] chains=%zu pts=%zu\n",
+                     traced.size(), pts);
+    }
+    const auto profWidth = profClock();
     for (const std::vector<cv::Point>& t : traced)
     {
         XldCont c;
@@ -1229,7 +1511,7 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
             const double gy = iy.at<float>(r, c);
             ampGrad.at<float>(r, c) = (float)std::sqrt(gx * gx + gy * gy);
         }
-    if (std::getenv("HV_LINES_DEBUG") && rows > 8)
+    if (kLinesDebug && rows > 8)
     {
         std::fprintf(stderr, "[amp] row8 cols9..15:");
         for (int c = 9; c <= 15; ++c)
@@ -1243,17 +1525,21 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
         std::fprintf(stderr, "\n");
     }
 
-    std::vector<XldCont> out;
-    for (size_t ci = 0; ci < chains.size(); ++ci)
+    std::vector<XldCont> out(chains.size());
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 8)
+#endif
+    for (long long ci = 0; ci < (long long)chains.size(); ++ci)
     {
-        const XldCont& ch = chains[ci];
+        const XldCont& ch = chains[(size_t)ci];
         if (ch.size() < 2)
             continue;
         const int n = (int)ch.size();
         const std::vector<float> kNoAng;
         const std::vector<float>& angs =
-            ci < tracedAng.size() ? tracedAng[ci] : kNoAng;
-        const int pst = ci < tracedStatus.size() ? tracedStatus[ci] : 1;
+            (size_t)ci < tracedAng.size() ? tracedAng[(size_t)ci] : kNoAng;
+        const int pst =
+            (size_t)ci < tracedStatus.size() ? tracedStatus[(size_t)ci] : 1;
 
         std::vector<float> xs(n), ys(n), angles(n), responses(n);
         for (int i = 0; i < n; ++i)
@@ -1355,7 +1641,7 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
                     pos[(size_t)i] = -pos[(size_t)i];
                 else
                     asyms[(size_t)i] = -asyms[(size_t)i];
-                if (std::getenv("HV_LINES_TRACE"))
+                if (kLinesTrace)
                     std::fprintf(stderr,
                                  "[pt] c=%.4f r=%.4f d+=%.6f d-=%.6f r+=%.6f "
                                  "r-=%.6f x=%.6f ratio=%.6f w=%.6f pos=%.6f asym=%.6f\n",
@@ -1366,7 +1652,7 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
             // 5) 宽度/位置/非对称沿轮廓补齐（sub_1810C29E0 内的 complete）。
             completeRuns(widthsL, &pos, &asyms, arc);
             widthsR = widthsL;
-            if (std::getenv("HV_LINES_TRACE"))
+            if (kLinesTrace)
                 for (int i = 0; i < n; ++i)
                     std::fprintf(stderr,
                                  "[post] c=%.4f r=%.4f w=%.6f pos=%.6f asym=%.6f st=%d\n",
@@ -1405,7 +1691,7 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
                         pos[(size_t)i], responses[(size_t)i]);
         }
 
-        XldCont e;
+        XldCont& e = out[(size_t)ci];
         e.reserve(n);
         for (int i = 0; i < n; ++i)
             e.push_back(xs[(size_t)i], ys[(size_t)i]);
@@ -1421,7 +1707,7 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
                 e.setPointAttrib("contrast", contrasts);
             }
         }
-        if (std::getenv("HV_LINES_DUMPOUT") && rows <= 16 && cols <= 16)
+        if (kLinesDumpOut && rows <= 16 && cols <= 16)
         {
             for (size_t i = 0; i < e.size(); ++i)
                 std::fprintf(stderr,
@@ -1431,8 +1717,13 @@ std::vector<XldCont> linesGauss(const Image& src, double sigma, double low,
                              responses[(size_t)i], widthsL[(size_t)i],
                              asyms[(size_t)i], contrasts[(size_t)i]);
         }
-        out.push_back(std::move(e));
     }
+    // 去掉短链/空槽，保持链顺序（HALCON 输出顺序由 walk 决定，见 E 节）。
+    out.erase(std::remove_if(out.begin(), out.end(),
+                             [](const XldCont& c) { return c.empty(); }),
+              out.end());
+    profMs("width", profWidth);
+    profMs("chain", profChain);
     return out;
 }
 

@@ -4,3 +4,4 @@ out/
 *.user
 *.suo
 .vs/
+apps/probe/*

@@ -2945,9 +2945,10 @@ static void localExtremaGoldenTest()
             maxd = std::max(maxd, std::fabs(got[i].row - e.pts[i].first));
             maxd = std::max(maxd, std::fabs(got[i].col - e.pts[i].second));
         }
-        // facet 的 3×3 拟合与 HALCON 的 facet 核有 ~5e-3 px 的差异；
-        // gauss 模式复用 derivate_gauss，要求更紧。
-        const double tol = (e.filter == "facet") ? 1e-2 : 2e-3;
+        // 两条 Filter 的算法都按 CIPCriticalPoints.c 复刻（todo §G.52/§G.53），
+        // 残差只剩上游浮点（derivate_gauss / facet 平滑与 3×3 平面，≤1.2e-4 px），
+        // 因此统一收紧到 2e-3。
+        const double tol = 2e-3;
         check(maxd <= tol, (name + ".points").c_str(),
               "maxdiff " + std::to_string(maxd));
     }
@@ -4094,6 +4095,51 @@ static void facetChainSliceGoldenTest()
     }
     check(worst <= 1e-5, "facet_chain.slice.points",
           "maxdiff " + std::to_string(worst));
+}
+
+/// facet 合并模式语义（uint2 amp 路径：shen/deriche1/lanser1）：
+/// 原始链中 < 3 点的短链丢弃（BLOB 的 4 条 2 点角链），其余原样保留；
+/// 连接记录不再改变点集（拼接实验会破坏 BLOB 的 21 点 golden）。
+static void facetChainMergeSemanticsTest()
+{
+    using Chain = std::vector<std::pair<double, double>>;
+    Chain a = {{0, 0}, {1, 0}, {2, 0}, {2, 1}, {2, 2}}; // 5 点主链
+    Chain b = {{2, 2}, {3, 2}};                         // 2 点短链
+    Chain c = {{5, 5}, {5, 6}, {5, 7}};                 // 3 点链
+    Chain d = {{9, 9}};                                 // 1 点碎片
+    std::vector<Chain> raw = {a, b, c, d};
+    std::vector<hv::FacetChainRecord> recs(2);
+    recs[0].mainChain = 0;
+    recs[0].attachChain = 1;
+    recs[0].index = 3;
+    recs[1].mainChain = 0;
+    recs[1].attachChain = 2;
+    recs[1].index = 0;
+
+    const std::vector<Chain> merged =
+        hv::mergeFacetChainsByRecords(raw, recs, 3);
+    check(merged.size() == 2, "facet_chain.merge.count",
+          std::to_string(merged.size()));
+    if (merged.size() == 2)
+    {
+        check(merged[0].size() == 5, "facet_chain.merge.main",
+              std::to_string(merged[0].size()));
+        check(merged[1].size() == 3, "facet_chain.merge.long",
+              std::to_string(merged[1].size()));
+        check(merged[0][0] == a[0] && merged[1][2] == c[2],
+              "facet_chain.merge.points", "content changed");
+    }
+    // BLOB 的真实尺寸：21 点主链 + 4 条 2 点角链 → 只保留主链。
+    Chain ring(21, {0.0, 0.0});
+    std::vector<Chain> blobRaw = {ring};
+    for (int i = 0; i < 4; ++i)
+        blobRaw.push_back(Chain(2, {1.0, 1.0}));
+    const std::vector<Chain> blobOut =
+        hv::mergeFacetChainsByRecords(blobRaw, {}, 3);
+    check(blobOut.size() == 1 && blobOut[0].size() == 21,
+          "facet_chain.merge.blob",
+          std::to_string(blobOut.size()) + "/" +
+              std::to_string(blobOut.empty() ? 0 : blobOut[0].size()));
 }
 
 /// facet 链化行走（sub_180EC7660 的 walk + 端点连接）。
@@ -6313,6 +6359,7 @@ int runRegionCli(int argc, char** argv)
     edgesSubPixRandomGoldenTest();
     edgesSubPixRand2GoldenTest();
     facetChainSliceGoldenTest();
+    facetChainMergeSemanticsTest();
     facetChainWalkGoldenTest();
     edgesSubPixBlobSobelWalkGoldenTest();
     edgesSubPixDer2BlobGoldenTest();

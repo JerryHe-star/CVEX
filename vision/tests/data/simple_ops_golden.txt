@@ -1,0 +1,64 @@
+# 2026-12-07 简单算子批次 HALCON 20.11 真值（128x128 合成图）
+# image = (r*37 + c*53 + 11) & 0xFF
+
+I zoom_05_nearest w=64 h=64 type=byte hash=8b65a31b850e8383
+I zoom_05_bilinear w=64 h=64 type=byte hash=8b65a31b850e8383
+I zoom_2x_nearest w=256 h=256 type=byte hash=7eea6d749e118783
+I zoom_2x_bilinear w=256 h=256 type=byte hash=d5f350222be6d58e
+I zoom_2x_constant w=256 h=256 type=byte hash=d5f350222be6d58e
+I zoom_1x05_nearest w=128 h=64 type=byte hash=be7bd469238ef183
+I zoom_05x1_bilinear w=64 h=128 type=byte hash=751544f74f95c703
+I mean_5x5 w=128 h=128 type=byte hash=eb06960b40e03827
+I mean_7x9 w=128 h=128 type=byte hash=70254a881a2dac5a
+I gerect_5x7 w=128 h=128 type=byte hash=6d8c9fb9fa47d795
+I gorect_5x7 w=128 h=128 type=byte hash=ba9ea535ad7d2a1f
+I gcrect_5x7 w=128 h=128 type=byte hash=f978c022b488d443
+I gose5 w=128 h=128 type=byte hash=0bc77ca647b9cd36
+I gcse5 w=128 h=128 type=byte hash=5b30387b7c6157bb
+I reduce_image w=128 h=128 type=byte hash=9c4e32131c2ba083
+R reduce_domain runs=67 area=2715 hash=fac20e9b0761397d
+I crop_image w=47 h=67 type=byte hash=21eae160d9d93344
+R crop_domain runs=67 area=2715 hash=369df7447e06800a
+
+R threshold runs=3430 area=8256 hash=f0d1ddce9ce1de62
+R dyn_light runs=3431 area=8098 hash=e0b480d1d88ae936
+R dyn_dark runs=3430 area=8100 hash=cbc897c4abd4421e
+R dyn_equal runs=1895 area=1895 hash=a31666db1bf02c29
+R dyn_not_equal runs=2004 area=14489 hash=8ef289ef877b4f27
+
+R bt_maxsep_light runs=3430 area=8194 hash=c3628eaab3e77154
+S bt_maxsep_light_used value=127
+R bt_maxsep_dark runs=3429 area=8190 hash=f864878473c21e42
+S bt_maxsep_dark_used value=127
+R bt_smooth_light runs=3396 area=3905 hash=482f1c4f3f43870c
+S bt_smooth_light_used value=194
+R bt_smooth_dark runs=3460 area=12479 hash=40e9a006440a52ca
+S bt_smooth_dark_used value=194
+
+R gen_rect1 runs=31 area=1271 hash=c4cef6d6b8fcf152
+R gen_rect2 runs=44 area=1502 hash=c39a49d7a2de44a3
+R gen_circle runs=31 area=749 hash=d821e92f7f0d80f2
+R gen_points runs=8 area=8 hash=bf9bbd93433b3923
+R gen_polygon runs=61 area=141 hash=8db37f9157fd26eb
+R gen_polygon_filled runs=31 area=1661 hash=83ae68180de0346a
+
+R dil_circle runs=155 area=17866 hash=b5a53d73c75cbe52
+R open_circle runs=0 area=0 hash=14650fb0739d0383
+R close_circle runs=149 area=16194 hash=65141bfb76219039
+
+S smallest_rect2_row value=63.5
+S smallest_rect2_col value=63.5
+S smallest_rect2_phi value=1.5707963300000001
+S smallest_rect2_len1 value=63.5
+S smallest_rect2_len2 value=63.5
+S smallest_rect1_row1 value=0
+S smallest_rect1_col1 value=0
+S smallest_rect1_row2 value=127
+S smallest_rect1_col2 value=127
+S smallest_circle_row value=63.5
+S smallest_circle_col value=63.5
+S smallest_circle_radius value=90.302561210691536
+S area_center_row value=63.499394379844958
+S area_center_col value=63.490673449612402
+S area_center_area value=8256
+

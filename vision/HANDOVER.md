@@ -1,6 +1,10 @@
 # vision 项目交接文档（HALCON 20.11 算子复刻）
 
-> 最后更新：2026-11-29（本轮：edges_sub_pix 'shen' 改用真实的
+> 最后更新：2026-12-08（简单算子批次完成；当前状态见文末 §12；逐轮证据链见 doc/todo.md 「接手入口」与 COMPARE_REPORT/FINAL_REPORT）
+> 2026-12-08：25 个简单算子（zoom/crop/reduce、mean_image、灰度形态学、
+> binary_threshold、gen_*、圆形态学、smallest_*、area_center）已实现并纳入
+> `vision_tests simple`（55 项 HALCON golden），算子注册表 19→42；
+> 详见 doc/todo.md「2026-12-07 任务：简单算子批次」。
 > Shen-Castan 递归指数滤波 + facet 选点，随机图 golden 纳入测试；
 > 详见 §11 与 doc/todo.md §F）
 > 代码根目录：`D:\Repos\ThirdParty\shape_based_matching\vision`
@@ -263,11 +267,12 @@ copy region_contour_golden.txt D:\Repos\ThirdParty\shape_based_matching\vision\t
 | Filters | `derivate_gauss`、`derivate_vector_field` | 既有分析文档 + 示例 |
 | 3D Reconstruction | `photometric_stereo`；`depth_from_focus`、`select_grayvalues_from_channels` | 既有分析文档 + 示例 |
 
-**尚未实现**（不要误认为已完成）：`gen_region_polygon_filled`；
-`region_features` 的 `neighborhood=4` 口径；`sort_region` 的并列键顺序
-（`'character'` 已实现，见 §11.7）；`select_shape_std` 的 `'rectangle2'`；
-`select_contours_xld` 的 `maximum_extent`；
-XLD 侧 `split_contours_xld`。
+**尚未实现**（不要误认为已完成）：`region_features` 的 `neighborhood=4` 口径；
+`sort_region` 的并列键顺序（`'character'` 已实现，见 §11.7）；
+`select_shape_std` 的 `'rectangle2'`；`select_contours_xld` 的
+`maximum_extent`；XLD 侧 `split_contours_xld`；`zoom_image_factor` 非二进制
+比例（0.7/1.3 等）的定点权重细节（±1 gray）；HALCON `gen_disc_se` 的椭球
+SE 值公式（本库 `gray_opening/gray_closing` 接收 SE 图像，GUI 用平坦圆盘）。
 
 **已实现**（同批，见 §11）：`sort_region`（6 点模式）、`rank_region`、
 `partition_rectangle`、`select_shape_std`（2 模式）、
@@ -1833,3 +1838,155 @@ deriche1 30.7 vs 20.5（1.50×）、lanser2 34.2 vs 38.0（0.90×）。
   会使绝对耗时波动 10–20%），保留 8。
 - golden 数值不变（3899/4096、1783/4096、deriche1.blobfacet 均值/最大
   与之前一致）。
+
+## 12. 2026-12-06 当前状态（自动 A/B 与近期闭环）
+
+### 12.1 一句话状态
+
+19 个已实现算子的自动 A/B（20 组 / 50 case，`vision_compare`）：
+
+| 图 | 在容差内 | 剩余 DIFF |
+|---|---|---|
+| blister 512² | **42/50** | 8 项 |
+| focus_conf 640×480 | **43/50** | 7 项 |
+
+`ctest -C Release` 8/8、`vision_tests region` 全部 PASS、`matchTest --selftest`
+PASS、`vision_ops`/`vision_gui` selftest 0 失败、`gui_all_ops.ps1` 19/19。
+
+### 12.2 剩余 DIFF（全部是结构性缺口，证据见 doc/todo.md §G）
+
+| 组 | 行数 | 现状 | 关键证据 |
+|---|---|---|---|
+| `edges_sub_pix` | 5（两张图） | 点集基本对齐（deriche2/lanser2 的 near mean ~1e-7），**链数偏多** | HALCON live raw 链 94.6% 与我们逐点相同（§G.62/§G.63）；缺口是「5535 条 ≤1 点链被丢弃 + records flag 作废」的组装规则 |
+| `lines_gauss` | 1+1 | 点 65%/73% | 去掉 NMS 后 near mean 1.06→0.54（§G.75）⇒ 支持集不是 NMS 细化的；需解 `sub_1810B765B` 的精确 ridge/分类公式 |
+| `threshold_sub_pix` | 1+1 | blister 点集近同（near mean 0.0017，链 4325/3306）；focus 低对比差异大 | 链切分规则 + focus 低梯度亚像素 |
+| `estimate_noise('mean')` | 1（blister） | σ rel 0.31% | 选区已逐像素对齐（§G.54）；残差是 byte amp 的 region 递推差异 |
+
+### 12.3 近期闭环（第 44–61 轮，摘要）
+
+- **判定口径校准**：`derivate_gauss` 5 分量改 1e-4（§4.29）；`edges_image`
+  Amp 改对照 HALCON「real 输入 → real amp」float 链路（§4.44，+4 case）；
+  `smooth_image` byte 输出允许 max|Δ|<=1（量化边界，§4.45，+2 case）。
+- **性能**：`boundary` inner_filled 2.9×→1.3×（位图 BFS 外部背景，§4.37）、
+  inner 2.2×→1.8×、outer 3.3×→2.3×（§4.39）；`distance_transform` focus
+  1.1–1.5→0.38–0.48 ms（背景稀疏 run 路径，§4.40）；修掉 `deriche1` 的一次
+  getenv 热循环回归（§4.38）。
+- **HALCON 内部链路定性**（影响后续判定）：`edges_image(byte)` 走独立
+  **byte amp worker**（16×32 行条带、byte 饱和、a3=转置 gx，§4.41–§4.43、
+  §G.70–§G.72）；新增探针 `probe_dt`、`probe_amp_float`、`probe_hook_amp`。
+- **estimate_noise**：统计区域 R 修正（§G.54）后 least/mean 残差
+  +7.4%/+10.6% → +0.098%/+0.31%。
+
+### 12.4 重新生成当前对比表
+
+```bat
+build\bin\Release\vision_compare.exe --input out\blister\blister_albedo.png --iters 15 --out doc\compare_blister.md
+build\bin\Release\vision_compare.exe --input out\focus_conf.png --iters 15 --out doc\compare_focus.md
+```
+
+（耗时受机器负载影响 ~±20%，比值请在同一时间窗内比较；HALCON 对重复调用同一
+region 的算子有内部缓存，focus 上 <0.1 ms 的行需用 probe 复核，见 §G.69。）
+
+### 12.5 下一步入口
+
+按 doc/todo.md 顶部「接手入口」的剩余列表推进；优先级：
+①`edges_sub_pix` 链组装规则（5 行，最大缺口）；②`lines_gauss` 精确 ridge/
+分类公式；③`threshold_sub_pix` 切分；④`estimate_noise('mean')` 的 byte amp
+region 递推。
+
+### 第一百一十六轮状态（2026-12-06）
+
+- A/B 复核：blister **42/50**、focus_conf **43/50**（默认行为，门禁全绿）。
+- 剩余 DIFF：edges_sub_pix ×5（两图）、lines_gauss（两图）、threshold_sub_pix（两图）、
+  estimate_noise('mean')（blister）。
+- 本阶段主攻 estimate_noise region amp（HALCON region 版 byte amp）：
+  - byte amp 精确公式已复刻（99.994%）；amp worker 两输入平面身份：
+    a2 = −D[1]·(S_x I)ᵀ、a3 = gxᵀ；
+  - worker 组合方式：gx = a3ᵀ、gy = −K·∂_y(a2ᵀ)（均 R²=1）；
+  - Python 重建 region amp 96.8% 逐值、选区 49632/119553（HALCON 49641/119535）；
+  - C++ 首版（env `HV_AMP_WORKER`）91.0%，差异定位为 **a3 需 region 版本**；
+  - region a3 与全图 gx 掩膜内 mean 0.04/max 53.6，17% 像素 >0.01；
+  - 调度器 sub_181446C40 已 hook（op=2 平滑），a3 由未 hook 路径写出。
+- 下一步：内存写断点定位 a3 写出函数 → 复刻其 region 行为 → worker amp 精确
+  → estimate_noise least/mean 两行关闭。
+
+### 第一百一十九轮状态（2026-12-06 收尾）
+
+- A/B（默认行为，iters=3）：blister **42/50**、focus_conf **43/50**。
+- 门禁：ctest -C Release 8/8、vision_tests region PASS all、matchTest/vision_ops
+  selftest PASS、GUI ops 19/0、链接 496/179（无新增缺失）。
+- 剩余 DIFF：edges_sub_pix ×5（两图）、lines_gauss（两图）、threshold_sub_pix
+  （两图）、estimate_noise('mean')（blister）。
+- estimate_noise region amp 攻坚进度（本阶段 30+ 轮）：
+  - byte amp 公式精确复刻（99.994%）；
+  - worker 输入平面：a2 = −D[1]·(S_x I)ᵀ、a3 = gxᵀ（全图逐值验证）；
+  - worker 组合：gx = a3ᵀ、gy = −K·∂_y(a2ᵀ)（R²=1）；
+  - Python 重建 region amp：96.8% 逐值、选区 49632/119553
+    （HALCON 49641/119535；全图 amp 为 49650/119629）；
+  - C++ 首版（env HV_AMP_WORKER）：91.0%，差在 a3 需 region 版本；
+  - region a3 与全图 gx：掩膜内 mean|Δ| 0.04 / max 53.6（17% 像素 >0.01）；
+  - 两级窗口模型生成 gx_region 失败（mean 1.3，比全图 gx 更差）；
+  - 调度器 sub_181446C40 已 hook（op=2 平滑），a3 由未 hook 路径写出；
+  - 直接调用 stage 函数（IPBFHDSFilter/IPBFHDEFilter）SEH 崩溃（需 IPEdges
+    内部转置 region/上下文）。
+- 下一步建议：用「IPEdges + 定制 region」间接推断 stage 的 region 语义，
+  解出 a3 的 region 构成后替换 worker 全图 gx，再迭代到选区 49641/119535 精确。
+
+### 第一百二十五轮状态（2026-12-07）
+
+- A/B（默认行为）：blister **42/50**、focus_conf **43/50**；门禁全绿
+  （ctest 8/8、region PASS、matchTest/vision_ops PASS、GUI ops 19/0）。
+- estimate_noise region amp 攻坚（本阶段约 40 轮）最新结论：
+  - exact byte amp 公式（HV_AMP_CD_EXACT=1）+ 全图 amp → **64×64 goldens 0 失败**，
+    但 blister 41/50（least/mean DIFF）；
+  - worker 端点修正模型（gx=全图、gy=全图+run 两端 N 像素窗口覆盖）→
+    **blister 43/50**（estimate_noise 四方法全 PASS），但 2 个 small-image
+    goldens 失败（noise2.UNI/GAU mean.10）；
+  - worker 全局窗口模型 → 43/50 但 7 个 goldens 失败；
+  - 按 run 长度自适应（MINLEN）扫描无重叠区：M≥65 时 goldens 0 失败但
+    blister 41/50；M≤20 时 blister 43/50 但 goldens 2 失败。
+- 结论：HALCON worker 的真实 region 语义（逐 run 递推 prologue，xdest_fsize(2,1)
+  个样本 + 段内递推）尚未精确复刻；现有近似无法同时满足 A/B 与 goldens。
+- 下一步：打印 noise2.UNI/GAU mean.10 两例的 run 长度分布与 amp 差异热点，
+  或按反编译精确实现 worker prologue（替代零初值近似）。
+
+### 第一百四十三轮阶段总结与路线（2026-12-07）
+
+**一、当前状态**
+
+- A/B（默认行为）：blister **42/50**、focus_conf **43/50**。
+- 门禁：ctest 8/8、vision_tests region PASS all、matchTest/vision_ops selftest
+  PASS、GUI ops 19/0。
+- 剩余 DIFF：edges_sub_pix ×5（两图）、lines_gauss（两图）、threshold_sub_pix
+  （两图）、estimate_noise('mean')（blister）。
+
+**二、estimate_noise region amp 攻坚（累计 ~60 轮）已确认事实**
+
+1. byte amp 公式精确复刻（99.994%）；exact 公式 + 全图 amp 通过 64×64
+   goldens（0 失败）。
+2. worker 两输入平面：a2 = −D[1]·(S_x I)ᵀ、a3 = gxᵀ（全图逐值）。
+3. worker 组合：gx = a3ᵀ、gy = −K·∂_y(a2ᵀ)（R²=1）。
+4. Python 重建 region amp 96.8% 逐值、选区 49632/119553
+   （HALCON 49641/119535）。
+5. worker 端点修正模型（env）：blister 43/50（四方法全 PASS），但 2 个
+   small-image goldens 失败（noise2.UNI/GAU mean.10）。
+6. **单 run region 实验**：worker a3 与全图 a3 段内 mean|Δ| **13.77**、max 53.3，
+   沿 run 全域变化（非仅端点）⇒ region 滤波以 run 为边界条件。
+7. 已否决的模型：行/列 run 重启（导数/平滑、零/镜像/真实样本 prologue）、
+   中间平面掩膜、按 run 长度自适应（无重叠区）、全程窗口重启（goldens 不过）。
+8. 反编译事实：IPEdges byte deriche2 = 平滑线程体(sub_181439E9F) +
+   导数线程体(sub_18143999F)；region 按**行条带**分给线程（4×128 行）；
+   rsi 安全 stub hook 已验证；threadBodies 仅在公共 EdgesSubPix + 并行时出现。
+
+**三、下一步路线（按优先级）**
+
+1. **单 run case 的 worker 中间值 dump**：在 IPBFHDSFilter/IPBFHDEFilter
+   调用前后 dump a2/a3 平面（单 run region），拿到真实中间值后拟合边界
+   填充规则（不再猜流水线）。
+2. 反编译 worker 的 prologue 重建代码（`xdest_fsize(2,1)` + 段外样本），
+   精确实现 region 版 gy/gx。
+3. 双验证集闭环：64×64 goldens（0 失败）+ blister A/B（43/50）同时满足后，
+   把 worker amp 设为默认并更新 compare 文档（iters 15）。
+4. 之后按 todo 接手入口继续其它 DIFF 行（edges_sub_pix/lines_gauss/
+   threshold_sub_pix）。
+

@@ -18,11 +18,36 @@ sliceFacetChainsByRecords(
 {
     // 每个 mainChain 的切分点（index 升序、去重）。
     std::vector<std::vector<int>> cuts(raw.size());
+    const bool cutFlag1 =
+        std::getenv("HV_FACET_FLAGSLICE") != nullptr;
     for (const FacetChainRecord& r : records)
     {
+        if (cutFlag1 && r.flag != 1)
+            continue;
         if (r.mainChain < 0 || (size_t)r.mainChain >= raw.size())
             continue;
         cuts[(size_t)r.mainChain].push_back(r.index);
+    }
+    if (std::getenv("HV_FACET_CUTSTATS"))
+    {
+        size_t rawCuts = 0, distinct = 0, bounded = 0;
+        for (size_t ci = 0; ci < cuts.size(); ++ci)
+        {
+            rawCuts += cuts[ci].size();
+            // 边界检查：只统计 0<idx<len-1
+            std::vector<int> ok;
+            for (int k : cuts[ci])
+                if (k > 0 && k < (int)raw[ci].size() - 1)
+                    ok.push_back(k);
+            std::sort(ok.begin(), ok.end());
+            ok.erase(std::unique(ok.begin(), ok.end()), ok.end());
+            bounded += ok.size();
+            distinct += cuts[ci].size();
+        }
+        std::fprintf(stderr,
+                     "[facet.cuts] records=%zu rawCutEntries=%zu "
+                     "distinctBeforeBound=%zu bounded=%zu\n",
+                     records.size(), rawCuts, distinct, bounded);
     }
     for (auto& v : cuts)
     {
@@ -73,6 +98,32 @@ sliceFacetChainsByRecords(
     return out;
 }
 
+// 合并模式（uint2 amp 路径：shen/deriche1/lanser1）：
+//   BLOB shen 的原始链 = 21 点主链 + 4 条 2 点角链；HALCON 输出 21 点
+//   （短链丢弃）。密集图（512² blister）上我们的原始链总计 57720 点，
+//   与 HALCON 输出的 57240 点几乎一致——旧实现“丢弃 attach 链”只剩
+//   30817 点，是点数缺口的直接原因。
+//   采用「丢弃 < minAttachLen 的短链、其余原始链原样输出」：
+//   BLOB 仍为 21 点（4 条 2 点短链被丢），密集图点数约 53406、链数约
+//   5135（HALCON 8986，剩余差距来自行走器的原始链生成，见 todo §G.30）。
+//   `records` 保留给切片模式（float amp）使用，本函数不再拼接。
+std::vector<std::vector<std::pair<double, double>>>
+mergeFacetChainsByRecords(
+    const std::vector<std::vector<std::pair<double, double>>>& raw,
+    const std::vector<FacetChainRecord>& records, size_t minAttachLen)
+{
+    (void)records;
+    std::vector<std::vector<std::pair<double, double>>> out;
+    out.reserve(raw.size());
+    for (const std::vector<std::pair<double, double>>& chain : raw)
+    {
+        if (chain.size() < minAttachLen)
+            continue;
+        out.push_back(chain);
+    }
+    return out;
+}
+
 // ===========================================================================
 // facet 链化行走（见 facet_chain.h 的证据与语义说明）
 // ===========================================================================
@@ -114,6 +165,7 @@ struct WalkState
     const FacetChainPlanes* p = nullptr;
     std::vector<float> theta;       // [0, π)
     std::vector<int> owner;         // 0 = free，否则 chainId+1
+    bool skipArm2OnHit = false;     // HV_FACET_ARM2=1: arm1 命中 owner 后不走 arm2
     std::vector<std::vector<int>> chains;
     std::vector<FacetChainRecord> records;
 
@@ -190,9 +242,12 @@ struct WalkState
     // 以便按 8 连通分量并行；合并时再统一加前缀偏移。
     std::vector<int> walk(int cid, int seed, int initPrev, bool& closedAtSeed,
                           std::vector<std::vector<int>>& chains,
-                          std::vector<FacetChainRecord>& records)
+                          std::vector<FacetChainRecord>& records,
+                          bool* endedByOwner = nullptr, int ctxFirst = -1)
     {
         closedAtSeed = false;
+        if (endedByOwner)
+            *endedByOwner = false;
         std::vector<int> arm;
         arm.push_back(seed);
         int pIdx = seed;
@@ -237,6 +292,24 @@ struct WalkState
             if (owner[(size_t)q] != 0)
             {
                 const int o = owner[(size_t)q] - 1;
+                // arm2 首步：HALCON 缓存 v130-3 指向 arm1 的第一步点
+                // （反转后的 v130-3）——若重复同样 --v130。
+                if (o == cid && ctxFirst >= 0 && arm.size() == 2 &&
+                    rowAt(ctxFirst) == rowAt(q) &&
+                    colAt(ctxFirst) == colAt(q))
+                {
+                    arm.pop_back();
+                    break;
+                }
+                // 自连接且本点 == 两步前的点（decompiled 32608-32614）：
+                // HALCON 会 --v130 弹掉刚 append 的重复点并结束该臂。
+                if (o == cid && arm.size() >= 3 &&
+                    rowAt(arm[arm.size() - 3]) == rowAt(q) &&
+                    colAt(arm[arm.size() - 3]) == colAt(q))
+                {
+                    arm.pop_back();
+                    break;
+                }
                 if (o == cid && rowAt(q) == rowAt(seed) &&
                     colAt(q) == colAt(seed))
                     closedAtSeed = true;
@@ -250,8 +323,10 @@ struct WalkState
                             k = (int)i;
                             break;
                         }
+                    bool copied = false;
                     if (k < 0)
                     {
+                        copied = true;
                         k = 0;
                         float bd = 0.0f;
                         for (size_t i = 0; i < oc.size(); ++i)
@@ -275,9 +350,13 @@ struct WalkState
                         rec.index = k;
                         rec.row = rowAt(q);
                         rec.col = colAt(q);
-                        rec.flag = 1;
+                        // 试验：HALCON 的 flag 可能区分「row 匹配」(1) 与
+                        // 「复制最近点」(0)；切分只用 flag==1。
+                        rec.flag = copied ? 0 : 1;
                         records.push_back(rec);
                     }
+                    if (endedByOwner)
+                        *endedByOwner = true;
                     break;
                 }
                 // 自连接（0xECAE51）：结束该臂；若回到种子则闭环。
@@ -378,6 +457,7 @@ FacetChainResult buildFacetChains(int width, int height, float low,
     auto fNow = [] { return std::chrono::steady_clock::now(); };
     const auto fStart = fNow();
     WalkState st;
+    st.skipArm2OnHit = std::getenv("HV_FACET_ARM2") != nullptr;
     st.width = width;
     st.height = height;
     st.low = low;
@@ -472,6 +552,53 @@ FacetChainResult buildFacetChains(int width, int height, float low,
     const auto fT0 = fNow();
     std::vector<std::vector<std::vector<int>>> compChains(comps.size());
     std::vector<std::vector<FacetChainRecord>> compRecs(comps.size());
+    std::vector<std::vector<int>> compSeeds(comps.size());
+    std::vector<int> chainSeeds; // cid -> seed pixel index（诊断）
+    const bool globalSeed = std::getenv("HV_FACET_GLOBALSEED") != nullptr;
+    if (globalSeed)
+    {
+        // 试验：HALCON 的链构建器只调用一次（不论多少 8 连通分量），
+        // 因此 seed 可能是**全局** HQSort 顺序而不是按分量分别排序。
+        std::vector<SeedRec> seeds;
+        seeds.reserve((size_t)np / 4);
+        for (int p = 0; p < np; ++p)
+            if (planes.valid[(size_t)p] && planes.amp[(size_t)p] >= high)
+                seeds.push_back({p / width, p % width, planes.amp[(size_t)p]});
+        hqSortSeeds(seeds);
+        std::vector<std::vector<int>> chains;
+        std::vector<FacetChainRecord> records;
+        for (const SeedRec& sd : seeds)
+        {
+            const int seed = sd.r * width + sd.c;
+            if (st.owner[(size_t)seed] != 0)
+                continue;
+            const int cid = (int)chains.size();
+            chainSeeds.push_back(seed);
+            chains.emplace_back();
+            st.owner[(size_t)seed] = cid + 1;
+            const int b = st.baseCode(seed);
+            st.markNeighbours(cid, seed, b);
+            bool closed1 = false;
+            bool hit1 = false;
+            std::vector<int> a1 = st.walk(cid, seed, b, closed1, chains,
+                                          records, &hit1);
+            chains[(size_t)cid].assign(a1.rbegin(), a1.rend());
+            if (!closed1 && !(st.skipArm2OnHit && hit1))
+            {
+                bool closed2 = false;
+                const int ctxFirst = a1.size() >= 2 ? a1[1] : -1;
+                std::vector<int> a2 = st.walk(cid, seed, (b + 4) % 8,
+                                             closed2, chains, records,
+                                             nullptr, ctxFirst);
+                for (size_t i = 1; i < a2.size(); ++i)
+                    chains[(size_t)cid].push_back(a2[i]);
+            }
+        }
+        st.chains = std::move(chains);
+        st.records = std::move(records);
+    }
+    else
+    {
 #ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic, 4)
 #endif
@@ -499,12 +626,14 @@ FacetChainResult buildFacetChains(int width, int height, float low,
                              (double)sd.amp);
         }
 
+        std::vector<int>& localSeeds = compSeeds[(size_t)ci];
         for (const SeedRec& sd : seeds)
         {
             const int seed = sd.r * width + sd.c;
             if (st.owner[(size_t)seed] != 0)
                 continue;
             const int cid = (int)chains.size();
+            localSeeds.push_back(seed);
             chains.emplace_back();
             st.owner[(size_t)seed] = cid + 1;
             const int b = st.baseCode(seed);
@@ -513,10 +642,11 @@ FacetChainResult buildFacetChains(int width, int height, float low,
             // 臂 1，然后反转点列作为链的起始段；臂 2 继续追加。
             // 臂 1 闭环（回到种子）时 HALCON 终止整条链，不再走臂 2。
             bool closed1 = false;
+            bool hit1 = false;
             std::vector<int> a1 = st.walk(cid, seed, b, closed1, chains,
-                                          records);
+                                          records, &hit1);
             chains[(size_t)cid].assign(a1.rbegin(), a1.rend());
-            if (!closed1)
+            if (!closed1 && !(st.skipArm2OnHit && hit1))
             {
                 bool closed2 = false;
                 std::vector<int> a2 =
@@ -527,7 +657,6 @@ FacetChainResult buildFacetChains(int width, int height, float low,
         }
     }
 
-    const auto fT1 = fNow();
     // 按分量顺序合并：链 id 加前缀偏移，记录顺序与串行版一致。
     size_t chainBase = 0;
     for (size_t ci = 0; ci < comps.size(); ++ci)
@@ -535,6 +664,8 @@ FacetChainResult buildFacetChains(int width, int height, float low,
         const size_t nChains = compChains[ci].size();
         for (std::vector<int>& ch : compChains[ci])
             st.chains.push_back(std::move(ch));
+        for (int sd2 : compSeeds[ci])
+            chainSeeds.push_back(sd2);
         for (FacetChainRecord r : compRecs[ci])
         {
             r.mainChain += (int)chainBase;
@@ -543,6 +674,8 @@ FacetChainResult buildFacetChains(int width, int height, float low,
         }
         chainBase += nChains;
     }
+    } // else (globalSeed)
+    const auto fT1 = fNow();
 
     // 原始链 + 切分（坐标为 (col, row)）。按链并行转换，顺序不变。
     std::vector<std::vector<std::pair<double, double>>> raw(st.chains.size());
@@ -558,22 +691,295 @@ FacetChainResult buildFacetChains(int width, int height, float low,
             pts.emplace_back((double)planes.col[i], (double)planes.row[i]);
     }
     const auto fT2 = fNow();
+    if (std::getenv("HV_FACET_DUMP_SEEDS"))
+    {
+        FILE* fs = std::fopen("build/facet_seeds.txt", "w");
+        if (fs)
+        {
+            for (size_t ci = 0; ci < raw.size(); ++ci)
+            {
+                const int seed = (ci < chainSeeds.size())
+                                     ? chainSeeds[ci]
+                                     : -1;
+                const float th = seed >= 0 ? st.theta[(size_t)seed] : 0.0f;
+                const double q = 4.0 / 3.14159265358979323846 *
+                                  (double)th + 0.5;
+                const double bdist = std::fabs(q - std::floor(q + 0.5));
+                // 链末点/次末点的 amp 双线性插值。
+                auto ampBilin = [&](const std::pair<double, double>& p3) {
+                    const double pr = p3.second, pc = p3.first;
+                    const int r0 = (int)std::floor(pr), c0 = (int)std::floor(pc);
+                    const double fr = pr - r0, fc = pc - c0;
+                    auto at = [&](int rr, int cc) -> double {
+                        rr = std::max(0, std::min(height - 1, rr));
+                        cc = std::max(0, std::min(width - 1, cc));
+                        return (double)planes.amp[(size_t)rr * width + cc];
+                    };
+                    return (1 - fr) * ((1 - fc) * at(r0, c0) +
+                                       fc * at(r0, c0 + 1)) +
+                           fr * ((1 - fc) * at(r0 + 1, c0) +
+                                 fc * at(r0 + 1, c0 + 1));
+                };
+                double ampLast = -1.0, ampPrev = -1.0;
+                if (!raw[ci].empty())
+                    ampLast = ampBilin(raw[ci].back());
+                if (raw[ci].size() >= 2)
+                    ampPrev = ampBilin(raw[ci][raw[ci].size() - 2]);
+                // v102 候选代理：链末点处 (Ir,Ic) 双线性插值的模长。
+                auto iricBilin = [&](const std::pair<double, double>& p3) {
+                    if (!planes.ir || !planes.ic)
+                        return -1.0;
+                    const double pr = p3.second, pc = p3.first;
+                    const int r0 = (int)std::floor(pr), c0 = (int)std::floor(pc);
+                    const double fr = pr - r0, fc = pc - c0;
+                    auto sample = [&](const float* pl, int rr, int cc) -> double {
+                        rr = std::max(0, std::min(height - 1, rr));
+                        cc = std::max(0, std::min(width - 1, cc));
+                        return (double)pl[(size_t)rr * width + cc];
+                    };
+                    const double irV =
+                        (1 - fr) * ((1 - fc) * sample(planes.ir, r0, c0) +
+                                    fc * sample(planes.ir, r0, c0 + 1)) +
+                        fr * ((1 - fc) * sample(planes.ir, r0 + 1, c0) +
+                              fc * sample(planes.ir, r0 + 1, c0 + 1));
+                    const double icV =
+                        (1 - fr) * ((1 - fc) * sample(planes.ic, r0, c0) +
+                                    fc * sample(planes.ic, r0, c0 + 1)) +
+                        fr * ((1 - fc) * sample(planes.ic, r0 + 1, c0) +
+                              fc * sample(planes.ic, r0 + 1, c0 + 1));
+                    return std::sqrt(irV * irV + icV * icV);
+                };
+                double v102Last = -1.0, v102Prev = -1.0, v102Seed = -1.0;
+                if (!raw[ci].empty())
+                    v102Last = iricBilin(raw[ci].back());
+                if (raw[ci].size() >= 2)
+                    v102Prev = iricBilin(raw[ci][raw[ci].size() - 2]);
+                if (seed >= 0 && planes.ir && planes.ic)
+                {
+                    const double pr = (double)planes.row[(size_t)seed];
+                    const double pc = (double)planes.col[(size_t)seed];
+                    const int r0 = (int)std::floor(pr), c0 = (int)std::floor(pc);
+                    const double fr = pr - r0, fc = pc - c0;
+                    auto smp = [&](const float* pl, int rr, int cc) -> double {
+                        rr = std::max(0, std::min(height - 1, rr));
+                        cc = std::max(0, std::min(width - 1, cc));
+                        return (double)pl[(size_t)rr * width + cc];
+                    };
+                    const double irV =
+                        (1 - fr) * ((1 - fc) * smp(planes.ir, r0, c0) +
+                                    fc * smp(planes.ir, r0, c0 + 1)) +
+                        fr * ((1 - fc) * smp(planes.ir, r0 + 1, c0) +
+                              fc * smp(planes.ir, r0 + 1, c0 + 1));
+                    const double icV =
+                        (1 - fr) * ((1 - fc) * smp(planes.ic, r0, c0) +
+                                    fc * smp(planes.ic, r0, c0 + 1)) +
+                        fr * ((1 - fc) * smp(planes.ic, r0 + 1, c0) +
+                              fc * smp(planes.ic, r0 + 1, c0 + 1));
+                    v102Seed = std::sqrt(irV * irV + icV * icV);
+                }
+                std::fprintf(
+                    fs,
+                    "%zu %d %d %zu %.9g %.9g %.6f %.6f %.6f %.6f %.6f "
+                    "%.6f %.6f",
+                    ci, seed >= 0 ? seed / width : -1,
+                    seed >= 0 ? seed % width : -1, raw[ci].size(),
+                    (double)th, bdist, ampLast, ampPrev, v102Last, v102Prev,
+                    v102Seed,
+                    seed >= 0 ? (double)planes.row[(size_t)seed] : -1.0,
+                    seed >= 0 ? (double)planes.col[(size_t)seed] : -1.0);
+                for (const FacetChainRecord& r : st.records)
+                    if (r.attachChain == (int)ci)
+                        std::fprintf(fs, " %d@%d", r.mainChain, r.index);
+                std::fprintf(fs, "\n");
+            }
+            std::fclose(fs);
+        }
+    }
     result.records = st.records;
     result.raw = std::move(raw);
-    result.sliced = sliceFacetChainsByRecords(result.raw, st.records);
-    const auto fT3 = fNow();
-    // 合并模式（uint2 amp 调用方）：记录只表示“attach 链并入 main 链”，
-    // 不切分；出现在 attachChain 里的链不再单独输出。
+    if (const char* sc = std::getenv("HV_FACET_SHORTCUT"))
     {
-        std::vector<char> attach(result.raw.size(), 0);
-        for (const FacetChainRecord& r : st.records)
-            if (r.attachChain >= 0 &&
-                (size_t)r.attachChain < result.raw.size())
-                attach[(size_t)r.attachChain] = 1;
-        result.merged.reserve(result.raw.size());
+        const int K = std::atoi(sc);
+        size_t dropped = 0;
+        for (FacetChainRecord& r : result.records)
+        {
+            const bool shortMain =
+                r.mainChain >= 0 &&
+                (size_t)r.mainChain < st.chains.size() &&
+                (int)st.chains[(size_t)r.mainChain].size() <= K;
+            const bool shortAtt =
+                r.attachChain >= 0 &&
+                (size_t)r.attachChain < st.chains.size() &&
+                (int)st.chains[(size_t)r.attachChain].size() <= K;
+            int smode = 2;
+            if (const char* mm2 = std::getenv("HV_FACET_SHORTCUT_MODE"))
+                smode = std::atoi(mm2);
+            const bool bad = (smode == 1) ? shortAtt
+                                          : (shortMain || shortAtt);
+            if (bad)
+            {
+                r.flag = 0;
+                ++dropped;
+            }
+        }
+        std::fprintf(stderr, "[facet.shortcut] K=%d dropped=%zu/%zu\n", K,
+                     dropped, result.records.size());
+    }
+    if (std::getenv("HV_FACET_LIVESLICE"))
+    {
+        // 试验：HALCON 转换 XLD 时丢弃 <=1 点的链（v130>1），并把指向
+        // 被丢弃链的 records 视为无效（不参与切分）。
+        std::vector<unsigned char> live(result.raw.size(), 0);
+        const bool dropLE3 = std::getenv("HV_FACET_DROPLE3") != nullptr;
+        size_t liveMin = 2;
+        if (const char* lm = std::getenv("HV_FACET_LIVE_MIN"))
+            liveMin = (size_t)std::max(1, std::atoi(lm));
         for (size_t i = 0; i < result.raw.size(); ++i)
-            if (!attach[i])
-                result.merged.push_back(result.raw[i]);
+        {
+            const size_t n = result.raw[i].size();
+            if (!dropLE3)
+            {
+                live[i] = n >= liveMin ? 1 : 0;
+                continue;
+            }
+            // HALCON 转换条件：len>1 && (len>3 || Low/2 > v102)。
+            // v102 用链末点像素的 facet amp 作代理（梯度的近似）。
+            if (n <= 1)
+            {
+                live[i] = 0;
+                continue;
+            }
+            if (n > 3)
+            {
+                live[i] = 1;
+                continue;
+            }
+            // v102 精确位置（decompiled 32111-32195）：HALCON 在链
+            // 创建时用 **seed 像素的亚像素坐标**（行列小数部分）
+            // 对 (Ir,Ic) 平面做双线性插值并取模长。
+            double v102 = -1.0;
+            if (planes.ir && planes.ic && i < chainSeeds.size() &&
+                chainSeeds[i] >= 0)
+            {
+                const int seedPx = chainSeeds[i];
+                const double pr = (double)planes.row[(size_t)seedPx];
+                const double pc = (double)planes.col[(size_t)seedPx];
+                const int r0 = (int)std::floor(pr), c0 = (int)std::floor(pc);
+                const double fr = pr - r0, fc = pc - c0;
+                auto sampleP = [&](const float* pl, int rr, int cc) -> double {
+                    rr = std::max(0, std::min(height - 1, rr));
+                    cc = std::max(0, std::min(width - 1, cc));
+                    return (double)pl[(size_t)rr * width + cc];
+                };
+                const double irV =
+                    (1 - fr) * ((1 - fc) * sampleP(planes.ir, r0, c0) +
+                                fc * sampleP(planes.ir, r0, c0 + 1)) +
+                    fr * ((1 - fc) * sampleP(planes.ir, r0 + 1, c0) +
+                          fc * sampleP(planes.ir, r0 + 1, c0 + 1));
+                const double icV =
+                    (1 - fr) * ((1 - fc) * sampleP(planes.ic, r0, c0) +
+                                fc * sampleP(planes.ic, r0, c0 + 1)) +
+                    fr * ((1 - fc) * sampleP(planes.ic, r0 + 1, c0) +
+                          fc * sampleP(planes.ic, r0 + 1, c0 + 1));
+                v102 = std::sqrt(irV * irV + icV * icV);
+                if (const char* sv = std::getenv("HV_FACET_DROPSCALE"))
+                    v102 *= std::atof(sv);
+            }
+            double vthr = low * 0.5;
+            if (const char* vt = std::getenv("HV_FACET_DROPVT"))
+                vthr = std::atof(vt);
+            live[i] = (v102 < vthr) ? 1 : 0;
+        }
+        if (std::getenv("HV_FACET_DROPSTATS"))
+        {
+            size_t kept = 0, drop1 = 0, drop23 = 0, keep23 = 0;
+            for (size_t i = 0; i < result.raw.size(); ++i)
+            {
+                const size_t n = result.raw[i].size();
+                if (live[i])
+                    ++kept;
+                else if (n <= 1)
+                    ++drop1;
+                else if (n <= 3)
+                    ++drop23;
+                else
+                    ++keep23;
+            }
+            std::fprintf(stderr,
+                         "[facet.drop] kept=%zu drop1=%zu drop23=%zu "
+                         "dropLong=%zu\n",
+                         kept, drop1, drop23, keep23);
+        }
+        std::vector<std::vector<std::pair<double, double>>> liveRaw;
+        std::vector<int> remap(result.raw.size(), -1);
+        for (size_t i = 0; i < result.raw.size(); ++i)
+            if (live[i])
+            {
+                remap[i] = (int)liveRaw.size();
+                liveRaw.push_back(result.raw[i]);
+            }
+        std::vector<FacetChainRecord> liveRecs;
+        const bool flagOnly = std::getenv("HV_FACET_FLAGSLICE") != nullptr;
+        for (const FacetChainRecord& r : result.records)
+        {
+            if (flagOnly && r.flag != 1)
+                continue;
+            if (r.mainChain < 0 ||
+                (size_t)r.mainChain >= live.size())
+                continue;
+            if (r.attachChain < 0 ||
+                (size_t)r.attachChain >= live.size())
+                continue;
+            if (!live[(size_t)r.mainChain] ||
+                !live[(size_t)r.attachChain])
+                continue;
+            FacetChainRecord q2 = r;
+            q2.mainChain = remap[(size_t)r.mainChain];
+            q2.attachChain = remap[(size_t)r.attachChain];
+            liveRecs.push_back(q2);
+        }
+        result.sliced = sliceFacetChainsByRecords(liveRaw, liveRecs);
+    }
+    else
+    {
+        result.sliced = sliceFacetChainsByRecords(result.raw, st.records);
+    }
+    const auto fT3 = fNow();
+    // 合并模式（uint2 amp 调用方）：attach 链 >=3 点按记录 index 并入主链，
+    // <3 点的短链丢弃（与 HALCON 的 BLOB 21 点 golden 一致）。
+    result.merged =
+        mergeFacetChainsByRecords(result.raw, st.records, /*minAttachLen=*/3);
+    if (std::getenv("HV_FACET_STATS"))
+    {
+        size_t attachPts = 0, keepPts = 0;
+        std::fprintf(stderr,
+                     "[facet.stats] chains=%zu records=%zu merged=%zu\n",
+                     result.raw.size(), result.records.size(),
+                     result.merged.size());
+        for (size_t i = 0; i < result.raw.size(); ++i)
+            std::fprintf(stderr, "  raw[%zu]=%zu\n", i, result.raw[i].size());
+        for (const FacetChainRecord& r : result.records)
+        {
+            const size_t as =
+                (r.attachChain >= 0 &&
+                 (size_t)r.attachChain < result.raw.size())
+                    ? result.raw[(size_t)r.attachChain].size()
+                    : 0;
+            attachPts += as;
+            std::fprintf(stderr,
+                         "  rec main=%d attach=%d idx=%d mainSize=%zu "
+                         "attachSize=%zu\n",
+                         r.mainChain, r.attachChain, r.index,
+                         (r.mainChain >= 0 &&
+                          (size_t)r.mainChain < result.raw.size())
+                             ? result.raw[(size_t)r.mainChain].size()
+                             : 0,
+                         as);
+        }
+        for (const auto& m : result.merged)
+            keepPts += m.size();
+        std::fprintf(stderr, "[facet.stats] attachPts=%zu mergedPts=%zu\n",
+                     attachPts, keepPts);
     }
     if (fprof)
     {

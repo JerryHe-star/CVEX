@@ -25,6 +25,7 @@ void usage()
         "  morph     morphology operators (Morphology)\n"
         "  types     core data structures: Region / Image / XldCont\n"
         "  region    region primitives + shape_trans\n"
+        "  simple    simple operator batch (25 ops) vs HALCON goldens\n"
         "  selftest  same as `morph --selftest`\n"
         "\n"
         "Run `vision_tests <command>` without options for command help.\n"
@@ -54,6 +55,10 @@ int main(int argc, char** argv)
         return runCoreTypesCli(argc - 1, argv + 1);
     if (cmd == "region" || cmd == "shape_trans")
         return runRegionCli(argc - 1, argv + 1);
+    if (cmd == "simple")
+        return runSimpleOpsTest(argc - 1, argv + 1);
+    if (cmd == "metrology")
+        return runMetrologyTest(argc - 1, argv + 1);
     if (cmd == "bench")
         return runBenchCli(argc - 1, argv + 1);
     if (cmd == "selftest")

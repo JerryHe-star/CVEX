@@ -1,6 +1,9 @@
 #include "smooth_image.h"
+#include "cd_byte_tables.inc"
 
+#include <immintrin.h>
 #include <opencv2/core.hpp>
+#include <opencv2/imgproc.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -16,6 +19,13 @@
 namespace hv {
 
 namespace {
+
+/// 线程本地暂存：gauss 的横向中间结果是 rows*cols 个 int32（512² 为 1 MB）。
+/// 每次调用都重新分配并清零在 0.5 ms 量级的算子上是可见的固定开销
+/// （与 `gauss_filter` 的 §4.11 同因）。只在调用线程内被写，无需加锁；
+/// 超过 kTlsCap 的大图回退一次性分配。
+thread_local std::vector<int32_t> tl_smoothTmp;
+const size_t kTlsCapSmooth = (size_t)1 << 20;   // ≤ 4 MB 走线程本地缓冲
 
 /// reflect-101：s(-1)=s(1)、s(n)=s(n-2)，支持多次反射。
 inline int mirrorIndex(int i, int n)
@@ -155,39 +165,140 @@ void smoothGauss(const cv::Mat& src, cv::Mat& dst, double alpha)
         return;
     }
 
-    // 第一遍：横向，结果单位 1/1024（最大 255*1024 < 2^31）。
-    std::vector<int32_t> tmp((size_t)rows * cols);
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static)
-#endif
-    for (int y = 0; y < rows; ++y)
-    {
-        const uint8_t* p = src.ptr<uint8_t>(y);
-        int32_t* q = tmp.data() + (size_t)y * cols;
-        for (int x = 0; x < cols; ++x)
-        {
-            int32_t s = 0;
-            for (int t = -r; t <= r; ++t)
-                s += half[(size_t)std::abs(t)] * (int32_t)p[mirrorIndex(x + t, cols)];
-            q[x] = s;
-        }
-    }
+    // 完整 1D 核（中心在 r，镜像对称，和 1024）。
+    const int nt = 2 * r + 1;
+    std::vector<int32_t> kf((size_t)nt);
+    for (int i = 0; i < nt; ++i)
+        kf[(size_t)i] = half[(size_t)std::abs(i - r)];
 
-    // 第二遍：纵向，累加到 1/1024²，最后一次四舍五入。
-    dst.create(rows, cols, CV_8U);
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static)
-#endif
-    for (int y = 0; y < rows; ++y)
+    // 横向 mirror 索引表：xmap[x+t+r] = mirrorIndex(x+t, cols)。原实现把
+    // mirrorIndex() 放在逐像素内层循环里（每像素 nt 次分支），外提等价。
+    std::vector<int32_t> xmap((size_t)cols + nt - 1);
+    for (int i = 0; i < (int)xmap.size(); ++i)
+        xmap[(size_t)i] = mirrorIndex(i - r, cols);
+    const int32_t* xm = xmap.data();
+
+    // 内部列 [r, cols-r) 的取样下标恰好连续（idx == x+i-r），可整段向量化；
+    // 其余列（图比核还窄时是全部列）走 xmap。
+    const bool hasInterior = cols > 2 * r;
+    const int vecBeg = hasInterior ? r : cols;
+    const int interiorEnd = hasInterior ? cols - r : cols;
+    const int vecEnd = vecBeg + ((interiorEnd - vecBeg) & ~7);
+
+    const size_t need = (size_t)rows * cols;
+    std::vector<int32_t> bigBuf;
+    int32_t* tmp = nullptr;
+    if (need <= kTlsCapSmooth)
     {
-        uint8_t* q = dst.ptr<uint8_t>(y);
-        for (int x = 0; x < cols; ++x)
+        if (tl_smoothTmp.size() < need)
+            tl_smoothTmp.resize(need);
+        tmp = tl_smoothTmp.data();
+    }
+    else
+    {
+        bigBuf.resize(need);
+        tmp = bigBuf.data();
+    }
+    dst.create(rows, cols, CV_8U);
+
+    // AVX2：8 个相邻列 × 同一个核系数的乘加。整数加法可交换，累加顺序不影响
+    // 结果；唯一一次舍入仍在第二遍末尾的 (s + (1<<19)) >> 20，故逐位不变。
+    std::vector<__m256i> kvec((size_t)nt);
+    for (int i = 0; i < nt; ++i)
+        kvec[(size_t)i] = _mm256_set1_epi32(kf[(size_t)i]);
+    const __m256i rnd = _mm256_set1_epi32(1 << 19);
+
+    // 两遍合并进同一个并行区：第一遍 omp for 结束处的隐式 barrier 正是
+    // 两遍之间的依赖点，省掉一次并行区启动/回收。
+#ifdef _OPENMP
+#pragma omp parallel
+#endif
+    {
+        // ---- 第一遍：横向，结果单位 1/1024（最大 255*1024 < 2^31）。
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for (int y = 0; y < rows; ++y)
         {
-            int32_t s = 0;
-            for (int t = -r; t <= r; ++t)
-                s += half[(size_t)std::abs(t)] * tmp[(size_t)mirrorIndex(y + t, rows) * cols + x];
-            int v = (s + (1 << 19)) >> 20;
-            q[x] = (uint8_t)std::max(0, std::min(255, v));
+            const uint8_t* p = src.ptr<uint8_t>(y);
+            int32_t* q = tmp + (size_t)y * cols;
+            int x = 0;
+            for (; x < vecBeg; ++x)
+            {
+                const int32_t* idx = xm + x;
+                int32_t s = 0;
+                for (int i = 0; i < nt; ++i)
+                    s += kf[(size_t)i] * (int32_t)p[idx[i]];
+                q[x] = s;
+            }
+            for (; x < vecEnd; x += 8)
+            {
+                const uint8_t* pb = p + x - r;
+                __m256i acc = _mm256_setzero_si256();
+                for (int i = 0; i < nt; ++i)
+                {
+                    const __m256i px = _mm256_cvtepu8_epi32(
+                        _mm_loadl_epi64((const __m128i*)(pb + i)));
+                    acc = _mm256_add_epi32(acc,
+                                           _mm256_mullo_epi32(px, kvec[(size_t)i]));
+                }
+                _mm256_storeu_si256((__m256i*)(q + x), acc);
+            }
+            for (; x < cols; ++x)
+            {
+                const int32_t* idx = xm + x;
+                int32_t s = 0;
+                for (int i = 0; i < nt; ++i)
+                    s += kf[(size_t)i] * (int32_t)p[idx[i]];
+                q[x] = s;
+            }
+        }
+
+        // ---- 第二遍：纵向，累加到 1/1024²，最后一次四舍五入。
+        const int32_t* rowPtrsBuf[128];   // 最大的核表是 Alpha=0.1 → nt=95
+        std::vector<const int32_t*> rowPtrsDyn;
+        const int32_t** rowPtrs = rowPtrsBuf;
+        if (nt > 128)
+        {
+            rowPtrsDyn.resize((size_t)nt);
+            rowPtrs = rowPtrsDyn.data();
+        }
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for (int y = 0; y < rows; ++y)
+        {
+            for (int i = 0; i < nt; ++i)
+                rowPtrs[i] = tmp + (size_t)mirrorIndex(y + i - r, rows) * cols;
+            uint8_t* q = dst.ptr<uint8_t>(y);
+            int x = 0;
+            for (; x < vecBeg; ++x)
+            {
+                int32_t s = 0;
+                for (int i = 0; i < nt; ++i)
+                    s += kf[(size_t)i] * rowPtrs[i][x];
+                q[x] = (uint8_t)std::max(0, std::min(255, (s + (1 << 19)) >> 20));
+            }
+            for (; x < vecEnd; x += 8)
+            {
+                __m256i acc = _mm256_setzero_si256();
+                for (int i = 0; i < nt; ++i)
+                    acc = _mm256_add_epi32(
+                        acc, _mm256_mullo_epi32(
+                                 _mm256_loadu_si256((const __m256i*)(rowPtrs[i] + x)),
+                                 kvec[(size_t)i]));
+                acc = _mm256_srai_epi32(_mm256_add_epi32(acc, rnd), 20);
+                const __m128i p16 = _mm_packs_epi32(_mm256_castsi256_si128(acc),
+                                                    _mm256_extracti128_si256(acc, 1));
+                _mm_storel_epi64((__m128i*)(q + x), _mm_packus_epi16(p16, p16));
+            }
+            for (; x < cols; ++x)
+            {
+                int32_t s = 0;
+                for (int i = 0; i < nt; ++i)
+                    s += kf[(size_t)i] * rowPtrs[i][x];
+                q[x] = (uint8_t)std::max(0, std::min(255, (s + (1 << 19)) >> 20));
+            }
         }
     }
 }
@@ -315,6 +426,13 @@ void smoothDeriche1(const cv::Mat& src, cv::Mat& dst, double alpha)
     }
 
     dst.create(rows, cols, isFloat ? CV_32F : CV_8U);
+    // 诊断开关只读一次（此前放在列循环里，每列一次 getenv 造成 2-3× 性能回归）。
+    const bool der1F32 = std::getenv("HV_DER1_F32") != nullptr;
+    const char* der1PrePath = isFloat ? nullptr
+                                      : std::getenv("HV_DER1_PREROUND");
+    cv::Mat der1Pre;
+    if (der1PrePath)
+        der1Pre.create(rows, cols, CV_64F);
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) private(line, res)
 #endif
@@ -324,10 +442,22 @@ void smoothDeriche1(const cv::Mat& src, cv::Mat& dst, double alpha)
         for (int y = 0; y < rows; ++y)
             line[(size_t)y] = mid.at<double>(y, x);
         deriche1Line(line.data(), rows, res, alpha);
+        if (der1PrePath)
+            for (int y = 0; y < rows; ++y)
+                der1Pre.at<double>(y, x) = res[(size_t)y];
         if (isFloat)
         {
             for (int y = 0; y < rows; ++y)
                 dst.at<float>(y, x) = (float)res[(size_t)y];
+        }
+        else if (der1F32)
+        {
+            for (int y = 0; y < rows; ++y)
+            {
+                const int v =
+                    (int)std::floor((float)res[(size_t)y] + 0.5f);
+                dst.at<uint8_t>(y, x) = (uint8_t)std::max(0, std::min(255, v));
+            }
         }
         else
         {
@@ -336,6 +466,21 @@ void smoothDeriche1(const cv::Mat& src, cv::Mat& dst, double alpha)
                 const int v = (int)std::floor(res[(size_t)y] + 0.5);
                 dst.at<uint8_t>(y, x) = (uint8_t)std::max(0, std::min(255, v));
             }
+        }
+    }
+    if (der1PrePath)
+    {
+        FILE* fp = std::fopen(der1PrePath, "w");
+        if (fp)
+        {
+            std::fprintf(fp, "%d %d\n", cols, rows);
+            for (int y = 0; y < rows; ++y)
+            {
+                for (int x = 0; x < cols; ++x)
+                    std::fprintf(fp, "%.17g ", der1Pre.at<double>(y, x));
+                std::fprintf(fp, "\n");
+            }
+            std::fclose(fp);
         }
     }
 }
@@ -804,9 +949,30 @@ const std::vector<float>& ampPhiTableForTest() { return ampPhiTable(); }
 /// 选 gx、否则 gy；amp=trunc(|comp·coef|+0.5)。实测在 noise golden
 /// 图上与 HALCON 内部 byte amp 逐值 3962/4096（±1 共 133、±2 共 1）。
 cv::Mat ampPhiFromGradients(const cv::Mat& gx, const cv::Mat& gy,
-                            bool lanserTable, bool cdByteTable)
+                            bool lanserTable, bool cdByteTable,
+                            bool forceExact = false)
 {
     const double kPi = 3.14159265358979323846;
+    const bool ampCdExact =
+        cdByteTable &&
+        (forceExact || std::getenv("HV_AMP_CD_EXACT") != nullptr);
+    const bool dumpInter =
+        cdByteTable && std::getenv("HV_AMP_DUMP_INTER") != nullptr;
+    std::vector<int> interD;
+    std::vector<double> interComp, interV, interFold;
+    std::vector<double> interOx, interOy, interGx, interGy;
+    if (dumpInter)
+    {
+        const size_t n = (size_t)gx.rows * gx.cols;
+        interD.resize(n, -1);
+        interComp.resize(n, 0.0);
+        interV.resize(n, 0.0);
+        interFold.resize(n, -1.0);
+        interOx.resize(n, 0.0);
+        interOy.resize(n, 0.0);
+        interGx.resize(n, 0.0);
+        interGy.resize(n, 0.0);
+    }
     cv::Mat amp(gx.rows, gx.cols, CV_64F);
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
@@ -828,16 +994,92 @@ cv::Mat ampPhiFromGradients(const cv::Mat& gx, const cv::Mat& gy,
                 const bool useGx =
                     (phi >= 0.7853981633974483 &&
                      phi <= 2.356194490192345);
-                if (cdByteTable)
+                if (ampCdExact)
                 {
-                    // byte 图 IPFBVDEAmpPhi：φ 折到 [0°,90°] 取整度查
-                    // IPCDCorrection 的 91 项修正表。
+                    // HALCON byte 图 IPFBVDEAmpPhi（实测复刻）：
+                    //   r = gx/gy；按 |r| 分段查角度表（比值量化
+                    //   1/64、1/8、1）得整度角；
+                    //   coef = IPCDCorrection(flag=1)[ang]，
+                    //   comp = 46<=ang<=134 ? gx : gy，
+                    //   amp = |comp*coef|。
+                    double ratio = 0.0;
+                    int ang = 0;
+                    auto lutAngle = [](double r) -> int {
+                        if (r <= 2.15)
+                        {
+                            int idx = (int)(r * 64.0);
+                            idx = std::max(0, std::min(137, idx));
+                            return (int)kAmpAngleQ64[idx];
+                        }
+                        if (r <= 7.12)
+                        {
+                            int idx = (int)(r * 8.0);
+                            idx = std::max(0, std::min(57, idx));
+                            return (int)kAmpAngleQ8[idx];
+                        }
+                        if (r <= 95.5)
+                        {
+                            int idx = std::max(0, std::min(96, (int)r));
+                            return (int)kAmpAngleQ1[idx];
+                        }
+                        return 90;
+                    };
+                    if (std::fabs(gyV) >= 0.5)
+                    {
+                        ratio = gxV / gyV;
+                        if (ratio < 0.0)
+                        {
+                            ang = 180 - lutAngle(-ratio);
+                            if (ang == 180)
+                                ang = 0;
+                        }
+                        else
+                        {
+                            ang = lutAngle(ratio);
+                        }
+                        const double comp =
+                            (ang >= 46 && ang <= 134) ? gxV : gyV;
+                        v = std::fabs(comp * kCdByteTable180[ang]);
+                    }
+                    else
+                    {
+                        v = std::floor(std::fabs(gxV) + 0.5);
+                    }
+                    if (dumpInter)
+                    {
+                        const size_t pi = (size_t)y * gx.cols + x;
+                        interD[pi] = ang;
+                        interComp[pi] =
+                            (ang >= 46 && ang <= 134) ? gxV : gyV;
+                        interV[pi] = v;
+                        interFold[pi] = ratio * 180.0 / kPi;
+                        interOx[pi] = std::fabs(gxV);
+                        interOy[pi] = std::fabs(gyV);
+                        interGx[pi] = gxV;
+                        interGy[pi] = gyV;
+                    }
+                }
+                else if (cdByteTable)
+                {
+                    // 旧公式：φ 折到 [0°,90°] 取整度查 91 项表。
                     const double deg = phi * 180.0 / kPi;
-                    double folded = (deg <= 90.0) ? deg : 180.0 - deg;
+                    const double folded = (deg <= 90.0) ? deg : 180.0 - deg;
                     int d = (int)std::floor(folded + 0.5);
                     d = std::max(0, std::min(90, d));
                     const double comp = useGx ? gxV : gyV;
                     v = std::fabs(comp * kCdByteTable[d]);
+                    if (dumpInter)
+                    {
+                        const size_t pi = (size_t)y * gx.cols + x;
+                        interD[pi] = d;
+                        interComp[pi] = comp;
+                        interV[pi] = v;
+                        interFold[pi] = folded;
+                        interOx[pi] = std::fabs(gxV);
+                        interOy[pi] = std::fabs(gyV);
+                        interGx[pi] = gxV;
+                        interGy[pi] = gyV;
+                    }
                 }
                 else
                 {
@@ -852,6 +1094,20 @@ cv::Mat ampPhiFromGradients(const cv::Mat& gx, const cv::Mat& gy,
                 }
             }
             pa[x] = (double)(float)v;
+        }
+    }
+    if (dumpInter)
+    {
+        FILE* fd = std::fopen("build/amp_inter.txt", "w");
+        if (fd)
+        {
+            for (size_t pi = 0; pi < interD.size(); ++pi)
+                std::fprintf(
+                    fd, "%d %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n",
+                    interD[pi], interComp[pi], interV[pi],
+                    interFold[pi], interOx[pi], interOy[pi],
+                    interGx[pi], interGy[pi]);
+            std::fclose(fd);
         }
     }
     return amp;
@@ -959,11 +1215,25 @@ cv::Mat deriche2Amplitude(const cv::Mat& src, double alpha,
     auto ms = [](auto a, auto b) {
         return std::chrono::duration<double, std::milli>(b - a).count();
     };
+    // 诊断：byte amp worker（IPFBVDEAmpPhi）的中间平滑平面是 float32。
+    // HV_AMP_BYTEF32 bit0=平滑平面落 float32，bit1=梯度平面落 float32。
+    int byteF32 = 0;
+    if (const char* e = std::getenv("HV_AMP_BYTEF32"))
+        byteF32 = std::atoi(e);
+    auto roundF32 = [](cv::Mat& m) {
+        cv::Mat t;
+        m.convertTo(t, CV_32F);
+        t.convertTo(m, CV_64F);
+    };
     {
         cv::Mat sy;
         smoothLineAxis(src, sy, 0); // S_y
+        if (byteF32 & 1)
+            roundF32(sy);
         const auto t1 = std::chrono::steady_clock::now();
         deriche2DerivAxis(sy, gx, alpha, 1); // gx = H_x(S_y I)
+        if (byteF32 & 2)
+            roundF32(gx);
         const auto t2 = std::chrono::steady_clock::now();
         msSmooth += ms(ampT0, t1);
         msDeriv += ms(t1, t2);
@@ -974,8 +1244,12 @@ cv::Mat deriche2Amplitude(const cv::Mat& src, double alpha,
         cv::Mat sx;
         const auto t2 = std::chrono::steady_clock::now();
         smoothLineAxis(src, sx, 1); // S_x
+        if (byteF32 & 1)
+            roundF32(sx);
         const auto t3 = std::chrono::steady_clock::now();
         deriche2DerivAxis(sx, gy, alpha, 0); // gy = H_y(S_x I)
+        if (byteF32 & 2)
+            roundF32(gy);
         const auto t4 = std::chrono::steady_clock::now();
         msSmooth += ms(t2, t3);
         msDeriv += ms(t3, t4);
@@ -985,6 +1259,34 @@ cv::Mat deriche2Amplitude(const cv::Mat& src, double alpha,
     const auto ampT1 = std::chrono::steady_clock::now(); // 已含在 msSmooth/msDeriv
     const auto ampT2 = ampT1;
 
+    if (std::getenv("HV_DUMP_HX"))
+    {
+        cv::Mat src64;
+        src.convertTo(src64, CV_64F);
+        cv::Mat hx, hy;
+        deriche2DerivAxis(src64, hx, alpha, 1);
+        deriche2DerivAxis(src64, hy, alpha, 0);
+        static int hxId = 0;
+        ++hxId;
+        for (int which = 0; which < 2; ++which)
+        {
+            const cv::Mat& m = (which == 0) ? hx : hy;
+            char fn[64];
+            std::snprintf(fn, sizeof fn, "build/h%s_%d.txt",
+                          which == 0 ? "x" : "y", hxId);
+            FILE* fh = std::fopen(fn, "w");
+            if (!fh)
+                continue;
+            std::fprintf(fh, "%d %d\n", m.cols, m.rows);
+            for (int y2 = 0; y2 < m.rows; ++y2)
+            {
+                for (int x2 = 0; x2 < m.cols; ++x2)
+                    std::fprintf(fh, "%.12g ", m.at<double>(y2, x2));
+                std::fprintf(fh, "\n");
+            }
+            std::fclose(fh);
+        }
+    }
     if (std::getenv("HV_DUMP_SMOOTH"))
     {
         // 与 probe_hook_amp 的 a2/a3 对照：导出我们的 gx/gy。
@@ -1014,7 +1316,53 @@ cv::Mat deriche2Amplitude(const cv::Mat& src, double alpha,
     // edges_sub_pix facet 链路的 3143 项毫弧度 sec 表。
     if (internalByteCorrect)
     {
-        cv::Mat ampOut = ampPhiFromGradients(gx, gy, lanserTable, cdByteTable);
+        if (const char* gp = std::getenv("HV_DUMP_GRAD"))
+        {
+            auto dumpMat2 = [](const std::string& fn, const cv::Mat& m) {
+                FILE* f2 = std::fopen(fn.c_str(), "w");
+                if (!f2)
+                    return;
+                std::fprintf(f2, "%d %d\n", m.cols, m.rows);
+                for (int yy = 0; yy < m.rows; ++yy)
+                {
+                    for (int xx = 0; xx < m.cols; ++xx)
+                        std::fprintf(f2, "%.12g ", m.at<double>(yy, xx));
+                    std::fprintf(f2, "\n");
+                }
+                std::fclose(f2);
+            };
+            dumpMat2(std::string(gp) + "_d2_gx.txt", gx);
+            dumpMat2(std::string(gp) + "_d2_gy.txt", gy);
+            std::fprintf(stderr, "[grad] dumped %s_d2_gx/gy.txt\n", gp);
+        }
+        // 诊断（默认关）：HALCON 的 IPFBVDEAmpPhi 输入是 float32 梯度平面，
+        // 幅值合成也在 float32 上做；HV_AMP_F32=1 先把 gx/gy 过一遍 float32
+        // 再合成，用于验证 ±1 差异是否来自这里的精度/取整。
+        cv::Mat gxUse = gx, gyUse = gy;
+        if (std::getenv("HV_AMP_F32"))
+        {
+            cv::Mat t1, t2;
+            gx.convertTo(t1, CV_32F);
+            gy.convertTo(t2, CV_32F);
+            t1.convertTo(gxUse, CV_64F);
+            t2.convertTo(gyUse, CV_64F);
+        }
+        cv::Mat ampOut = ampPhiFromGradients(gxUse, gyUse, lanserTable, cdByteTable);
+        if (std::getenv("HV_DUMP_AMPFULL"))
+        {
+            FILE* f = std::fopen("ampfull_ours.txt", "w");
+            if (f)
+            {
+                std::fprintf(f, "%d %d\n", cols, rows);
+                for (int y = 0; y < rows; ++y)
+                {
+                    for (int x = 0; x < cols; ++x)
+                        std::fprintf(f, "%.6f ", ampOut.at<double>(y, x));
+                    std::fprintf(f, "\n");
+                }
+                std::fclose(f);
+            }
+        }
         if (ampProf)
         {
             const auto ampT3 = std::chrono::steady_clock::now();
@@ -1035,6 +1383,24 @@ cv::Mat deriche2Amplitude(const cv::Mat& src, double alpha,
     // 逐值 1601（hypot 1497）。
     const double kPi = 3.14159265358979323846;
     cv::Mat amp(rows, cols, CV_64F);
+    if (const char* gp2 = std::getenv("HV_DUMP_GRAD"))
+    {
+        auto dumpMat3 = [](const std::string& fn, const cv::Mat& m) {
+            FILE* f3 = std::fopen(fn.c_str(), "w");
+            if (!f3)
+                return;
+            std::fprintf(f3, "%d %d\n", m.cols, m.rows);
+            for (int yy = 0; yy < m.rows; ++yy)
+            {
+                for (int xx = 0; xx < m.cols; ++xx)
+                    std::fprintf(f3, "%.12g ", m.at<double>(yy, xx));
+                std::fprintf(f3, "\n");
+            }
+            std::fclose(f3);
+        };
+        dumpMat3(std::string(gp2) + "_d2pub_gx.txt", gx);
+        dumpMat3(std::string(gp2) + "_d2pub_gy.txt", gy);
+    }
     // 诊断：HV_DUMP_AMP_PRE 时导出取整前的 hi*coef，便于与 HALCON
     // 的 .5 边界对照（测试只用 amp 本身）。
     const bool dumpPre = std::getenv("HV_DUMP_AMP_PRE") != nullptr;
@@ -1097,6 +1463,1005 @@ cv::Mat deriche2Amplitude(const cv::Mat& src, double alpha,
                                  ampHi.at<double>(y, x),
                                  ampIdx.at<double>(y, x),
                                  ampLo.at<double>(y, x));
+                std::fprintf(f, "\n");
+            }
+            std::fclose(f);
+        }
+    }
+    return amp;
+}
+
+// ---------------------------------------------------------------- region 版 amp
+//
+// HALCON `IPEdges(..., region, filter=deriche2, type=1, a10=1)` 对 region 里
+// **每个 run 独立**做 1D 递推（prologue 用 run 内 reflect-101），而不是先在
+// 全图上递推再裁剪。estimate_noise 的 m1b/sub_181119480 用的正是这种
+// region 版幅值（todo §G.54）。
+
+namespace {
+
+/// Deriche2 一阶导数单线递推参数（与 deriche2DerivAxis 的 computeLine 相同）。
+struct RegionDerivLine
+{
+    std::vector<double> D;
+    int J = 1;
+    double d1 = 0.0, d2 = 0.0;
+};
+
+RegionDerivLine makeRegionDerivLine(double alpha)
+{
+    const double kPi = 3.14159265358979323846;
+    RegionDerivLine p;
+    const double E = std::exp(-alpha);
+    const double C = std::cos(alpha);
+    p.d1 = 2.0 * E * C;
+    p.d2 = -E * E;
+    p.D.assign(1, 0.0);
+    double ss = 0.0;
+    double ek = E;
+    for (int k = 1; k <= 100000; ++k, ek *= E)
+    {
+        const double w = std::sin(alpha * (double)k) * ek;
+        p.D.push_back(-w);
+        ss += w;
+        if (ek < 1e-16 && alpha * (double)k > kPi)
+            break;
+    }
+    if (std::fabs(ss) < 1e-300)
+        ss = 1.0;
+    for (size_t k = 1; k < p.D.size(); ++k)
+        p.D[k] /= ss;
+    p.J = 1;
+    while (alpha * (double)(p.J + 1) < kPi && p.J + 1 < (int)p.D.size() - 1)
+        ++p.J;
+    return p;
+}
+
+/// 单段（长度 n，段内 reflect-101）的一阶导数递推。
+void deriche2DerivSeg(const double* xp, int n, double* outp,
+                      const RegionDerivLine& p)
+{
+    static thread_local std::vector<double> F, B;
+    if ((int)F.size() < n + 2)
+    {
+        F.resize((size_t)n + 2);
+        B.resize((size_t)n + 2);
+    }
+    auto xa = [&](int i) -> double {
+        if (n == 1)
+            return xp[0];
+        const int pp = 2 * n - 2;
+        i %= pp;
+        if (i < 0)
+            i += pp;
+        return (i < n) ? xp[(size_t)i] : xp[(size_t)(pp - i)];
+    };
+    if (n >= 2)
+    {
+        for (int k = 0; k <= 1; ++k)
+        {
+            double s0 = 0.0;
+            for (int t = 1; t <= p.J; ++t)
+                s0 += p.D[(size_t)t] * xa(k - t);
+            F[(size_t)k] = s0;
+        }
+        for (int k = n - 2; k <= n - 1; ++k)
+        {
+            double s0 = 0.0;
+            for (int t = 1; t <= p.J; ++t)
+                s0 += p.D[(size_t)t] * xa(k + t);
+            B[(size_t)k] = s0;
+        }
+        for (int k = 2; k < n; ++k)
+            F[(size_t)k] = p.d1 * F[(size_t)k - 1] + p.d2 * F[(size_t)k - 2] +
+                           p.D[1] * xp[(size_t)k - 1];
+        for (int k = n - 3; k >= 0; --k)
+            B[(size_t)k] = p.d1 * B[(size_t)k + 1] + p.d2 * B[(size_t)k + 2] +
+                           p.D[1] * xp[(size_t)k + 1];
+    }
+    else if (n == 1)
+    {
+        F[0] = B[0] = 0.0;
+    }
+    for (int i = 0; i < n; ++i)
+        outp[(size_t)i] = F[(size_t)i] - B[(size_t)i];
+}
+
+/// 单段平滑递推（复用 deriche2Line 的段实现）。
+void deriche2SmoothSeg(const double* xp, int n, double* outp, double alpha)
+{
+    static thread_local std::vector<double> res;
+    deriche2Line(xp, n, res, alpha);
+    std::memcpy(outp, res.data(), (size_t)n * sizeof(double));
+}
+
+struct RegionSpan
+{
+    int a = 0, b = 0; // 闭区间
+};
+
+/// 从 mask 抽取每行/每列的连续段（列方向先把 mask 转置再按行扫）。
+void regionSpans(const cv::Mat& mask, std::vector<std::vector<RegionSpan>>& per)
+{
+    const int rows = mask.rows, cols = mask.cols;
+    per.assign((size_t)rows, {});
+    for (int y = 0; y < rows; ++y)
+    {
+        const uchar* p = mask.ptr<uchar>(y);
+        int x = 0;
+        while (x < cols)
+        {
+            while (x < cols && !p[x])
+                ++x;
+            if (x >= cols)
+                break;
+            const int a = x;
+            while (x < cols && p[x])
+                ++x;
+            per[(size_t)y].push_back({a, x - 1});
+        }
+    }
+}
+
+} // namespace
+
+cv::Mat deriche2DerivRawRegion(const cv::Mat& src, double alpha, int axis,
+                                const cv::Mat& mask)
+{
+    cv::Mat runsMask = mask;
+    cv::Mat transposed;
+    if (axis == 0)
+    {
+        cv::transpose(mask, transposed);
+        runsMask = transposed;
+    }
+    const int rows = src.rows, cols = src.cols;
+    cv::Mat src64;
+    src.convertTo(src64, CV_64F);
+    cv::Mat out(rows, cols, CV_64F, cv::Scalar(0));
+    const RegionDerivLine dp = makeRegionDerivLine(alpha);
+    const int n = (axis == 0) ? rows : cols;
+    const int m = (axis == 0) ? cols : rows;
+    std::vector<std::vector<RegionSpan>> runs;
+    regionSpans(runsMask, runs);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (int i = 0; i < m; ++i)
+    {
+        static thread_local std::vector<double> seg, res;
+        const std::vector<RegionSpan>& rl = runs[(size_t)i];
+        for (const RegionSpan& sp : rl)
+        {
+            const int len = sp.b - sp.a + 1;
+            seg.resize((size_t)len);
+            res.resize((size_t)len);
+            for (int k = 0; k < len; ++k)
+            {
+                const double v = (axis == 1)
+                                      ? src64.at<double>(i, sp.a + k)
+                                      : src64.at<double>(sp.a + k, i);
+                seg[(size_t)k] = v;
+            }
+            deriche2DerivSeg(seg.data(), len, res.data(), dp);
+            for (int k = 0; k < len; ++k)
+            {
+                if (axis == 1)
+                    out.at<double>(i, sp.a + k) = res[(size_t)k];
+                else
+                    out.at<double>(sp.a + k, i) = res[(size_t)k];
+            }
+        }
+    }
+    return out;
+}
+
+cv::Mat deriche2AmplitudeRegionWorker(const cv::Mat& src, double alpha,
+                                       const cv::Mat& mask)
+{
+    if (src.empty() || src.type() != CV_8U)
+        throw std::invalid_argument(
+            "deriche2AmplitudeRegionWorker: only CV_8U images");
+    if (mask.empty() || mask.size() != src.size() || mask.type() != CV_8U)
+        throw std::invalid_argument(
+            "deriche2AmplitudeRegionWorker: bad mask");
+
+    constexpr double kK = 3.2968701616919662;      // §G.113
+    constexpr double kD1 = -0.30331798074010086;   // D[1]
+    constexpr double kC0 = 0.00287016;             // 窗口首样本系数
+    constexpr double kC1 = 0.00206362;
+    constexpr int kW = 9;                          // 窗口边距
+
+    const int rows = src.rows, cols = src.cols;
+    const double kPi = 3.14159265358979323846;
+    const double E = std::exp(-alpha);
+    const double C = std::cos(alpha);
+    const double d1 = 2.0 * E * C;
+    const double d2 = -E * E;
+    // 导数系数 D（与 deriche2DerivAxis 一致）
+    std::vector<double> D(1, 0.0);
+    double ss = 0.0;
+    {
+        double ek = E;
+        for (int k = 1; k <= 100000; ++k, ek *= E)
+        {
+            const double w = std::sin(alpha * (double)k) * ek;
+            D.push_back(-w);
+            ss += w;
+            if (ek < 1e-16 && alpha * (double)k > kPi)
+                break;
+        }
+    }
+    if (std::fabs(ss) < 1e-300)
+        ss = 1.0;
+    for (size_t k = 1; k < D.size(); ++k)
+        D[k] /= ss;
+    int J = 1;
+    while (alpha * (double)(J + 1) < kPi && J + 1 < (int)D.size() - 1)
+        ++J;
+
+    // gx = S_y_window(H_x_full I)（按 §G.133 候选：平滑 stage 用列 run 窗口）
+    cv::Mat src64;
+    src.convertTo(src64, CV_64F);
+    cv::Mat hx;
+    deriche2DerivAxis(src64, hx, alpha, 1); // H_x(I)
+    cv::Mat gx(rows, cols, CV_64F, cv::Scalar(0));
+    if (std::getenv("HV_WORKER_GX_FULL"))
+    {
+        cv::Mat sy2;
+        sy2.create(rows, cols, CV_64F);
+        for (int x = 0; x < cols; ++x)
+        {
+            std::vector<double> col((size_t)rows), res;
+            for (int y = 0; y < rows; ++y)
+                col[(size_t)y] = src64.at<double>(y, x);
+            deriche2Line(col.data(), rows, res, alpha);
+            for (int y = 0; y < rows; ++y)
+                sy2.at<double>(y, x) = res[(size_t)y];
+        }
+        deriche2DerivAxis(sy2, gx, alpha, 1);
+    }
+    else
+    {
+        const double Es = std::exp(-alpha);
+        const double Ss = std::sin(alpha);
+        const double Cs = std::cos(alpha);
+        const double sv16 = (Ss - Cs) * Es;
+        const double sv17 = (Ss + Cs) * Es;
+        const double sd1 = 2.0 * Es * Cs;
+        const double sd2 = -Es * Es;
+        const double sden = 2.0 * Ss * Es + 1.0 - Es * Es;
+        const double sg = (1.0 + Es * Es - 2.0 * Es * Cs) / sden;
+        std::vector<std::vector<RegionSpan>> colRuns2;
+        {
+            cv::Mat mt;
+            cv::transpose(mask, mt);
+            regionSpans(mt, colRuns2);
+        }
+        for (int x = 0; x < cols; ++x)
+        {
+            const std::vector<RegionSpan>& rl = colRuns2[(size_t)x];
+            for (const RegionSpan& sp : rl)
+            {
+                const int cb = sp.a, ce = sp.b;
+                if (std::getenv("HV_WORKER_GX_IDENTITY") &&
+                    cb == ce)
+                {
+                    gx.at<double>(cb, x) = hx.at<double>(cb, x);
+                    continue;
+                }
+                const int s0 = std::max(cb - 9, 0);
+                const int e0 = std::min(ce + 9, rows - 1);
+                const int n = e0 - s0 + 1;
+                std::vector<double> F((size_t)n + 2, 0.0),
+                    B((size_t)n + 2, 0.0);
+                auto Xv = [&](int i) -> double {
+                    return (i >= 0 && i < n) ? hx.at<double>(s0 + i, x) : 0.0;
+                };
+                for (int k = 3; k <= n; ++k)
+                    F[(size_t)k] = Xv(k - 1) + sv16 * Xv(k - 2) +
+                                   sd1 * F[(size_t)k - 1] +
+                                   sd2 * F[(size_t)k - 2];
+                for (int k = n - 2; k >= 0; --k)
+                    B[(size_t)k] = sv17 * Xv(k) + sd2 * Xv(k + 1) +
+                                   sd1 * B[(size_t)k + 1] +
+                                   sd2 * B[(size_t)k + 2];
+                for (int k = cb - s0; k <= ce - s0; ++k)
+                    gx.at<double>(s0 + k, x) =
+                        sg * (F[(size_t)k + 1] + B[(size_t)k + 1]);
+            }
+        }
+    }
+
+    // S_x I → a2T = -D1 * S_x I
+    cv::Mat sx(rows, cols, CV_64F);
+    for (int y = 0; y < rows; ++y)
+    {
+        std::vector<double> line((size_t)cols), res;
+        const double* p = src64.ptr<double>(y);
+        for (int x = 0; x < cols; ++x)
+            line[(size_t)x] = p[x];
+        deriche2Line(line.data(), cols, res, alpha);
+        double* q = sx.ptr<double>(y);
+        for (int x = 0; x < cols; ++x)
+            q[x] = res[(size_t)x];
+    }
+    cv::Mat a2T(rows, cols, CV_64F);
+    a2T = sx * (-kD1); // -D[1] > 0
+
+    // gy = -K * 逐列 run 窗口导数(a2T)
+    cv::Mat gy(rows, cols, CV_64F, cv::Scalar(0));
+    const int gyEdgeN = std::getenv("HV_WORKER_GY_EDGE")
+                           ? std::atoi(std::getenv("HV_WORKER_GY_EDGE"))
+                           : 0;
+    const bool gyEdge = gyEdgeN > 0;
+    const bool gyFull = std::getenv("HV_WORKER_GY_FULL") != nullptr;
+    const int gyMinLen =
+        std::getenv("HV_WORKER_MINLEN")
+            ? std::atoi(std::getenv("HV_WORKER_MINLEN"))
+            : 0;
+    if (gyEdge || gyFull)
+    {
+        for (int x = 0; x < cols; ++x)
+        {
+            std::vector<double> col((size_t)rows), res;
+            for (int y = 0; y < rows; ++y)
+                col[(size_t)y] = a2T.at<double>(y, x);
+            // 全图导数（沿列）
+            {
+                std::vector<double> F((size_t)rows + 2, 0.0),
+                    B((size_t)rows + 2, 0.0);
+                auto X = [&](int i) -> double {
+                    const int p = 2 * rows - 2;
+                    i %= p;
+                    if (i < 0)
+                        i += p;
+                    return (i < rows) ? col[(size_t)i]
+                                      : col[(size_t)(p - i)];
+                };
+                for (int k = 0; k <= 1; ++k)
+                {
+                    double s0 = 0.0;
+                    for (int t = 1; t <= J; ++t)
+                        s0 += D[(size_t)t] * X(k - t);
+                    F[(size_t)k] = s0;
+                }
+                for (int k = rows - 2; k <= rows - 1; ++k)
+                {
+                    double s0 = 0.0;
+                    for (int t = 1; t <= J; ++t)
+                        s0 += D[(size_t)t] * X(k + t);
+                    B[(size_t)k] = s0;
+                }
+                for (int k = 2; k < rows; ++k)
+                    F[(size_t)k] = d1 * F[(size_t)k - 1] +
+                                   d2 * F[(size_t)k - 2] +
+                                   D[1] * col[(size_t)k - 1];
+                for (int k = rows - 3; k >= 0; --k)
+                    B[(size_t)k] = d1 * B[(size_t)k + 1] +
+                                   d2 * B[(size_t)k + 2] +
+                                   D[1] * col[(size_t)k + 1];
+                for (int k = 0; k < rows; ++k)
+                    gy.at<double>(k, x) = -kK * (F[(size_t)k] - B[(size_t)k]);
+            }
+        }
+    }
+    std::vector<std::vector<RegionSpan>> colRuns;
+    {
+        cv::Mat mt;
+        cv::transpose(mask, mt);
+        regionSpans(mt, colRuns);   // 每列 = 原图每列的 run
+    }
+    const auto stdF = [&](const double* f, int n, double* F01) {
+        // 图像边界 prologue（reflect-101）
+        for (int k = 0; k < 2; ++k)
+        {
+            double s0 = 0.0;
+            for (int t = 1; t <= J; ++t)
+            {
+                int i = k - t;
+                const int p = 2 * n - 2;
+                i %= p;
+                if (i < 0)
+                    i += p;
+                s0 += D[(size_t)t] * (i < n ? f[i] : f[p - i]);
+            }
+            F01[k] = s0;
+        }
+    };
+    const auto stdB = [&](const double* f, int n, double* B01) {
+        for (int k = 0; k < 2; ++k)
+        {
+            double s0 = 0.0;
+            for (int t = 1; t <= J; ++t)
+            {
+                int i = k + t;
+                const int p = 2 * n - 2;
+                i %= p;
+                if (i < 0)
+                    i += p;
+                s0 += D[(size_t)t] * (i < n ? f[i] : f[p - i]);
+            }
+            B01[k] = s0;
+        }
+    };
+    for (int x = 0; x < cols; ++x)
+    {
+        const std::vector<RegionSpan>& runs = colRuns[(size_t)x];
+        if (runs.empty())
+            continue;
+        std::vector<double> col((size_t)rows);
+        for (int y = 0; y < rows; ++y)
+            col[(size_t)y] = a2T.at<double>(y, x);
+        if (gyFull)
+            continue;
+        for (const RegionSpan& sp : runs)
+        {
+            const int cb = sp.a, ce = sp.b;
+            if (gyMinLen > 0 && (ce - cb + 1) < gyMinLen)
+                continue;
+            const int s = std::max(cb - kW, 0);
+            const int e = std::min(ce + kW, rows - 1);
+            const int n = e - s + 1;
+            std::vector<double> F((size_t)n + 2, 0.0),
+                B((size_t)n + 2, 0.0);
+            if (s == 0)
+                stdF(col.data(), rows, F.data());
+            else
+            {
+                F[0] = kC0 * col[(size_t)s];
+                F[1] = kC1 * col[(size_t)s];
+            }
+            if (e == rows - 1)
+                stdB(col.data(), rows, B.data() + n - 2);
+            else
+            {
+                B[(size_t)n - 2] = kC1 * col[(size_t)e];
+                B[(size_t)n - 1] = kC0 * col[(size_t)e];
+            }
+            for (int k = 2; k < n; ++k)
+                F[(size_t)k] = d1 * F[(size_t)k - 1] + d2 * F[(size_t)k - 2] +
+                               D[1] * col[(size_t)(s + k - 1)];
+            for (int k = n - 3; k >= 0; --k)
+                B[(size_t)k] = d1 * B[(size_t)k + 1] + d2 * B[(size_t)k + 2] +
+                               D[1] * col[(size_t)(s + k + 1)];
+            for (int k = cb - s; k <= ce - s; ++k)
+            {
+                const int pos = cb - s;
+                const int len = ce - cb + 1;
+                if (gyEdge)
+                {
+                    // 只覆盖 run 两端 ~9px
+                    if (k > pos + gyEdgeN - 1 &&
+                        k < pos + len - gyEdgeN)
+                        continue;
+                }
+                gy.at<double>(s + k, x) =
+                    -kK * (F[(size_t)k] - B[(size_t)k]);
+            }
+        }
+    }
+
+    if (std::getenv("HV_DUMP_WORKER_PLANES"))
+    {
+        auto dumpP = [&](const char* fn, const cv::Mat& m) {
+            FILE* f = std::fopen(fn, "w");
+            if (!f)
+                return;
+            std::fprintf(f, "%d %d\n", m.cols, m.rows);
+            for (int y = 0; y < m.rows; ++y)
+            {
+                for (int x = 0; x < m.cols; ++x)
+                    std::fprintf(f, "%.12g ", m.at<double>(y, x));
+                std::fprintf(f, "\n");
+            }
+            std::fclose(f);
+        };
+        dumpP("build/wgx.txt", gx);
+        dumpP("build/wgy.txt", gy);
+    }
+    cv::Mat amp = ampPhiFromGradients(gx, gy, false, true,
+                                      /*forceExact=*/true);
+    if (std::getenv("HV_WORKER_SINGLE"))
+    {
+        const bool neg = std::getenv("HV_WORKER_SINGLE_NEG") != nullptr;
+        std::vector<std::vector<RegionSpan>> colRuns3;
+        {
+            cv::Mat mt;
+            cv::transpose(mask, mt);
+            regionSpans(mt, colRuns3);
+        }
+        for (int x = 0; x < cols; ++x)
+        {
+            for (const RegionSpan& sp : colRuns3[(size_t)x])
+            {
+                if (sp.a != sp.b)
+                    continue;
+                double gv = gx.at<double>(sp.a, x);
+                if (neg)
+                    gv = -gv;
+                const int iv = (int)gv;
+                amp.at<double>(sp.a, x) = (double)iv;
+            }
+        }
+    }
+    return amp;
+}
+
+cv::Mat deriche2AmplitudeRegion(const cv::Mat& src, double alpha,
+                                const cv::Mat& mask, bool cdByteTable)
+{
+    if (src.empty() || src.type() != CV_8U)
+        throw std::invalid_argument(
+            "deriche2AmplitudeRegion: only CV_8U images");
+    if (!(alpha > 0.0))
+        throw std::invalid_argument("deriche2AmplitudeRegion: Alpha must be > 0");
+    if (mask.empty() || mask.size() != src.size() || mask.type() != CV_8U)
+        throw std::invalid_argument(
+            "deriche2AmplitudeRegion: mask must be CV_8U with same size");
+
+    const int rows = src.rows, cols = src.cols;
+    std::vector<std::vector<RegionSpan>> rowRuns, colRuns;
+    regionSpans(mask, rowRuns);
+    {
+        cv::Mat mt;
+        cv::transpose(mask, mt);
+        regionSpans(mt, colRuns); // 转置后每行 = 原图每列的 run
+    }
+
+    const RegionDerivLine dp = makeRegionDerivLine(alpha);
+    cv::Mat src64;
+    src.convertTo(src64, CV_64F);
+    cv::Mat gx(rows, cols, CV_64F, cv::Scalar(0));
+    cv::Mat gy(rows, cols, CV_64F, cv::Scalar(0));
+
+    // 行 pass：按行 run 逐段滤波。
+    auto passRows = [&](const cv::Mat& in, cv::Mat& out, bool deriv) {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (int y = 0; y < rows; ++y)
+        {
+            static thread_local std::vector<double> seg, res;
+            const double* irow = in.ptr<double>(y);
+            double* orow = out.ptr<double>(y);
+            for (const RegionSpan& sp : rowRuns[(size_t)y])
+            {
+                const int n = sp.b - sp.a + 1;
+                seg.resize((size_t)n);
+                res.resize((size_t)n);
+                for (int i = 0; i < n; ++i)
+                    seg[(size_t)i] = irow[sp.a + i];
+                if (deriv)
+                    deriche2DerivSeg(seg.data(), n, res.data(), dp);
+                else
+                    deriche2SmoothSeg(seg.data(), n, res.data(), alpha);
+                for (int i = 0; i < n; ++i)
+                    orow[sp.a + i] = res[(size_t)i];
+            }
+        }
+    };
+    // 列 pass：按列 run 逐段滤波（原地读写安全：整段先读入再写回）。
+    auto passCols = [&](cv::Mat& plane, bool deriv) {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (int x = 0; x < cols; ++x)
+        {
+            static thread_local std::vector<double> seg, res;
+            for (const RegionSpan& sp : colRuns[(size_t)x])
+            {
+                const int n = sp.b - sp.a + 1;
+                seg.resize((size_t)n);
+                res.resize((size_t)n);
+                for (int i = 0; i < n; ++i)
+                    seg[(size_t)i] = plane.at<double>(sp.a + i, x);
+                if (deriv)
+                    deriche2DerivSeg(seg.data(), n, res.data(), dp);
+                else
+                    deriche2SmoothSeg(seg.data(), n, res.data(), alpha);
+                for (int i = 0; i < n; ++i)
+                    plane.at<double>(sp.a + i, x) = res[(size_t)i];
+            }
+        }
+    };
+
+    // 顺序：HALCON 文档/反编译为 gx = S_y(H_x I)、gy = S_x(H_y I)
+    //（先导数后平滑）；HV_AMPREG_ORDER=1 用相反顺序作诊断。
+    const bool smoothFirst = std::getenv("HV_AMPREG_ORDER") != nullptr;
+    if (!smoothFirst)
+    {
+        passRows(src64, gx, true); // H_x
+        passCols(gx, false);       // S_y
+        src64.copyTo(gy);
+        passCols(gy, true);        // H_y
+        passRows(gy, gy, false);   // S_x
+    }
+    else
+    {
+        // gx = H_x(S_y I)、gy = H_y(S_x I)
+        src64.copyTo(gx);
+        passCols(gx, false); // S_y
+        passRows(gx, gx, true); // H_x
+        src64.copyTo(gy);
+        passRows(gy, gy, false); // S_x
+        passCols(gy, true);      // H_y
+    }
+
+    if (std::getenv("HV_DUMP_AMPREG_GRAD"))
+    {
+        auto dumpPlane2 = [&](const char* fn, const cv::Mat& m) {
+            FILE* f = std::fopen(fn, "w");
+            if (!f)
+                return;
+            std::fprintf(f, "%d %d\n", m.cols, m.rows);
+            for (int y = 0; y < m.rows; ++y)
+            {
+                for (int x = 0; x < m.cols; ++x)
+                    std::fprintf(f, "%.12g ", m.at<double>(y, x));
+                std::fprintf(f, "\n");
+            }
+            std::fclose(f);
+        };
+        dumpPlane2("build/ampreg_gx.txt", gx);
+        dumpPlane2("build/ampreg_gy.txt", gy);
+    }
+    cv::Mat amp = ampPhiFromGradients(gx, gy, false, cdByteTable);
+    if (std::getenv("HV_DUMP_AMPREG"))
+    {
+        FILE* f = std::fopen("ampreg_ours.txt", "w");
+        if (f)
+        {
+            std::fprintf(f, "%d %d\n", cols, rows);
+            for (int y = 0; y < rows; ++y)
+            {
+                for (int x = 0; x < cols; ++x)
+                    std::fprintf(f, "%.6f ", amp.at<double>(y, x));
+                std::fprintf(f, "\n");
+            }
+            std::fclose(f);
+        }
+    }
+    return amp;
+}
+
+// ------------------------------------------------- region 版 amp（截断上下文重启）
+//
+// 第四十二轮 §G.56 的 hook 结论：HALCON 的 byte amp worker 收到的 region 是
+// R 的转置，输出 amp 与 region amp ground truth 逐像素一致；而 HALCON region
+// amp 与 full amp 的差异只有 6.45%、集中在 **R 边界 0–6 px** 内。这说明它
+// 用的是「在 run 边界重启递推、prologue 用边界外**真实样本**」的模型：
+//   · run 内仍是一阶递推；
+//   · F 的初值 F[0],F[1]（导数轴）/F[1],F[2]（平滑轴）不是段内 reflect-101，
+//     而是用 run 外真实样本做 prologue 卷积（图像边界处用 reflect-101）；
+//   · B 同理从 run 后的真实样本起算。
+// 两遍可分离滤波（gx=S_y(H_x I)、gy=S_x(H_y I)）都按这个规则做，第二遍的
+// 输入平面先算在「R 垂直/水平外扩 M」上，保证第二遍的 prologue 有真实样本。
+
+namespace {
+
+struct RegionSmoothLine
+{
+    std::vector<double> W; // xdest_fsize(2,0) 平滑权重
+    double v16 = 0, v17 = 0, d1 = 0, d2 = 0, g = 1;
+};
+
+RegionSmoothLine makeRegionSmoothLine(double alpha)
+{
+    RegionSmoothLine p;
+    const double E = std::exp(-alpha);
+    const double S = std::sin(alpha);
+    const double C = std::cos(alpha);
+    p.v16 = (S - C) * E;
+    p.v17 = (S + C) * E;
+    p.d1 = 2.0 * E * C;
+    p.d2 = -E * E;
+    const double den = 2.0 * S * E + 1.0 - E * E;
+    p.g = (std::fabs(den) > 1e-12) ? (1.0 + E * E - 2.0 * E * C) / den : 1.0;
+    for (int k = 0;; ++k)
+    {
+        if (k > 0 && alpha * (double)k >= 0.75 * 3.14159265358979323846)
+            break;
+        p.W.push_back((std::cos(alpha * k) + std::sin(alpha * k)) *
+                      std::pow(E, k));
+        if (p.W.size() > 100000)
+            break;
+    }
+    return p;
+}
+
+/// 行/列数组的 reflect-101 取样（图像边界；run 内不会用到）。
+inline double ctxSample(const double* x, int N, int i)
+{
+    if (N <= 1)
+        return x[0];
+    const int pp = 2 * N - 2;
+    i %= pp;
+    if (i < 0)
+        i += pp;
+    return (i < N) ? x[(size_t)i] : x[(size_t)(pp - i)];
+}
+
+/// 段 [a,b] 的一阶导数递推；prologue 用 line 上 [a-J,b+J] 的真实样本。
+void derivSegCtx(const double* line, int N, int a, int b, double* out,
+                 const RegionDerivLine& p)
+{
+    const int n = b - a + 1;
+    static thread_local std::vector<double> F, B;
+    if ((int)F.size() < n + 2)
+    {
+        F.resize((size_t)n + 2);
+        B.resize((size_t)n + 2);
+    }
+    const bool zeroCtx =
+        std::getenv("HV_AMPREG_ZEROCTX") != nullptr;
+    auto X = [&](int i) {
+        if (zeroCtx && (i < a || i > b))
+            return 0.0;
+        return ctxSample(line, N, i);
+    };
+    if (n >= 2)
+    {
+        for (int k = 0; k <= 1; ++k)
+        {
+            double s0 = 0.0;
+            for (int t = 1; t <= p.J; ++t)
+                s0 += p.D[(size_t)t] * X(a + k - t);
+            F[(size_t)k] = s0;
+        }
+        for (int k = n - 2; k <= n - 1; ++k)
+        {
+            double s0 = 0.0;
+            for (int t = 1; t <= p.J; ++t)
+                s0 += p.D[(size_t)t] * X(a + k + t);
+            B[(size_t)k] = s0;
+        }
+        for (int k = 2; k < n; ++k)
+            F[(size_t)k] = p.d1 * F[(size_t)k - 1] + p.d2 * F[(size_t)k - 2] +
+                           p.D[1] * X(a + k - 1);
+        for (int k = n - 3; k >= 0; --k)
+            B[(size_t)k] = p.d1 * B[(size_t)k + 1] + p.d2 * B[(size_t)k + 2] +
+                           p.D[1] * X(a + k + 1);
+    }
+    else if (n == 1)
+    {
+        F[0] = B[0] = 0.0;
+    }
+    for (int i = 0; i < n; ++i)
+        out[(size_t)i] = F[(size_t)i] - B[(size_t)i];
+}
+
+/// 段 [a,b] 的平滑递推；prologue 用 line 上 [a-nw,b+nw] 的真实样本。
+void smoothSegCtx(const double* line, int N, int a, int b, double* out,
+                  const RegionSmoothLine& p)
+{
+    const int n = b - a + 1;
+    static thread_local std::vector<double> F, B;
+    if ((int)F.size() < n + 2)
+    {
+        F.resize((size_t)n + 2);
+        B.resize((size_t)n + 2);
+    }
+    const bool zeroCtx2 =
+        std::getenv("HV_AMPREG_ZEROCTX") != nullptr;
+    auto X = [&](int i) {
+        if (zeroCtx2 && (i < a || i > b))
+            return 0.0;
+        return ctxSample(line, N, i);
+    };
+    const int nw = (int)p.W.size();
+    for (int k = 1; k <= 2; ++k)
+    {
+        double s0 = 0.0;
+        for (int j = 0; j < nw; ++j)
+            s0 += p.W[(size_t)j] * X(a + k - 1 - j);
+        F[(size_t)k] = s0;
+    }
+    for (int k = 3; k <= n; ++k)
+        F[(size_t)k] = X(a + k - 1) + p.v16 * X(a + k - 2) +
+                       p.d1 * F[(size_t)k - 1] + p.d2 * F[(size_t)k - 2];
+    for (int kk = n - 1; kk <= n; ++kk)
+    {
+        double s0 = 0.0;
+        for (int j = 0; j + 1 < nw; ++j)
+            s0 += p.W[(size_t)j + 1] * X(a + kk + j);
+        B[(size_t)kk] = s0;
+    }
+    for (int k = n - 2; k >= 0; --k)
+        B[(size_t)k] = p.v17 * X(a + k) + p.d2 * X(a + k + 1) +
+                       p.d1 * B[(size_t)k + 1] + p.d2 * B[(size_t)k + 2];
+    for (int k = 0; k < n; ++k)
+        out[(size_t)k] = p.g * (F[(size_t)k + 1] + B[(size_t)k + 1]);
+}
+
+} // namespace
+
+cv::Mat deriche2AmplitudeRegionCtx(const cv::Mat& src, double alpha,
+                                    const cv::Mat& mask, bool cdByteTable)
+{
+    if (src.empty() || src.type() != CV_8U)
+        throw std::invalid_argument(
+            "deriche2AmplitudeRegionCtx: only CV_8U images");
+    if (!(alpha > 0.0))
+        throw std::invalid_argument(
+            "deriche2AmplitudeRegionCtx: Alpha must be > 0");
+    if (mask.empty() || mask.size() != src.size() || mask.type() != CV_8U)
+        throw std::invalid_argument(
+            "deriche2AmplitudeRegionCtx: mask must be CV_8U with same size");
+
+    const int rows = src.rows, cols = src.cols;
+    // 上下文长度：prologue 核长（导数轴 J、平滑轴 nw）取最大，默认 6。
+    const RegionDerivLine dp = makeRegionDerivLine(alpha);
+    const RegionSmoothLine sp = makeRegionSmoothLine(alpha);
+    int M = std::max(dp.J, (int)sp.W.size());
+    if (const char* e = std::getenv("HV_AMPREG_CTX_M"))
+        M = std::atoi(e);
+    if (M < 1)
+        M = 1;
+
+    std::vector<std::vector<RegionSpan>> rowRuns, colRuns;
+    regionSpans(mask, rowRuns);
+    {
+        cv::Mat mt;
+        cv::transpose(mask, mt);
+        regionSpans(mt, colRuns);
+    }
+    // R 垂直/水平外扩 M：给第二遍滤波的 prologue 提供真实样本。
+    cv::Mat Rv, Rh;
+    {
+        cv::Mat kv = cv::Mat::ones(2 * M + 1, 1, CV_8U);
+        cv::Mat kh = cv::Mat::ones(1, 2 * M + 1, CV_8U);
+        cv::dilate(mask, Rv, kv);
+        cv::dilate(mask, Rh, kh);
+    }
+    std::vector<std::vector<RegionSpan>> rowRunsV, colRunsH, rowRunsH,
+        colRunsV;
+    regionSpans(Rv, rowRunsV);
+    regionSpans(Rh, rowRunsH);
+    const bool fullX = std::getenv("HV_AMPREG_FULLX") != nullptr;
+    const bool fullY = std::getenv("HV_AMPREG_FULLY") != nullptr;
+    if (fullX)
+    {
+        for (auto* v : {&rowRuns, &rowRunsV, &rowRunsH})
+        {
+            v->assign((size_t)rows, {});
+            for (int y = 0; y < rows; ++y)
+                (*v)[(size_t)y].push_back({0, cols - 1});
+        }
+    }
+    if (fullY)
+    {
+        for (auto* v : {&colRuns, &colRunsV, &colRunsH})
+        {
+            v->assign((size_t)cols, {});
+            for (int x = 0; x < cols; ++x)
+                (*v)[(size_t)x].push_back({0, rows - 1});
+        }
+    }
+    {
+        cv::Mat mt;
+        cv::transpose(Rh, mt);
+        regionSpans(mt, colRunsH);
+        cv::Mat mt2;
+        cv::transpose(Rv, mt2);
+        regionSpans(mt2, colRunsV);
+    }
+
+    cv::Mat src64;
+    src.convertTo(src64, CV_64F);
+    cv::Mat tmp(rows, cols, CV_64F, cv::Scalar(0));
+    cv::Mat gx(rows, cols, CV_64F, cv::Scalar(0));
+    cv::Mat gy(rows, cols, CV_64F, cv::Scalar(0));
+
+    // 行方向 pass：对每行的 run 做段滤波，输入为 buf 整行（真实样本）。
+    auto passRows = [&](const cv::Mat& in, cv::Mat& out,
+                        const std::vector<std::vector<RegionSpan>>& runs,
+                        bool deriv) {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (int y = 0; y < rows; ++y)
+        {
+            static thread_local std::vector<double> res;
+            const double* irow = in.ptr<double>(y);
+            double* orow = out.ptr<double>(y);
+            for (const RegionSpan& s : runs[(size_t)y])
+            {
+                const int n = s.b - s.a + 1;
+                res.resize((size_t)n);
+                if (deriv)
+                    derivSegCtx(irow, cols, s.a, s.b, res.data(), dp);
+                else
+                    smoothSegCtx(irow, cols, s.a, s.b, res.data(), sp);
+                for (int i = 0; i < n; ++i)
+                    orow[s.a + i] = res[(size_t)i];
+            }
+        }
+    };
+    // 列方向 pass：先把整列 gather 成连续数组再按段滤波。
+    auto passCols = [&](const cv::Mat& in, cv::Mat& out,
+                        const std::vector<std::vector<RegionSpan>>& runs,
+                        bool deriv) {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (int x = 0; x < cols; ++x)
+        {
+            if (runs[(size_t)x].empty())
+                continue;
+            static thread_local std::vector<double> col, res;
+            if ((int)col.size() != rows)
+                col.resize((size_t)rows);
+            for (int y = 0; y < rows; ++y)
+                col[(size_t)y] = in.at<double>(y, x);
+            for (const RegionSpan& s : runs[(size_t)x])
+            {
+                const int n = s.b - s.a + 1;
+                res.resize((size_t)n);
+                if (deriv)
+                    derivSegCtx(col.data(), rows, s.a, s.b, res.data(), dp);
+                else
+                    smoothSegCtx(col.data(), rows, s.a, s.b, res.data(), sp);
+                for (int i = 0; i < n; ++i)
+                    out.at<double>(s.a + i, x) = res[(size_t)i];
+            }
+        }
+    };
+
+    const bool ctxOrder =
+        std::getenv("HV_AMPREG_ORDER") != nullptr;
+    if (!ctxOrder)
+    {
+        // gx = S_y(H_x I)：H_x 算在 Rv（行 run），S_y 算在原 R 的列 run 上。
+        passRows(src64, tmp, rowRunsV, true);
+        passCols(tmp, gx, colRuns, false);
+        // gy = S_x(H_y I)：H_y 算在 Rh（列 run），S_x 算在原 R 的行 run 上。
+        tmp = 0.0;
+        passCols(src64, tmp, colRunsH, true);
+        passRows(tmp, gy, rowRuns, false);
+    }
+    else
+    {
+        // gx = H_x(S_y I)：S_y 算在 Rv 的列 run（纵向上下文）
+        //上，H_x 算在原 R 的行 run 上。
+        passCols(src64, tmp, colRunsV, false);
+        passRows(tmp, gx, rowRuns, true);
+        // gy = H_y(S_x I)：S_x 算在 Rh 的行 run 上，
+        // H_y 算在原 R 的列 run 上。
+        tmp = 0.0;
+        passRows(src64, tmp, rowRunsH, false);
+        passCols(tmp, gy, colRuns, true);
+    }
+
+    if (std::getenv("HV_DUMP_AMPREG_GRAD"))
+    {
+        auto dumpPlane2 = [&](const char* fn, const cv::Mat& m) {
+            FILE* f = std::fopen(fn, "w");
+            if (!f)
+                return;
+            std::fprintf(f, "%d %d\n", m.cols, m.rows);
+            for (int y = 0; y < m.rows; ++y)
+            {
+                for (int x = 0; x < m.cols; ++x)
+                    std::fprintf(f, "%.12g ", m.at<double>(y, x));
+                std::fprintf(f, "\n");
+            }
+            std::fclose(f);
+        };
+        dumpPlane2("build/ampreg_gx.txt", gx);
+        dumpPlane2("build/ampreg_gy.txt", gy);
+    }
+    cv::Mat amp = ampPhiFromGradients(gx, gy, false, cdByteTable);
+    if (std::getenv("HV_DUMP_AMPREG"))
+    {
+        FILE* f = std::fopen("ampreg_ctx_ours.txt", "w");
+        if (f)
+        {
+            std::fprintf(f, "%d %d\n", cols, rows);
+            for (int y = 0; y < rows; ++y)
+            {
+                for (int x = 0; x < cols; ++x)
+                    std::fprintf(f, "%.6f ", amp.at<double>(y, x));
                 std::fprintf(f, "\n");
             }
             std::fclose(f);
@@ -1317,6 +2682,25 @@ cv::Mat deriche1Amplitude(const cv::Mat& src, double alpha, bool lanserTable)
 {
     cv::Mat gx, gy;
     deriche1Gradients(src, alpha, gx, gy);
+    if (const char* gp = std::getenv("HV_DUMP_GRAD"))
+    {
+        auto dumpMat2 = [](const std::string& fn, const cv::Mat& m) {
+            FILE* f2 = std::fopen(fn.c_str(), "w");
+            if (!f2)
+                return;
+            std::fprintf(f2, "%d %d\n", m.cols, m.rows);
+            for (int yy = 0; yy < m.rows; ++yy)
+            {
+                for (int xx = 0; xx < m.cols; ++xx)
+                    std::fprintf(f2, "%.12g ", m.at<double>(yy, xx));
+                std::fprintf(f2, "\n");
+            }
+            std::fclose(f2);
+        };
+        dumpMat2(std::string(gp) + "_d1_gx.txt", gx);
+        dumpMat2(std::string(gp) + "_d1_gy.txt", gy);
+        std::fprintf(stderr, "[grad] dumped %s_d1_gx/gy.txt\n", gp);
+    }
     return ampPhiFromGradients(gx, gy, lanserTable, false);
 }
 

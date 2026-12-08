@@ -120,6 +120,17 @@ CircleParams innerCircle(const Region& region);
 // 最小外接旋转矩形：长度是半边长，phi 是 len1 轴与列轴的夹角（弧度）。
 Rect2Params smallestRectangle(const Region& region);
 
+// 最小外接轴对齐矩形（HALCON smallest_rectangle1）：即 region 的包围盒。
+// 空 region 返回全 0。
+struct Rect1Params
+{
+    int row1 = 0;
+    int col1 = 0;
+    int row2 = 0;
+    int col2 = 0;
+};
+Rect1Params smallestRectangle1(const Region& region);
+
 // 最大内接轴对齐矩形（HRLInnerRectangle1）。
 cv::Rect innerRectangle1(const Region& region);
 
@@ -151,6 +162,10 @@ Region genRegionLine(double row1, double col1, double row2, double col2);
 /// 多边形轮廓：逐边 genRegionLine 后求并（首尾不自动闭合）。
 Region genRegionPolygon(const std::vector<double>& rows,
                         const std::vector<double>& cols);
+/// 多边形填充：先取轮廓，再把每一行相邻游程之间的空隙补满
+/// （与 HALCON gen_region_polygon_filled 的逐 run 结果一致；多边形不闭合）。
+Region genRegionPolygonFilled(const std::vector<double>& rows,
+                              const std::vector<double>& cols);
 /// HALCON clip_region：region 与 [row1..row2]×[col1..col2] 的交集。
 Region clipRegion(const Region& region, int row1, int col1, int row2,
                   int col2);

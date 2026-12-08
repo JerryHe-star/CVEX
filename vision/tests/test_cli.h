@@ -10,5 +10,7 @@ int runDerivCli(int argc, char** argv);             // deriv
 int runMorphCli(int argc, char** argv);             // morph
 int runCoreTypesCli(int argc, char** argv);         // types / core
 int runRegionCli(int argc, char** argv);            // region
+int runSimpleOpsTest(int argc, char** argv);        // simple（25 个简单算子）
+int runMetrologyTest(int argc, char** argv);        // metrology（2D Metrology）
 int regionOps2GoldenTest();                          // region 子命令内部调用
 int regionContourGoldenTest();                       // region 子命令内部调用

@@ -576,8 +576,13 @@ struct NoiseContext
 };
 
 /// 公共前置 1)~3)：直方图选带 -> 阈值化 -> 3x3 腐蚀 -> 像素列表。
-static NoiseContext buildNoiseContext(const cv::Mat& gray,
-                                      bool fullDomain = false)
+///
+/// 【2026-12-06 第四十轮】这个区域 R 就是 estimate_noise **所有 Method** 的
+/// 统计/选区区域：probe_noise_chain 抓到算子真正传给 m1b（least_squares 的
+/// 选区函数）的 region 与这里逐像素一致（blister 512²：4598 runs /
+/// 240390 px），m1b 的输出 region（9353 runs / 49641 px）又原样进入统计函数。
+/// 此前误以为 mode 2/3 用整个 inner domain 统计，是真实图残差的根源。
+static NoiseContext buildNoiseContext(const cv::Mat& gray)
 {
     NoiseContext c;
     if (gray.empty() || gray.type() != CV_8U || gray.cols < 3 || gray.rows < 3)
@@ -586,21 +591,6 @@ static NoiseContext buildNoiseContext(const cv::Mat& gray,
     c.gray = gray;
     c.w = w;
     c.h = h;
-
-    // estimate_noise：HALCON 在同一 domain 上做直方图/阈值/3×3 腐蚀，
-    // 不按灰度选带。auto-Contrast 才使用下面的选带逻辑。
-    if (fullDomain)
-    {
-        for (int y = 1; y < h - 1; ++y)
-        {
-            c.pix.reserve(c.pix.size() + (size_t)(w - 2));
-            for (int x = 1; x < w - 1; ++x)
-                c.pix.push_back(y * w + x);
-            c.spans.push_back({y, 1, w - 2});
-        }
-        c.ok = c.pix.size() >= 50;
-        return c;
-    }
 
     // ---- 1) 灰度直方图 -> 选带
     long long hist[256] = {};
@@ -8086,9 +8076,9 @@ ShapeModel ShapeModel::load(const std::string& path)
 namespace {
 
 /// mode 2/3 的均匀区选择：Deriche2 边缘幅值（IPEdges filter=deriche2，
-/// 量化到 byte）→ 直方图 Percent 分位值 q → 阈值 q（least_squares）或
-/// 3q（mean）→ 选区。与 CIPNoise.c 的 IPEdges + HPercentRange +
-/// IPBRLThresh 对应。
+/// 量化到 byte）→ 在区域 R 上取 Percent 分位值 q → 阈值 q（least_squares）
+/// 或 round(3q)（mean）→ 选区（R ∩ {amp<=thr}）。与 CIPNoise.c 的
+/// IPEdges + HRLBHisto + HPercentRange + IPBRLThresh 对应。
 struct HomogeneousSelection
 {
     cv::Mat mask;
@@ -8108,15 +8098,121 @@ HomogeneousSelection selectHomogeneous(const NoiseContext& c, double percent,
     // 不是 Sobel。1D 核/归一化/2D 组合与 edges_image('deriche2') 实测
     // 逐值一致（见 smooth_image.h 的 deriche2Amplitude 证据）。
     //
-    // 直方图与阈值掩膜都覆盖**整个图像 domain**（HALCON 的 amp 图像
-    // domain 是整幅图；probe_erode2 证实边界像素参与矩形腐蚀）。
-    // 仅 least_squares/mean 的统计像素列表保持内部 1..w-2/1..h-2，
-    // 因为 3×3 平面拟合需要完整邻域。
+    // 【第四十轮修正】幅值图仍按整幅图计算（IPEdges 的 amp 是整幅图），
+    // 但 m1b/sub_181119480 的**直方图与分位只统计区域 R**（见下），
+    // 阈值化的输出也只在 R 内（IPBRLThresh 的 region 参数就是 R）。
+    // 此前把直方图/N 用整个 domain 是真实图 least/mean 残差的根源。
     // byte 图走内部 IPFBVDEAmpPhi：其幅值修正表是 IPCDCorrection 的
     // flag≠0 表（与公开 edges_image / edges_sub_pix 的 sec 表不同，
     // 45°=4/3）。cdByteTable=true 选择该路径。
-    const cv::Mat amp = hv::deriche2Amplitude(c.gray, 0.5, true, false,
-                                              /*cdByteTable=*/true);
+    //
+    // 【oracle 2026-12-06 第七轮】CIPNoise.c sub_181119480 的原始调用是
+    //   IPEdges(ctx, img, region, filter=2, type=1, alpha=0.5, 0, -1, -1,
+    //           a10=1, a11=0, ampImage, dirImage, 0)
+    // 其中 ampImage 由 HTmpImage(..., *a2=1 /*byte*/, ...) 建为 **byte 图**，
+    // 故 type=1 = byte amp 平面、type=2 = float amp 平面。用 probe_amp_file
+    // （<image> <out> <outT> <a10> <type>）实测：
+    //   type=1 a10=1 → 与 cdByteTable（91 项 CD 表）四舍五入后 94.95%
+    //                  （blister 262144 px，差值仅 −3..+3），P20 分位 q 完全
+    //                  相同（q=10，hist 4281 vs 4263）；64×64 上 96.73%，
+    //                  即 docstring 里的 3962/4096。
+    //   type=2 a10=0 → 与 3143 项 sec 表**逐值一致**（262143/262144）。
+    //   两者互差 +3.07%（a10=0 更高），即 a10 是「CD 表 / sec 表」的选择位，
+    //   type 是「byte / float 平面」的选择位。
+    // 结论：噪声选区用的就是 cdByteTable 路径，当前默认值是对的。
+    // 早期「HALCON 内部 amp 高 ~3%」的结论是拿 type=2/a10=0（float 链路）
+    // 当 oracle 造成的测量错误，已被本节推翻。HV_NOISE_AMP_SEC=1 仅作为
+    // 反向诊断保留（改走 sec 表会让真实图 σ 略降但破坏 noise golden）。
+    //
+    // 【2026-12-06 第四十一轮】试过「按 region run 独立递推」的 region 版
+    // 幅值（`hv::deriche2AmplitudeRegion`），但实测与 HALCON 的 region 版
+    // byte amp 只有 65% 逐值（大量 ±1..4 + run 端点 ±200），σ 反而变差
+    // （blister least_squares rel 0.098% → 9.8%）⇒ 说明 HALCON 对 region
+    // 的递推边界处理不是「每个 run 独立 reflect-101」（见 §G.55）。
+    // 默认仍用全域幅值（rel 0.098%/0.31%）；region 版保留为诊断开关。
+    const bool ampSecTable = std::getenv("HV_NOISE_AMP_SEC") != nullptr;
+    cv::Mat amp;
+    if (std::getenv("HV_AMP_WORKER"))
+    {
+        cv::Mat mask(c.h, c.w, CV_8U, cv::Scalar(0));
+        for (const NoiseContext::Span& sp : c.spans)
+            for (int x = sp.x0; x <= sp.x1; ++x)
+                mask.at<uchar>(sp.row, x) = 255;
+        amp = hv::deriche2AmplitudeRegionWorker(c.gray, 0.5, mask);
+    }
+    else if (std::getenv("HV_DUMP_DREG"))
+    {
+        cv::Mat mask(c.h, c.w, CV_8U, cv::Scalar(0));
+        for (const NoiseContext::Span& sp : c.spans)
+            for (int x = sp.x0; x <= sp.x1; ++x)
+                mask.at<uchar>(sp.row, x) = 255;
+        auto dumpPlane = [](const char* fn, const cv::Mat& m) {
+            FILE* f = std::fopen(fn, "w");
+            if (!f)
+                return;
+            std::fprintf(f, "%d %d\n", m.cols, m.rows);
+            for (int y = 0; y < m.rows; ++y)
+            {
+                for (int x = 0; x < m.cols; ++x)
+                    std::fprintf(f, "%.12g ", m.at<double>(y, x));
+                std::fprintf(f, "\n");
+            }
+            std::fclose(f);
+        };
+        dumpPlane("build/dregX.txt",
+                  hv::deriche2DerivRawRegion(c.gray, 0.5, 1, mask));
+        dumpPlane("build/dregY.txt",
+                  hv::deriche2DerivRawRegion(c.gray, 0.5, 0, mask));
+    }
+    else if (std::getenv("HV_NOISE_AMP_MASKED"))
+    {
+        cv::Mat masked = c.gray.clone();
+        std::vector<uchar> keep((size_t)c.w * c.h, 0);
+        for (const NoiseContext::Span& sp : c.spans)
+            for (int x = sp.x0; x <= sp.x1; ++x)
+                keep[(size_t)sp.row * c.w + x] = 1;
+        for (int y = 0; y < c.h; ++y)
+            for (int x = 0; x < c.w; ++x)
+                if (!keep[(size_t)y * c.w + x])
+                    masked.at<uchar>(y, x) = 0;
+        amp = hv::deriche2Amplitude(masked, 0.5, true, false,
+                                    /*cdByteTable=*/!ampSecTable);
+    }
+    else if (std::getenv("HV_NOISE_AMP_REGION2"))
+    {
+        cv::Mat rmask = cv::Mat::zeros(c.h, c.w, CV_8U);
+        for (const NoiseContext::Span& sp : c.spans)
+            rmask.row(sp.row).colRange(sp.x0, sp.x1 + 1).setTo(255);
+        // 诊断：先把区域膨胀 M 像素再递推（HALCON 可能在 run 端点外多取
+        // 若干实际样本做 prologue；M=0 即逐 run 独立）。
+        // 支持 "Mx,My" 非对称膨胀（列/行方向）。
+        int M = 0, My = -1;
+        if (const char* e = std::getenv("HV_NOISE_AMP_DILATE"))
+        {
+            M = std::atoi(e);
+            const char* comma = std::strchr(e, ',');
+            My = (comma && comma[1]) ? std::atoi(comma + 1) : M;
+        }
+        if (My < 0)
+            My = M;
+        if (M > 0 || My > 0)
+            cv::dilate(rmask, rmask,
+                       cv::getStructuringElement(cv::MORPH_RECT,
+                                                 cv::Size(2 * M + 1, 2 * My + 1)));
+        // 第四十二轮：HV_AMPREG_MODE=1 用「截断上下文重启」模型（§G.56），
+        // 否则用旧的逐 run 独立版。
+        if (std::getenv("HV_AMPREG_MODE"))
+            amp = hv::deriche2AmplitudeRegionCtx(c.gray, 0.5, rmask,
+                                                 /*cdByteTable=*/!ampSecTable);
+        else
+            amp = hv::deriche2AmplitudeRegion(c.gray, 0.5, rmask,
+                                              /*cdByteTable=*/!ampSecTable);
+    }
+    else
+    {
+        amp = hv::deriche2Amplitude(c.gray, 0.5, true, false,
+                                    /*cdByteTable=*/!ampSecTable);
+    }
     for (int y = 0; y < c.h; ++y)
         for (int x = 0; x < c.w; ++x)
         {
@@ -8124,13 +8220,48 @@ HomogeneousSelection selectHomogeneous(const NoiseContext& c, double percent,
             if (m > 255)
                 m = 255;
             gm[(size_t)y * c.w + x] = m;
-            ++hist[(size_t)m];
         }
-    // HPercentRange（HRLHisto.c sub_18296CA80）：K=(int)(Percent*N/100+0.5)，
-    // low 为自低端累计 **严格大于** K 的首个箱；N 是整个 domain。
-    const int64_t nDomain = (int64_t)c.w * c.h;
+    if (std::getenv("HV_NOISE_DUMP_AMP"))
+    {
+        FILE* fa = std::fopen("build/our_amp_byte.txt", "w");
+        if (fa)
+        {
+            for (int y = 0; y < c.h; ++y)
+            {
+                for (int x = 0; x < c.w; ++x)
+                    std::fprintf(fa, "%d ",
+                                 (int)gm[(size_t)y * c.w + x]);
+                std::fprintf(fa, "\n");
+            }
+            std::fclose(fa);
+        }
+        FILE* ff = std::fopen("build/our_amp_float.txt", "w");
+        if (ff)
+        {
+            for (int y = 0; y < c.h; ++y)
+            {
+                for (int x = 0; x < c.w; ++x)
+                    std::fprintf(ff, "%.6f ", amp.at<double>(y, x));
+                std::fprintf(ff, "\n");
+            }
+            std::fclose(ff);
+        }
+    }
+    // 【2026-12-06 第四十轮】m1b（sub_181119E20）与 sub_181119480 的
+    // 直方图/阈值都在**区域 R** 上做（probe_noise_chain 实测：算子传给 m1b
+    // 的 region 与 buildNoiseContext 的 R 逐像素一致），因此：
+    //   N = |R|、K=(int)(Percent*N/100+0.5)、q = 累计 **严格大于** K 的首箱；
+    //   选区 = {p ∈ R : amp(p) <= q}（mean 为 <= round(3q)）。
+    // 此前用整个 domain 的直方图/N 是真实图上 least/mean 残差的根源。
+    for (int p : c.pix)
+        ++hist[(size_t)gm[(size_t)p]];
+    // 诊断（旧轮次保留）：HV_NOISE_PCT_N=1 时改用 inner domain 当 N。
+    const int64_t nPercent =
+        std::getenv("HV_NOISE_PCT_N")
+            ? (int64_t)std::max(0, c.w - 2) * (int64_t)std::max(0, c.h - 2)
+            : (int64_t)c.pix.size();
     const int kCount =
-        (int)std::floor((double)nDomain * percent / 100.0 + 0.5);
+        (int)std::floor((double)nPercent * percent / 100.0 + 0.5);
     long long cum = 0;
     int q = 255;
     for (int v = 0; v < 256; ++v)
@@ -8143,24 +8274,68 @@ HomogeneousSelection selectHomogeneous(const NoiseContext& c, double percent,
         }
     }
     int thr = triple ? (int)std::floor((double)q * 3.0 + 0.5) : q;
+    if (std::getenv("HV_NOISE_DUMP_SEL"))
+    {
+        std::fprintf(stderr,
+                     "[noise.sel] N=%lld K=%d q=%d thr=%d triple=%d\n",
+                     (long long)nPercent, kCount, q, thr, (int)triple);
+        long long zeros = hist[0];
+        long long areaT = 0;
+        for (int v = 0; v <= thr; ++v)
+            areaT += hist[(size_t)v];
+        std::fprintf(stderr,
+                     "[noise.sel] Rzeros=%lld area(<=thr)=%lld "
+                     "area(1..thr)=%lld\n",
+                     zeros, areaT, areaT - zeros);
+        for (int t = std::max(0, thr - 6); t <= std::min(255, thr + 6);
+             ++t)
+        {
+            long long ca = 0;
+            for (int v = 0; v <= t; ++v)
+                ca += hist[(size_t)v];
+            std::fprintf(stderr, "[noise.sel] thr=%d area=%lld excl0=%lld\n",
+                         t, ca, ca - zeros);
+        }
+    }
     if (thr > 255)
         thr = 255;
+    // 诊断（默认 0）：真实图上我们的 byte amp 与 HALCON 内部 amp 可能有
+    // ±1 的整度差，导致 q 差 1 个 bin、thr=3q 差 3，从而选区明显不同。
+    // 用 HV_NOISE_THR_SHIFT 扫描可量化该敏感度（见 todo §G.31）。
+    if (const char* sh = std::getenv("HV_NOISE_THR_SHIFT"))
+        thr += std::atoi(sh);
+    // 比较方式：默认 `<=`（HALCON 的真实规则，见下），严格 `<` 只作诊断。
+    // 【负结果，勿再改默认值】第二十三轮曾试过改成严格 `<`：
+    //   - 真实图 blister 上 least_squares 的 σ 相对差从 +7.41% 降到 +1.95%，
+    //     五个 Percent 档位全部"改善"；
+    //   - 但 `vision_tests` 的 6 个逐位 golden 立刻变红：
+    //     estimate_noise.golden.least_squares.10 46.227811 vs want 46.889384、
+    //     .25 47.198052 vs 47.685543、.50 49.924498 vs 50.282904、
+    //     noise2.UNI.least_squares.10 65.383319 vs 66.183679、
+    //     noise2.LOW.least_squares.10/.25 4.305338 vs 4.218714。
+    //   ⇒ `<=` 才是 HALCON 的规则（那些 golden 用 `<=` 时逐位一致）；
+    //     真实图上的"改善"只是恰好补偿了我们 byte amp 的偏差，不是正确性。
+    // HV_NOISE_STRICT=1/0 可强制切换，仅作诊断用。
+    bool strictLess = false;
+    if (const char* e = std::getenv("HV_NOISE_STRICT"))
+        strictLess = (std::atoi(e) != 0);
     long long nSelected = 0;
-    for (int y = 0; y < c.h; ++y)
-        for (int x = 0; x < c.w; ++x)
-            if (gm[(size_t)y * c.w + x] <= thr)
-            {
-                s.mask.at<uchar>(y, x) = 1;
-                ++nSelected;
-                if (y >= 1 && y < c.h - 1 && x >= 1 && x < c.w - 1)
-                    s.pix.push_back(y * c.w + x);
-            }
+    for (int p : c.pix)
+    {
+        if (strictLess ? (gm[(size_t)p] < thr) : (gm[(size_t)p] <= thr))
+        {
+            s.mask.at<uchar>(p / c.w, p % c.w) = 1;
+            ++nSelected;
+            s.pix.push_back(p);
+        }
+    }
     s.ok = nSelected >= 50;
     if (std::getenv("SBM_NOISE_TRACE"))
         std::fprintf(stderr,
-                     "[noise.trace] percent=%.1f triple=%d q=%d thr=%d "
+                     "[noise.trace] percent=%.1f triple=%d N=%lld q=%d thr=%d "
                      "sel=%lld\n",
-                     percent, (int)triple, q, thr, nSelected);
+                     percent, (int)triple, (long long)c.pix.size(), q, thr,
+                     nSelected);
     return s;
 }
 
@@ -8230,6 +8405,10 @@ double meanSigma(const NoiseContext& c, const HomogeneousSelection& s)
     }
     cv::Mat er;
     int S = 17;
+    // 诊断（默认关）：真实图上 σ 偏高时用于定位是哪一步引入的。
+    // HV_NOISE_S 覆盖起始结构元尺寸；HV_NOISE_MS_ADD 给均值窗口尺寸加偏移。
+    if (const char* e = std::getenv("HV_NOISE_S"))
+        S = std::atoi(e);
     for (; S >= 3; S -= 2)
     {
         cv::erode(sel, er,
@@ -8248,14 +8427,50 @@ double meanSigma(const NoiseContext& c, const HomogeneousSelection& s)
     }
     // CIPNoise.c sub_181119840：ms=2*(S-2)+5；IPBMean 输出 byte（四舍五入），
     // IPBSub 计算 (x-mean+128) 的 byte 差，HRLBGrey 在腐蚀区域上取总体标准差。
-    const int ms = 2 * (S - 2) + 5;
+    const int ms = 2 * (S - 2) + 5 +
+                   (std::getenv("HV_NOISE_MS_ADD")
+                        ? std::atoi(std::getenv("HV_NOISE_MS_ADD"))
+                        : 0);
     cv::Mat gray64, mean;
     c.gray.convertTo(gray64, CV_64F);
     // IPBMean（sub_18179BB80 → IPBGMean）的边界是 reflect-101
     // （probe_ibmean2 的斜坡实测：i<0→-i、i>=n→2n-2-i；与 IPBMean
     // 输出逐值一致 106/106、944/947）。
-    cv::blur(gray64, mean, cv::Size(ms, ms), cv::Point(-1, -1),
-             cv::BORDER_REFLECT_101);
+    //
+    // 诊断（2026-12-06 第七轮）：IPBMean 带 region 参数时，窗口均值可能是
+    // 「窗口 ∩ region 的像素和 / 像素数」而不是「整窗和 / ms²」。两者在
+    // 矩形满域选区上等价（镜像边界复制的是域内像素），所以 golden 无法
+    // 区分；在真实图的不规则腐蚀选区上差异很大，正是本轮 σ 偏高 10% 的
+    // 候选原因。HV_NOISE_MASKMEAN=1 切换到掩膜归一化。
+    if (std::getenv("HV_NOISE_MASKMEAN"))
+    {
+        cv::Mat erd;
+        er.convertTo(erd, CV_64F);
+        cv::Mat gsum, msum, isum, imask;
+        cv::multiply(gray64, erd, gsum);
+        cv::integral(gsum, isum, CV_64F);
+        cv::integral(erd, imask, CV_64F);
+        auto rectSum = [](const cv::Mat& ii, int y0, int y1, int x0, int x1) {
+            // ii 是 (h+1)x(w+1) 积分图，坐标已含 +1 偏移。
+            return ii.at<double>(y1 + 1, x1 + 1) - ii.at<double>(y0, x1 + 1) -
+                   ii.at<double>(y1 + 1, x0) + ii.at<double>(y0, x0);
+        };
+        const int hw = ms / 2;
+        mean.create(c.h, c.w, CV_64F);
+        for (int y = 0; y < c.h; ++y)
+            for (int x = 0; x < c.w; ++x)
+            {
+                const int y0 = std::max(0, y - hw), y1 = std::min(c.h - 1, y + hw);
+                const int x0 = std::max(0, x - hw), x1 = std::min(c.w - 1, x + hw);
+                const double cnt = rectSum(imask, y0, y1, x0, x1);
+                mean.at<double>(y, x) =
+                    cnt > 0.5 ? rectSum(isum, y0, y1, x0, x1) / cnt
+                              : gray64.at<double>(y, x);
+            }
+    }
+    else
+        cv::blur(gray64, mean, cv::Size(ms, ms), cv::Point(-1, -1),
+                 cv::BORDER_REFLECT_101);
     double sum = 0.0, sum2 = 0.0;
     int cnt = 0;
     for (int y = 0; y < c.h; ++y)
@@ -8302,23 +8517,14 @@ NoiseEstimate EstimateNoise(const cv::Mat& image, NoiseMethod method, double per
         return out;
     }
 
-    // mode 0/1（foerstner/immerkaer）：HALCON 先做直方图“选带”
-    // （首/末非空箱，端箱计数比 >2 时内移 1），把 [lo,hi] 阈值化为区域，
-    // 再 3x3 腐蚀；Percent 不影响该路径（见下方 buildNoiseContext 的
-    // auto-contrast 分支）。
-    // 证据：noise2 的 GAU 图直方图 f=13/l=244 各只有 1 个像素，
-    // 带= [14,243]；腐蚀后 N=3832，immerkaer =
-    // sqrt(pi/2)*Σ|M*I|/(6N) = 37.692093（HALCON golden 37.6920926）。
-    // UNI/LOW 的带覆盖全图，腐蚀后即内边界 (w-2)*(h-2)，与旧实现一致。
-    // mode 2/3（least_squares/mean）仍在整个 inner domain 上统计，
-    // Percent 用于选同质像素。
-    const NoiseContext cauto = buildNoiseContext(image, false);
-    if (!cauto.ok)
-    {
-        out.status = NoiseStatus::EstimateFailed;   // HALCON 3175
-        return out;
-    }
-    const NoiseContext c = buildNoiseContext(image, true);
+    // 【2026-12-06 第四十轮】estimate_noise 的**所有 Method** 都先用
+    // 「直方图选带 -> 阈值化 -> 3x3 腐蚀」选区 R（buildNoiseContext）：
+    // mode 0/1 直接在 R 上统计；mode 2/3 再在 R 内选同质像素
+    //（m1b / sub_181119480 的幅值直方图与阈值都以 R 为域）。
+    // 证据：probe_noise_chain 实测算子传给 m1b 的 region == 本函数 R
+    //（blister 4598 runs / 240390 px，逐像素一致），m1b 输出 region
+    //（9353 runs / 49641 px）原样进入统计函数；详见 COMPARE_REPORT §4.25。
+    const NoiseContext c = buildNoiseContext(image);
     if (!c.ok)
     {
         out.status = NoiseStatus::EstimateFailed;   // HALCON 3175
@@ -8347,14 +8553,14 @@ NoiseEstimate EstimateNoise(const cv::Mat& image, NoiseMethod method, double per
     }
     if (method == NoiseMethod::Immerkaer)
     {
-        out.sigma = immerkaerNoise(cauto);
+        out.sigma = immerkaerNoise(c);
         out.status = (out.sigma > 0.0) ? NoiseStatus::Ok
                                        : NoiseStatus::EstimateFailed;
         return out;
     }
 
     double tau = 0.0;
-    if (!foerstnerNoise(cauto, immerkaerNoise(cauto), &tau) || !(tau > 0.0))
+    if (!foerstnerNoise(c, immerkaerNoise(c), &tau) || !(tau > 0.0))
     {
         out.status = NoiseStatus::EstimateFailed;   // HALCON 3175
         return out;

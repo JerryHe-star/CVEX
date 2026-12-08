@@ -145,14 +145,133 @@ Image distanceTransform(const Region& region, const std::string& metric,
                            foreground ? 0 : kInf);
 
     const int32_t seed = foreground ? kInf : 0;
+    const int c0 = pad, c1 = width + pad;
+    const int r0 = pad, r1 = height + pad;
+
+    // 背景像素（foreground=false 时需要求距离的那些像素）的 run 列表。
+    // 喊叫规则：只有背景像素需要更新，region 像素恒为种子 0。
+    std::vector<Run> bgRuns;
+    const size_t totalPixels = (size_t)width * (size_t)height;
+    const size_t bgCount = totalPixels - (size_t)clipped.area();
+    bool runPath = false;
+    if (!foreground)
+    {
+        static const int forceRun = [ ] {
+            if (const char* e2 = std::getenv("HV_DT_RUNPATH"))
+                return std::atoi(e2);
+            return -1;
+        }();
+        runPath = (forceRun > 0) ||
+                  (forceRun < 0 && bgCount * 8 < totalPixels);
+    }
+    if (runPath)
+    {
+        bgRuns.reserve(clipped.runs().size() + (size_t)height);
+        int row0 = -1;
+        int cur = 0;
+        const auto& cr = clipped.runs();
+        for (const Run& r : cr)
+        {
+            if (r.row != row0)
+            {
+                if (row0 >= 0)
+                {
+                    if (cur < width)
+                        bgRuns.push_back(Run{row0, cur, width - 1});
+                    for (int y2 = row0 + 1; y2 < r.row; ++y2)
+                        bgRuns.push_back(Run{y2, 0, width - 1});
+                }
+                else
+                {
+                    for (int y2 = 0; y2 < r.row; ++y2)
+                        bgRuns.push_back(Run{y2, 0, width - 1});
+                }
+                row0 = r.row;
+                cur = 0;
+            }
+            if (r.cb > cur)
+                bgRuns.push_back(Run{row0, cur, r.cb - 1});
+            cur = std::max(cur, r.ce + 1);
+        }
+        if (row0 < 0)
+            for (int y2 = 0; y2 < height; ++y2)
+                bgRuns.push_back(Run{y2, 0, width - 1});
+        else
+        {
+            if (cur < width)
+                bgRuns.push_back(Run{row0, cur, width - 1});
+            for (int y2 = row0 + 1; y2 < height; ++y2)
+                bgRuns.push_back(Run{y2, 0, width - 1});
+        }
+    }
+    if (runPath)
+    {
+        // 背景很少：全图置 kInf，region 处 0，只对 bg run 做 chamfer。
+        std::fill(d.begin(), d.end(), kInf);
+        for (const Run& r : clipped.runs())
+        {
+            int32_t* row =
+                d.data() + size_t(r.row + pad) * size_t(stride);
+            std::fill(row + (r.cb + pad), row + (r.ce + pad + 1), 0);
+        }
+        for (size_t bi = 0; bi < bgRuns.size(); ++bi)
+        {
+            const Run& r = bgRuns[bi];
+            int32_t* row =
+                d.data() + size_t(r.row + pad) * size_t(stride);
+            const int cb = r.cb + pad, ce = r.ce + pad;
+            for (int c = cb; c <= ce; ++c)
+            {
+                int32_t v = row[c];
+                for (int k = 0; k < nsteps; ++k)
+                {
+                    const long off =
+                        (long(steps[k].dr) * stride + steps[k].dc);
+                    const int32_t t = row[c + off] + steps[k].w;
+                    v = t < v ? t : v;
+                }
+                row[c] = v;
+            }
+            for (int c = cb; c <= ce; ++c)
+            {
+                const int32_t t = row[c - 1] + 1;
+                if (t < row[c])
+                    row[c] = t;
+            }
+        }
+        for (size_t bi = bgRuns.size(); bi-- > 0;)
+        {
+            const Run& r = bgRuns[bi];
+            int32_t* row =
+                d.data() + size_t(r.row + pad) * size_t(stride);
+            const int cb = r.cb + pad, ce = r.ce + pad;
+            for (int c = cb; c <= ce; ++c)
+            {
+                int32_t v = row[c];
+                for (int k = 0; k < nsteps; ++k)
+                {
+                    const long off =
+                        -(long(steps[k].dr) * stride + steps[k].dc);
+                    const int32_t t = row[c + off] + steps[k].w;
+                    v = t < v ? t : v;
+                }
+                row[c] = v;
+            }
+            for (int c = ce; c >= cb; --c)
+            {
+                const int32_t t = row[c + 1] + 1;
+                if (t < row[c])
+                    row[c] = t;
+            }
+        }
+    }
+    else
+    {
     for (const Run& r : clipped.runs())
     {
         int32_t* row = d.data() + size_t(r.row + pad) * size_t(stride);
         std::fill(row + (r.cb + pad), row + (r.ce + pad + 1), seed);
     }
-
-    const int c0 = pad, c1 = width + pad;
-    const int r0 = pad, r1 = height + pad;
 
     // 前向：上/上两行 + 行内向右传播。
     for (int r = r0; r < r1; ++r)
@@ -167,6 +286,7 @@ Image distanceTransform(const Region& region, const std::string& metric,
         int32_t* row = d.data() + size_t(r) * size_t(stride);
         mergeAbove(row, c0, c1, steps, nsteps, stride, -1);
         propagateRow(row, c0, c1, -1);
+    }
     }
 
     Image out = Image::create(PixelType::Int4, width, height, false);

@@ -83,4 +83,9 @@ namespace hv {
 std::vector<XldCont> edgesSubPix(const Image& src, const std::string& filter,
                                  double alpha, double low, double high);
 
+/// 诊断/对照用：shen（mshen=false）或 mshen（true）的内部 float 幅值图
+/// （IPShEAmpPhi 的输出，未经 uint2 量化）。与 HALCON
+/// `edges_image(...,'shen',Alpha,'none',-1,-1)` 的 Amp 对照。
+cv::Mat shenAmplitudeMap(const Image& src, double alpha, bool mshen = false);
+
 } // namespace hv

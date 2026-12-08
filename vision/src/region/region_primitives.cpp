@@ -1,3 +1,6 @@
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include "region_primitives.h"
 
 #include "region_bridge.h"
@@ -2299,6 +2302,107 @@ std::vector<Region> backgroundComponents(const Region& region)
 
 namespace {
 
+namespace {
+
+// 位图快路径（2026-12-06 第五十二轮）：小 bbox 组件用「4 邻域 BFS 标外部背景」
+// 求外轮廓，逐步开销是 run 版（RowIndex + 背景 run + UnionFind）的一个常数
+// 比例。输出顺序与 run 版一致：按 run 行序、run 内列升序。
+bool outerContourPixelsComponentBitmap(const Region& region,
+                                      std::vector<cv::Point2i>& pts)
+{
+    const std::vector<Run>& runs = region.runs();
+    if (runs.empty())
+        return true;
+    const BBox bb = region.bbox();
+    const int32_t r0 = bb.row1 - 1, r1 = bb.row2 + 1;
+    const int32_t c0 = bb.col1 - 1, c1 = bb.col2 + 1;
+    const int32_t W = c1 - c0 + 1, H = r1 - r0 + 1;
+    const size_t cells = (size_t)W * (size_t)H;
+    if (cells > ((size_t)1 << 20))
+        return false; // 大 bbox 交回 run 版
+    static thread_local std::vector<unsigned char> grid;
+    static thread_local std::vector<int32_t> bfs;
+    grid.assign(cells, 0);
+    for (const Run& r : runs)
+    {
+        const int32_t y = r.row - r0;
+        if (y < 0 || y >= H)
+            continue;
+        const int32_t xa = std::max(r.cb, c0), xb = std::min(r.ce, c1);
+        unsigned char* row = grid.data() + (size_t)y * W;
+        for (int32_t x = xa; x <= xb; ++x)
+            row[x - c0] = 1;
+    }
+    bfs.clear();
+    auto push = [&](int32_t x, int32_t y) {
+        const size_t i = (size_t)y * W + x;
+        if (grid[i] == 0)
+        {
+            grid[i] = 2;
+            bfs.push_back((int32_t)i);
+        }
+    };
+    for (int32_t x = 0; x < W; ++x)
+    {
+        push(x, 0);
+        push(x, H - 1);
+    }
+    for (int32_t y = 0; y < H; ++y)
+    {
+        push(0, y);
+        push(W - 1, y);
+    }
+    while (!bfs.empty())
+    {
+        const int32_t i = bfs.back();
+        bfs.pop_back();
+        const int32_t y = i / W, x = i - y * W;
+        if (x > 0 && grid[i - 1] == 0)
+        {
+            grid[i - 1] = 2;
+            bfs.push_back(i - 1);
+        }
+        if (x + 1 < W && grid[i + 1] == 0)
+        {
+            grid[i + 1] = 2;
+            bfs.push_back(i + 1);
+        }
+        if (y > 0 && grid[i - W] == 0)
+        {
+            grid[i - W] = 2;
+            bfs.push_back(i - W);
+        }
+        if (y + 1 < H && grid[i + W] == 0)
+        {
+            grid[i + W] = 2;
+            bfs.push_back(i + W);
+        }
+    }
+    for (const Run& r : runs)
+    {
+        const int32_t y = r.row - r0;
+        if (y < 0 || y >= H)
+            continue;
+        const int32_t xa = std::max(r.cb, c0), xb = std::min(r.ce, c1);
+        const unsigned char* row = grid.data() + (size_t)y * W;
+        for (int32_t x = xa; x <= xb; ++x)
+        {
+            const size_t i = (size_t)(x - c0);
+            if (row[i] != 1)
+                continue;
+            const bool ext = (i > 0 && row[i - 1] == 2) ||
+                             (i + 1 < (size_t)W && row[i + 1] == 2) ||
+                             (y > 0 && row[i - W] == 2) ||
+                             (y + 1 < H && row[i + W] == 2);
+            if (ext)
+                pts.emplace_back(x, r.row);
+        }
+    }
+    return true;
+}
+
+} // namespace
+
 std::vector<cv::Point2i> outerContourPixelsComponent(const Region& region)
 {
     std::vector<cv::Point2i> pts;
@@ -2461,12 +2565,64 @@ std::vector<cv::Point2i> outerContourPixels(const Region& region)
     // 再拼成一个点集；嵌套在孔里的孤岛也单独出现。
     if (sureSingleComponent(region) || componentCount(region, 8) <= 1)
         return outerContourPixelsComponent(region);
+    const bool prof = std::getenv("HV_BOUND_PROF") != nullptr;
+    const auto t0 = std::chrono::steady_clock::now();
+    const std::vector<Region> cc = connectedComponents(region, 8);
+    if (prof)
+        std::fprintf(stderr, "[bound.prof]   components=%zu %.3f ms\n", cc.size(),
+                     std::chrono::duration<double, std::milli>(
+                         std::chrono::steady_clock::now() - t0).count());
     std::vector<cv::Point2i> pts;
-    for (const Region& c : connectedComponents(region, 8))
+    long long nTiny = 0;
+    for (const Region& c : cc)
     {
-        const std::vector<cv::Point2i> part = outerContourPixelsComponent(c);
-        pts.insert(pts.end(), part.begin(), part.end());
+        // 小分量快路径：面积 <= 4 的 8 连通分量不可能围出孔，因此它的
+        // 外轮廓就是它自己的全部像素（拓扑算法会等价地返回同一集合，
+        // 只是要多跑一遍 bbox 背景 + union-find）。点集的顺序对本函数的
+        // 三个调用方（boundary 的位图、select_shape 的最近点距离）都无影响。
+        long long area = 0;
+        for (const Run& r : c.runs())
+            area += r.ce - r.cb + 1;
+        if (area <= 4)
+        {
+            ++nTiny;
+            for (const Run& r : c.runs())
+                for (int32_t x = r.cb; x <= r.ce; ++x)
+                    pts.emplace_back(x, int32_t(r.row));
+            continue;
+        }
+        // bitmap 快路径：按组件 bbox 格数自适应（小 bbox 用 run 版更省固定
+        // 开销；大 bbox 避免 RowIndex/UnionFind）。HV_BOUND_BITMAP_MIN 是阈值
+        // 格数：0=全 run、1=全 bitmap。
+        // bitmap 的成本 ~ bbox 格数，run 版 ~ run 数 + 背景 run；因此只对
+        // 「稠密」组件（cells <= F*runs）用 bitmap。F 由 HV_BOUND_BITMAP_MIN
+        // 调（0=全 run，-1=全 bitmap）。
+        static const long long bitmapFactor = [ ] {
+            if (const char* e2 = std::getenv("HV_BOUND_BITMAP_MIN"))
+                return std::atoll(e2);
+            return 128LL;
+        }();
+        bool done = false;
+        if (bitmapFactor != 0)
+        {
+            const BBox cbb = c.bbox();
+            const long long cells =
+                (long long)(cbb.width() + 2) * (long long)(cbb.height() + 2);
+            const long long runsC = (long long)c.runs().size();
+            if (bitmapFactor < 0 || cells <= bitmapFactor * runsC)
+                done = outerContourPixelsComponentBitmap(c, pts);
+        }
+        if (!done)
+        {
+            const std::vector<cv::Point2i> part =
+                outerContourPixelsComponent(c);
+            pts.insert(pts.end(), part.begin(), part.end());
+        }
     }
+    if (prof)
+        std::fprintf(stderr, "[bound.prof]   tiny=%lld trace %.3f ms\n", nTiny,
+                     std::chrono::duration<double, std::milli>(
+                         std::chrono::steady_clock::now() - t0).count());
     return pts;
 }
 
@@ -3098,17 +3254,27 @@ Region genCircle(double row, double col, double radius)
     Region out;
     if (!(radius > 0.0))
         return out;
-    const int32_t r1 = int32_t(std::ceil(row - radius));
-    const int32_t r2 = int32_t(std::floor(row + radius));
+    // HALCON 的数字圆盘：直径 k = floor(2R) 量化。
+    //   k 为奇数：圆心在 (row+0.5, col+0.5)，半径 k/2（.5）；
+    //   k 为偶数：圆心在 (row, col)，半径 k/2（整数）。
+    // 像素中心按整数坐标判定（探针 probe_simple_ops 的 gen_circle golden）。
+    const int k = int(std::floor(2.0 * radius + kEps));
+    if (k <= 0)
+        return out;
+    const double r = 0.5 * k;
+    const double cy = (k & 1) ? row + 0.5 : row;
+    const double cx = (k & 1) ? col + 0.5 : col;
+    const int32_t r1 = int32_t(std::ceil(cy - r));
+    const int32_t r2 = int32_t(std::floor(cy + r));
     for (int32_t y = r1; y <= r2; ++y)
     {
-        const double dy = double(y) - row;
-        const double hw2 = radius * radius - dy * dy;
+        const double dy = double(y) - cy;
+        const double hw2 = r * r - dy * dy;
         if (hw2 < 0.0)
             continue;
         const double hw = std::sqrt(hw2);
-        int32_t cb = int32_t(std::ceil(col - hw - kEps));
-        int32_t ce = int32_t(std::floor(col + hw + kEps));
+        int32_t cb = int32_t(std::ceil(cx - hw - kEps));
+        int32_t ce = int32_t(std::floor(cx + hw + kEps));
         if (cb <= ce)
             out.addRun(y, cb, ce);
     }
@@ -3234,6 +3400,51 @@ Region genEllipse(double row, double col, double phi, double ra, double rb)
             out.addRun(y, cb, ce);
     }
     out.setConvexPrimitive(true);
+    return out;
+}
+
+Region genRegionPolygonFilled(const std::vector<double>& rows,
+                              const std::vector<double>& cols)
+{
+    const Region outline = genRegionPolygon(rows, cols);
+    if (outline.empty())
+        return outline;
+    const std::vector<Run>& runs = outline.runs();
+    std::vector<Run> filled;
+    filled.reserve(runs.size() + runs.size() / 2);
+    size_t i = 0;
+    while (i < runs.size())
+    {
+        const int32_t row = runs[i].row;
+        size_t j = i;
+        while (j + 1 < runs.size() && runs[j + 1].row == row)
+            ++j;
+        filled.push_back(runs[i]);
+        for (size_t k = i + 1; k <= j; ++k)
+        {
+            const int32_t gapStart = runs[k - 1].ce + 1;
+            const int32_t gapEnd = runs[k].cb - 1;
+            if (gapStart <= gapEnd)
+                filled.emplace_back(row, gapStart, gapEnd);
+            filled.push_back(runs[k]);
+        }
+        i = j + 1;
+    }
+    Region out(std::move(filled), false);
+    out.normalize();
+    return out;
+}
+
+Rect1Params smallestRectangle1(const Region& region)
+{
+    Rect1Params out;
+    if (region.empty())
+        return out;
+    const BBox b = region.bbox();
+    out.row1 = b.row1;
+    out.col1 = b.col1;
+    out.row2 = b.row2;
+    out.col2 = b.col2;
     return out;
 }
 

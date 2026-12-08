@@ -197,9 +197,24 @@ OpenCV 的 `distanceTransform(..., DIST_L2, 3)` 是 chamfer 近似
   平面拟合残差，mean 做均值滤波差分）。
 - 均匀区域不足/不收敛 → 3175。
 - 我们的 `vision/src/matching/shapeMatch.h` 暴露
-  `NoiseMethod/NoiseStatus/NoiseEstimate/EstimateNoise`，只交付 mode 0/1
-  （25 个模板与 HALCON 误差 <1e-4）；mode 2/3 明确返回
-  `UnsupportedMethod`，不输出未验证值。
+  `NoiseMethod/NoiseStatus/NoiseEstimate/EstimateNoise`，四种 mode 全部
+  实现。512² 真实图上 `foerstner`/`immerkaer` 与 HALCON **逐值**；
+  `least_squares`/`mean` 的 σ 仍偏高 7.4%/10.6%（残差在选区之后的
+  统计步骤，见 todo §G.32）。
+- **选区幅值的 oracle 必须取对调用**【探针 2026-12-06】：
+  `CIPNoise.c sub_181119480` 用的是
+  `IPEdges(ctx, img, region, filter=2, type=1, alpha=0.5, xflag=0,
+  low=-1, high=-1, a10=1, a11=0, amp, dir, 0)`，且 amp 平面由
+  `HTmpImage(..., 1 /*byte*/, ...)` 建为 byte 图。
+  `type` 选输出平面类型（**1 = byte，2 = float32**）、`a10` 选幅值
+  修正表（**0 = 3143 项毫弧度 sec 表，1 = IPCDCorrection 的 91 项整度
+  表**，45°=4/3）。两表互差 +3.07%（sec 更高）。
+  - `type=2 a10=0` 与 `deriche2Amplitude(..., internalByteCorrect=true,
+    cdByteTable=false)` **bit-exact**（262143/262144）；
+  - `type=1 a10=1` 与 `cdByteTable=true` 四舍五入后 94.95%，**P20 分位
+    完全相同**——这就是 `estimate_noise` 真正走的那条。
+  - 教训：只改 `a10`、把 `type` 固定 2，会量到 float 链路，从而得出
+    “我们低 3%”的**错误**结论（曾在 §G.31 记录，已被 §G.32 推翻）。
 
 ### 5.2 MinContrast 的钳位
 
@@ -295,6 +310,25 @@ P90/Otsu。用全局分位数会修好一个模板、弄坏另一个（实测 bi
 真实的 180° 配对错误，报告里要同时给 raw 和 mod-sym 两组数字。
 
 ---
+
+### 5.9 `lines_gauss` 的分类图（a4）是链化的输入
+
+链条：导数平面 → NMS/脊线 → **分类图 a4** → 链化（`sub_1810CD600`）→ XLD。
+调 `lines_gauss` 时 `sub_1810CD600` 会被**并行调用 16 次**，每次收到**整幅**
+`a4`（不是分区子图），`a3` 参数是本次分区的计数。
+
+- `a4` 的语义【探针 2026-12-06】：`a4 = 支持集 ∧ (response > low)`，
+  取值 `response > high ? 2 : 1`；种子 = `a4 == 2`。
+  在 512² 真实图上用 34163 个非零点验证：cls=1 的响应上限 8.0000、
+  cls=2 的下限 8.0004，按响应排序只翻转 1 次（边界浮点）、**0 违例**。
+- 所以 `low`/`high` 直接决定支持集与种子，**必须先让 a4 与 HALCON 逐像素
+  一致**，再去调链化；否则链数/点数的差异会被误判成 walk 的问题。
+- 用 `probe_lwalk_img.exe <image> [prefix]`（hook `+0x10CD600`）dump
+  `a4/a5/a6..a9`；库内用 `HV_LINES_DUMPMAP=<prefix>` 导出本实现的
+  `a4/a5/keep/nms/ridge/ptx/pty/det` 对拍。
+- **不要假设 NMS 是离散 3×3 局部极大**：在真实图上 `s >= max8` 只剩
+  3193 个点（响应场太平缓），而 HALCON 的支持集是 34163。离散 NMS、
+  滞后连通、Hessian 行列式符号三个候选都已被实测排除（todo §G.33）。
 
 ## 6. 工程与验证
 

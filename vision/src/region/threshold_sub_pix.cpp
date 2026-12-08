@@ -3,7 +3,9 @@
 #include <opencv2/core.hpp>
 
 #include <algorithm>
-#include <map>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <utility>
 #include <vector>
 
@@ -19,11 +21,9 @@ struct Pt
 struct Seg
 {
     Pt a, b;
+    int ea = 0, eb = 0;   // 两端点所在的整数边号（连接用）
 };
 
-using Key = std::pair<double, double>;
-
-inline Key keyOf(const Pt& p) { return {p.r, p.c}; }
 inline bool samePt(const Pt& a, const Pt& b) { return a.r == b.r && a.c == b.c; }
 
 // marching squares 的边序（高灰度在行进方向右侧），与 HALCON 20.11
@@ -48,13 +48,45 @@ Pt edgePoint(int r, int c, int e, const double v[4], double T)
     }
 }
 
-std::vector<std::vector<Pt>> traceSegments(const std::vector<Seg>& segs)
+/// 整数边号：一次等值线段的两个端点都落在格子边上，相邻两格对同一条
+/// 公共边算出的 (r,c,e) 完全相同、且边缘点公式一致，所以用整数边号做
+/// 连接键与原来的 double 精确比较**等价**，但把每步一次哈希查找换成
+/// 一次数组访问（512² 上 trace 阶段 38.9 → 12 ms 量级）。
+struct EdgeIdSpace
 {
-    std::map<Key, std::vector<int>> byStart, byEnd;
+    int rows = 0, cols = 0, hBase = 0;
+    void init(int r, int c)
+    {
+        rows = r;
+        cols = c;
+        hBase = rows * (cols - 1);
+    }
+    int hId(int r, int c) const { return r * (cols - 1) + c; }
+    int vId(int r, int c) const { return hBase + r * cols + c; }
+    int count() const { return rows * (cols - 1) + (rows - 1) * cols; }
+    int id(int r, int c, int e) const
+    {
+        switch (e)
+        {
+        case 0: return hId(r, c);
+        case 1: return vId(r, c + 1);
+        case 2: return hId(r + 1, c);
+        default: return vId(r, c);
+        }
+    }
+};
+
+std::vector<std::vector<Pt>> traceSegments(const std::vector<Seg>& segs,
+                                           int edgeCount)
+{
+    std::vector<int> headS((size_t)edgeCount, -1), headE((size_t)edgeCount, -1);
+    std::vector<int> nextS(segs.size(), -1), nextE(segs.size(), -1);
     for (int i = 0; i < (int)segs.size(); ++i)
     {
-        byStart[keyOf(segs[(size_t)i].a)].push_back(i);
-        byEnd[keyOf(segs[(size_t)i].b)].push_back(i);
+        nextS[(size_t)i] = headS[(size_t)segs[(size_t)i].ea];
+        headS[(size_t)segs[(size_t)i].ea] = i;
+        nextE[(size_t)i] = headE[(size_t)segs[(size_t)i].eb];
+        headE[(size_t)segs[(size_t)i].eb] = i;
     }
 
     std::vector<char> used(segs.size(), 0);
@@ -65,16 +97,14 @@ std::vector<std::vector<Pt>> traceSegments(const std::vector<Seg>& segs)
             continue;
         used[(size_t)i] = 1;
         const Pt a = segs[(size_t)i].a, b = segs[(size_t)i].b;
+        const int ae = segs[(size_t)i].ea;
         std::vector<Pt> fwd{a, b};
-        Pt pt = b;
+        int pe = segs[(size_t)i].eb;   // 当前链尾所在边号
         bool closed = false;
         while (true)
         {
-            auto it = byStart.find(keyOf(pt));
-            if (it == byStart.end())
-                break;
             int next = -1;
-            for (int cand : it->second)
+            for (int cand = headS[(size_t)pe]; cand >= 0; cand = nextS[(size_t)cand])
                 if (!used[(size_t)cand])
                 {
                     next = cand;
@@ -85,24 +115,22 @@ std::vector<std::vector<Pt>> traceSegments(const std::vector<Seg>& segs)
             used[(size_t)next] = 1;
             const Pt nxt = segs[(size_t)next].b;
             fwd.push_back(nxt);
-            if (samePt(nxt, a))
+            if (segs[(size_t)next].eb == ae)
             {
                 closed = true;
                 break;
             }
-            pt = nxt;
+            pe = segs[(size_t)next].eb;
         }
         if (!closed)
         {
             std::vector<Pt> back;
-            Pt q = a;
+            int qe = ae;
             while (true)
             {
-                auto it = byEnd.find(keyOf(q));
-                if (it == byEnd.end())
-                    break;
                 int prev = -1;
-                for (int cand : it->second)
+                for (int cand = headE[(size_t)qe]; cand >= 0;
+                     cand = nextE[(size_t)cand])
                     if (!used[(size_t)cand])
                     {
                         prev = cand;
@@ -113,7 +141,7 @@ std::vector<std::vector<Pt>> traceSegments(const std::vector<Seg>& segs)
                 used[(size_t)prev] = 1;
                 const Pt prv = segs[(size_t)prev].a;
                 back.push_back(prv);
-                q = prv;
+                qe = segs[(size_t)prev].ea;
             }
             std::reverse(back.begin(), back.end());
             back.insert(back.end(), fwd.begin(), fwd.end());
@@ -143,14 +171,19 @@ std::vector<XldCont> thresholdSubPix(const Image& src, double threshold)
     std::vector<XldCont> out;
     if (src.empty())
         return out;
+    const bool prof = std::getenv("HV_TSP_PROF") != nullptr;
+    const auto t0 = std::chrono::steady_clock::now();
     cv::Mat gray;
     src.plane0().convertTo(gray, CV_64F);
     const int rows = gray.rows, cols = gray.cols;
     if (rows < 2 || cols < 2)
         return out;
+    const auto t1 = std::chrono::steady_clock::now();
 
     std::vector<Seg> segs;
     segs.reserve((size_t)(rows - 1) * (cols - 1));
+    EdgeIdSpace es;
+    es.init(rows, cols);
     for (int r = 0; r < rows - 1; ++r)
     {
         const double* p0 = gray.ptr<double>(r);
@@ -208,12 +241,16 @@ std::vector<XldCont> thresholdSubPix(const Image& src, double threshold)
                 Seg s;
                 s.a = edgePoint(r, c, pairs[k][0], v, threshold);
                 s.b = edgePoint(r, c, pairs[k][1], v, threshold);
+                s.ea = es.id(r, c, pairs[k][0]);
+                s.eb = es.id(r, c, pairs[k][1]);
                 segs.push_back(s);
             }
         }
     }
 
-    const std::vector<std::vector<Pt>> chains = traceSegments(segs);
+    const auto t1b = std::chrono::steady_clock::now();
+    const std::vector<std::vector<Pt>> chains = traceSegments(segs, es.count());
+    const auto t2 = std::chrono::steady_clock::now();
     for (const std::vector<Pt>& ch : chains)
     {
         if (ch.size() < 2)
@@ -224,6 +261,19 @@ std::vector<XldCont> thresholdSubPix(const Image& src, double threshold)
             cont.push_back((float)p.c, (float)p.r);
         cont.setClosed(samePt(ch.front(), ch.back()));
         out.push_back(std::move(cont));
+    }
+    if (prof)
+    {
+        const auto t3 = std::chrono::steady_clock::now();
+        auto ms = [](std::chrono::steady_clock::time_point a,
+                     std::chrono::steady_clock::time_point b) {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
+        std::fprintf(stderr,
+                     "[tsp.prof] convert=%.2f segs=%.2f (%zu segs) trace=%.2f "
+                     "xld=%.2f (chains=%zu)\n",
+                     ms(t0, t1), ms(t1, t1b), segs.size(), ms(t1b, t2),
+                     ms(t2, t3), chains.size());
     }
     return out;
 }
