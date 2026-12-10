@@ -19,7 +19,7 @@
 | 工具 | 用途 | 文档 |
 |---|---|---|
 | `vision_gui` | 算子测试界面：读图 → 选算子/参数 → 运行 → Region/XLD 叠加 → 导出 | [doc/GUI.md](doc/GUI.md) |
-| `vision_ops` | 无界面算子运行器（19 个算子，`list` / `run` / `selftest`） | [doc/GUI.md](doc/GUI.md) §4 |
+| `vision_ops` | 无界面算子运行器（52 个算子；`list` / `run` / `script` / `selftest`） | [doc/GUI.md](doc/GUI.md) §4 |
 | `vision_compare` | 本实现 vs HALCON 20.11 的速度/精度对照器（可选链接 HALCON） | [doc/COMPARE_REPORT.md](doc/COMPARE_REPORT.md) |
 
 ```bat
@@ -66,7 +66,7 @@ vision/
 │   │   ├── regionMorphology.h/.cpp  # 8 个形态学算子 + thinning
 │   │   ├── morph_core.h/.cpp        # 阈值/掩膜 → region，算子分发
 │   │   └── region_bridge.h/.cpp     # hv::Region ↔ regionMorph 适配
-│   └── region/                # HALCON 分类：Region
+│   ├── region/                # HALCON 分类：Region
 │       ├── region_primitives.h/.cpp # HRL* 原语 + gen_circle/rectangle/ellipse
 │       ├── region_ops.h/.cpp        # connection/union1/union2/集合运算
 │       ├── fill_up.h/.cpp           # fill_up / fill_up_shape
@@ -78,7 +78,9 @@ vision/
 │       ├── select_shape.h/.cpp      # select_shape 特征筛选
 │       ├── select_shape_proto.h/.cpp# select_shape_proto 的 7 个关系特征
 │       └── shape_trans.h/.cpp       # shape_trans 的 9 种模式
-│       matching/              # HALCON 分类：Matching（vision_matching 库）
+│   ├── metrology/             # HALCON 分类：2D Metrology
+│   │   └── metrology.h/.cpp   # metrology model + measure regions + RANSAC 拟合
+│   └── matching/              # HALCON 分类：Matching（vision_matching 库）
 │       ├── CMakeLists.txt     # add_library(vision_matching STATIC ...)
 │       ├── templateMask.h/.cpp      # 模板 domain 的 RLE
 │       ├── shapeMatch.h/.cpp        # create/find_shape_model（含 scale/aniso）
@@ -165,6 +167,7 @@ PUBLIC 链接 `vision_core` 以复用 `regionMorphology` 的 IPThinning 复刻�
 | Morphology | `src/morphology/regionMorphology.*`、`gray_morphology.*` | `erosion_circle`、`dilation_circle`、`opening_circle`、`closing_circle`、`erosion_rectangle1`、`dilation_rectangle1`、`opening_rectangle1`、`closing_rectangle1`、`thinning`（`skeleton` 内部算法）、`gray_erosion/dilation/opening/closing`（任意 SE 图像）、`gray_erosion_rect/gray_opening_rect` | `morphology/CIPGolay.c`、`CIPMorpho.c`、`HRLOpenClose.c`、`HRLMinkowski.c`、`HRLEroDilRect.c`、`CIPSkel.c`、`CIPGreyMorph.c` |
 | Region | `src/region/region_primitives.*`、`region_ops.*`、`fill_up.*`、`boundary.*`、`contour.*`、`contour_skeleton.*`、`skeleton.*`、`threshold.*`、`binary_threshold.*`、`domain_ops.*`、`threshold_sub_pix.*`、`local_extrema.*`、`distance_transform.*`、`dyn_threshold.*`、`region_features.*`、`select_shape.*`、`select_shape_proto.*`、`shape_trans.*` | `region_features`（64 特征）、`select_shape`、`select_shape_proto`（7 个关系特征）、`connection`、`union1`、`union2`、`intersection`、`difference`、`symm_difference`、`complement`、`fill_up`、`fill_up_shape`、`boundary`、`get_region_contour`、`gen_contour_region_xld('center'/'border'/'border_holes')`、`gen_contours_skeleton_xld`、`threshold_sub_pix`、`local_max_sub_pix`/`local_min_sub_pix`、`gen_region_points/line/polygon/polygon_filled`、`clip_region`、`clip_region_rel`、`crop_domain`、`reduce_domain`、`skeleton`、`threshold`、`binary_threshold`（max_separability/smooth_histo）、`distance_transform`（city-block/chessboard/octagonal，输出 int4）、`dyn_threshold`（light/dark/equal/not_equal）、`smallest_circle`、`inner_circle`、`smallest_rectangle1/2`、`inner_rectangle1`、`elliptic_axis`、`convex`、`shape_trans`、`gen_circle/gen_rectangle1/gen_rectangle2/gen_ellipse` | `region/CIPSelectReg.c`、`HRLClip.c`、`HRLConvex.c`、`CIPSet.c`、`CIPFillUp.c`、`HRLFillUp.c`、`CIPMorpho.c`、`HRLContour.c`、`HRLToCont.c`、`HRLSpire.c`、`HRLGen.c`、`CIPPolygon.c`、`CIPSkel.c`、`CIPThresh.c`、`CIPDistTrans.c`、`CIPZCSubPix.c`、`CIPLocMax.c`、`HRLMorphShape.c`、`HRLDistance.c`、`HRLHull.c`、`HRLShape.c`、`CIPTransRegs.c` |
 | Matching | `src/matching/templateMask.*`、`shapeMatch.*`、`nccMatch.*`、`planarDeformMatch.*`（`vision_matching` 库） | `create_shape_model`/`find_shape_model`（含 `*_shape_model` 的 scale/aniso 变体）、`create_ncc_model`/`find_ncc_model`、`create_planar_(un)calib_deformable_model`/`find_planar_(un)calib_deformable_model` | 算法文档见 `doc/matching/`；核心链：`filter/CIPEdgeSub.c`（边缘提取）、`region/CIPSkel.c`（IPThinning）、`matching/CIPMatch*.c` |
+| 2D Metrology | `src/metrology/metrology.*` | `create_metrology_model`、`set_metrology_model_image_size`、`add_metrology_object_{circle,ellipse,line,rectangle2}_measure`、`add_metrology_object_generic`、`apply_metrology_model`、`get_metrology_object_result`、`get_metrology_object_result_contour`；测量区域/1D 边缘/鲁棒拟合见 [doc/METROLOGY.md](doc/METROLOGY.md) | `2d_metrology/IPMetrology.c`、`1d_measuring/CIPMeasure.c`（算法框架；数值用 HALCON 探针对拍） |
 
 > 独立参考工程 `photometric_stereo/`、`depth_from_focus/` 保持原样，
 > 本工程不修改它们。
@@ -254,6 +257,7 @@ vision_tests <command> [options]
 | `region` | Region | `region_features`（64 特征 ×37 区域全部 1e-6 内对拍）+ `select_shape`（38 区域 ×226 组参数）+ `inner_circle`（260 区域）+ `convex`（260 区域）+ `gen_rectangle2`（408 组参数）+ `select_shape_proto`（18 形状 ×7 pattern ×7 特征 = 882 值 / 210 组筛选）+ `connection`/`union1`/`union2`（36/7/3 组逐 run）+ `contlength`（18 形状）+ 2000 区域随机 fuzz（CONT/COUT/DIST）+ 300 区域 ×6926 组 `intersection`/`difference`/`symm_difference`/`complement`/`fill_up`/`fill_up_shape`/`boundary`/`skeleton`/`threshold` 真值 + 300 区域 `get_region_contour`/`gen_contour_region_xld('center'/'border'/'border_holes')` 逐点 + 2110 组生成/裁剪 golden + `distance_transform`（3 metric × 2 `Foreground`，24×16 区域 2304 个值 + 9×9 单种子表）+ `shape_trans` 与各几何原语 |
 | `selftest` | — | 等价于 `morph --selftest` |
 | `simple` | 全部 | 25 个“简单算子”批次：zoom/crop/reduce、mean_image、灰度形态学、binary_threshold、gen_*、圆形态学、smallest_*、area_center；55 项 HALCON golden 检查（`tests/data/simple_ops_golden.txt`） |
+| `metrology` | 2D Metrology | 4 个形状（circle/rectangle2/ellipse/line）的模型创建、测量、拟合、结果参数与结果轮廓；HALCON golden 见 `tests/data/metrology_golden.txt`，容差 0.05–0.25 px |
 
 `run_examples.bat` 会依次跑四个分类的示例（使用本机 HALCON 20.11 示例图，
 **不需要 HALCON 运行库**），输出在 `vision/out/`。
@@ -370,8 +374,10 @@ ctest --test-dir build -C Release
 `core_types_selftest`（`vision_tests types`）、`region_selftest`
 （`vision_tests region`，含 region_features、select_shape、
 select_shape_proto、connection/union1/union2、contlength、inner_circle、
-convex 与 gen_rectangle2 的 HALCON golden 对拍）与 `simple_ops`
-（`vision_tests simple`，25 个简单算子的 55 项 golden 对拍）。
+convex 与 gen_rectangle2 的 HALCON golden 对拍）、`simple_ops`
+（`vision_tests simple`，25 个简单算子的 55 项 golden 对拍）与
+`metrology`（`vision_tests metrology`，4 个形状的 2D Metrology 对拍），
+当前为 **10/10 全绿**。
 
 ---
 

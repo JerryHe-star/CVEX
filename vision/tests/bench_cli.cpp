@@ -17,8 +17,15 @@
 
 #include "edges_sub_pix.h"
 #include "intensity.h"
+#include "metrology.h"
 #include "sobel_amp.h"
+#include "vision_io.h"
 #include "hv_types.h"
+
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#endif
 
 #include <opencv2/core.hpp>
 #include <opencv2/imgcodecs.hpp>
@@ -72,6 +79,7 @@ int runBenchCli(int argc, char** argv)
     int w = 512, h = 512, iters = 30;
     std::string op = "all";
     std::string inputPath;
+    int measuresOverride = 0;
     for (int i = 1; i < argc; ++i)
     {
         if (!std::strcmp(argv[i], "--w") && i + 1 < argc)
@@ -82,12 +90,15 @@ int runBenchCli(int argc, char** argv)
             iters = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--op") && i + 1 < argc)
             op = argv[++i];
+        else if (!std::strcmp(argv[i], "--measures") && i + 1 < argc)
+            measuresOverride = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--input") && i + 1 < argc)
             inputPath = argv[++i];
         else
         {
             std::printf("usage: vision_tests bench [--w N] [--h N] "
-                        "[--iters N] [--op all|sobel|intensity|edges|file] "
+                        "[--iters N] [--op all|sobel|intensity|edges|file|"
+                        "metrology] [--measures N] "
                         "[--input path]\n");
             return 2;
         }
@@ -273,6 +284,89 @@ int runBenchCli(int argc, char** argv)
                 sink += (long)(e.size() * 100000 + n);
             });
             std::printf("    %-20s objs=%zu pts=%zu\n", f, lastObj, lastPts);
+        }
+        return 0;
+    }
+    if (op == "metrology")
+    {
+#ifdef _WIN32
+        // 与 HALCON speed probe 相同：固定到 CPU 0，减少迁移噪声。
+        SetThreadAffinityMask(GetCurrentThread(), 1);
+#endif
+        struct MCase
+        {
+            const char* name;
+            const char* file;
+            hv::MetrologyShape shape;
+            std::vector<double> params;
+            int numMeasures;
+            double l1, l2;
+        };
+        const std::vector<MCase> cases = {
+            {"circle", "circle.png", hv::MetrologyShape::Circle,
+             {64.3, 63.6, 20.4}, 12, 10, 3},
+            {"rect", "rect.png", hv::MetrologyShape::Rectangle2,
+             {64.1, 63.9, 0.3, 30.2, 17.6}, 16, 8, 3},
+            {"ellipse", "ellipse.png", hv::MetrologyShape::Ellipse,
+             {63.8, 64.2, 0.4, 28.3, 13.7}, 16, 5, 3},
+            {"line", "line.png", hv::MetrologyShape::Line,
+             {57.1, 30.0, 71.3, 100.0}, 12, 10, 3},
+        };
+        for (const MCase& c : cases)
+        {
+            cv::Mat gray;
+            std::string err;
+            const std::string path =
+                std::string(VISION_SOURCE_DIR) + "/tests/data/metrology/" +
+                c.file;
+            if (!vision::loadGray(path, gray, err) || gray.empty())
+            {
+                std::printf("bench: cannot read %s: %s\n", path.c_str(),
+                            err.c_str());
+                return 2;
+            }
+            hv::Image mimg = hv::Image::fromMat(gray);
+            hv::MetrologyObjectParams gp;
+            gp.numMeasures =
+                measuresOverride > 0 ? measuresOverride : c.numMeasures;
+            char name[96];
+
+            std::snprintf(name, sizeof(name), "metrology create+add %s", c.name);
+            runCase(name, mimg.width(), mimg.height(), iters,
+                    [&](volatile long& sink) {
+                        hv::MetrologyModel m;
+                        m.setImageSize(mimg.width(), mimg.height());
+                        m.addObject(c.shape, c.params, c.l1, c.l2, 1.0, 30.0,
+                                    gp);
+                        sink += m.objectCount();
+                    });
+
+            hv::MetrologyModel model;
+            model.setImageSize(mimg.width(), mimg.height());
+            model.addObject(c.shape, c.params, c.l1, c.l2, 1.0, 30.0, gp);
+            model.apply(mimg); // warmup
+            std::snprintf(name, sizeof(name), "metrology apply %s", c.name);
+            runCase(name, mimg.width(), mimg.height(), iters,
+                    [&](volatile long& sink) {
+                        model.apply(mimg);
+                        sink += (long)model.object(0).results().size();
+                    });
+
+            std::snprintf(name, sizeof(name), "metrology result %s", c.name);
+            runCase(name, mimg.width(), mimg.height(), iters,
+                    [&](volatile long& sink) {
+                        const std::vector<double> r =
+                            model.object(0).resultParams(0);
+                        sink += (long)r.size();
+                    });
+
+            std::snprintf(name, sizeof(name), "metrology contour %s", c.name);
+            runCase(name, mimg.width(), mimg.height(), iters,
+                    [&](volatile long& sink) {
+                        const std::vector<hv::XldCont> cs =
+                            model.object(0).resultContours(0, 1.5);
+                        sink += (long)cs.size() + (long)cs[0].size();
+                    });
         }
         return 0;
     }

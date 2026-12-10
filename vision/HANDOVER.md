@@ -1,6 +1,10 @@
 # vision 项目交接文档（HALCON 20.11 算子复刻）
 
-> 最后更新：2026-12-08（简单算子批次完成；当前状态见文末 §12；逐轮证据链见 doc/todo.md 「接手入口」与 COMPARE_REPORT/FINAL_REPORT）
+> 最后更新：2026-12-08（简单算子 + 2D Metrology 两个批次完成；当前状态见文末 §12；逐轮证据链见 doc/todo.md 「接手入口」与 COMPARE_REPORT/FINAL_REPORT）
+> 2026-12-08：2D Metrology 10 个算子（metrology model / 四种形状 add /
+> apply / get_result / get_result_contour）已实现并纳入
+> `vision_tests metrology`（4 个形状 HALCON golden），算子注册表 42→52；
+> 实现说明见 doc/METROLOGY.md。
 > 2026-12-08：25 个简单算子（zoom/crop/reduce、mean_image、灰度形态学、
 > binary_threshold、gen_*、圆形态学、smallest_*、area_center）已实现并纳入
 > `vision_tests simple`（55 项 HALCON golden），算子注册表 19→42；
@@ -272,7 +276,10 @@ copy region_contour_golden.txt D:\Repos\ThirdParty\shape_based_matching\vision\t
 `select_shape_std` 的 `'rectangle2'`；`select_contours_xld` 的
 `maximum_extent`；XLD 侧 `split_contours_xld`；`zoom_image_factor` 非二进制
 比例（0.7/1.3 等）的定点权重细节（±1 gray）；HALCON `gen_disc_se` 的椭球
-SE 值公式（本库 `gray_opening/gray_closing` 接收 SE 图像，GUI 用平坦圆盘）。
+SE 值公式（本库 `gray_opening/gray_closing` 接收 SE 图像，GUI 用平坦圆盘）；
+Metrology 的 `get_metrology_object_measures`/`get_metrology_object_model_contour`/
+`align_metrology_model`/序列化、世界坐标（camera_param/plane_pose）、
+`instances_outside_measure_regions` 完整校验、圆弧结果轮廓。
 
 **已实现**（同批，见 §11）：`sort_region`（6 点模式）、`rank_region`、
 `partition_rectangle`、`select_shape_std`（2 模式）、
@@ -1850,8 +1857,10 @@ deriche1 30.7 vs 20.5（1.50×）、lanser2 34.2 vs 38.0（0.90×）。
 | blister 512² | **42/50** | 8 项 |
 | focus_conf 640×480 | **43/50** | 7 项 |
 
-`ctest -C Release` 8/8、`vision_tests region` 全部 PASS、`matchTest --selftest`
-PASS、`vision_ops`/`vision_gui` selftest 0 失败、`gui_all_ops.ps1` 19/19。
+`ctest -C Release` 10/10、`vision_tests region` 全部 PASS、
+`vision_tests simple` 55/55、`vision_tests metrology` 0 失败、
+`matchTest --selftest` PASS、`vision_ops`/`vision_gui` selftest 0 失败、
+算子注册表 52 个。
 
 ### 12.2 剩余 DIFF（全部是结构性缺口，证据见 doc/todo.md §G）
 
@@ -1863,7 +1872,6 @@ PASS、`vision_ops`/`vision_gui` selftest 0 失败、`gui_all_ops.ps1` 19/19。
 | `estimate_noise('mean')` | 1（blister） | σ rel 0.31% | 选区已逐像素对齐（§G.54）；残差是 byte amp 的 region 递推差异 |
 
 ### 12.3 近期闭环（第 44–61 轮，摘要）
-
 - **判定口径校准**：`derivate_gauss` 5 分量改 1e-4（§4.29）；`edges_image`
   Amp 改对照 HALCON「real 输入 → real amp」float 链路（§4.44，+4 case）；
   `smooth_image` byte 输出允许 max|Δ|<=1（量化边界，§4.45，+2 case）。
@@ -1876,6 +1884,19 @@ PASS、`vision_ops`/`vision_gui` selftest 0 失败、`gui_all_ops.ps1` 19/19。
   §G.70–§G.72）；新增探针 `probe_dt`、`probe_amp_float`、`probe_hook_amp`。
 - **estimate_noise**：统计区域 R 修正（§G.54）后 least/mean 残差
   +7.4%/+10.6% → +0.098%/+0.31%。
+
+**2026-12-08 2D Metrology 批次**：
+
+- 新增 `src/metrology/metrology.*`：metrology model / 四种形状测量区域 /
+  1D 剖面 + 高斯导数 + 抛物线亚像素 / RANSAC + 最小二乘 /
+  结果参数与结果轮廓。
+- 关键行为：HALCON 的 `gen_measure_rectangle2` 把测量中心取整到像素网格，
+  但 `get_metrology_object_measures` 返回未取整矩形；复刻取整后圆/矩形
+  结果与 HALCON 差 0.1–0.2 px，直线 <0.001 px，椭圆 0.017 px。
+- 结果轮廓采样：圆/直线/矩形均匀；椭圆先 64 等分再按 `resolution`
+  递归细分，点数与 HALCON 完全一致（86/45/131/117）。
+- 回归 `vision_tests metrology`（`tests/data/metrology_golden.txt`）；
+  `vision_ops script` 支持同一进程连续执行 create→add→apply→get。
 
 ### 12.4 重新生成当前对比表
 

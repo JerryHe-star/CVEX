@@ -86,6 +86,22 @@ build\bin\Release\vision_gui.exe --selftest
 | 特征 | `intensity` | 当前区域 |
 | 特征 | `region_features` | Features（逗号分隔） |
 | 特征 | `estimate_noise` | Method 4 种、Percent |
+| 度量 | `create_metrology_model` | —（创建并设为当前模型） |
+| 度量 | `set_metrology_model_image_size` | Handle、Width/Height（0 = 输入图尺寸） |
+| 度量 | `add_metrology_object_circle_measure` | Row/Column/Radius、MeasureLength1/2、NumMeasures |
+| 度量 | `add_metrology_object_ellipse_measure` | Row/Column/Phi/Radius1/Radius2、MeasureLength1/2、NumMeasures |
+| 度量 | `add_metrology_object_line_measure` | RowBegin/ColumnBegin/RowEnd/ColumnEnd、MeasureLength1/2、NumMeasures |
+| 度量 | `add_metrology_object_rectangle2_measure` | Row/Column/Phi/Length1/Length2、MeasureLength1/2、NumMeasures |
+| 度量 | `add_metrology_object_generic` | Shape、ShapeParam、MeasureLength1/2、NumMeasures |
+| 度量 | `apply_metrology_model` | Handle（0 = 当前模型） |
+| 度量 | `get_metrology_object_result` | Handle、Index、Instance、ResultType、Parameter |
+| 度量 | `get_metrology_object_result_contour` | Handle、Index、Instance、Resolution |
+
+> Metrology 的 `measure_sigma`、`measure_threshold`、`measure_distance`、
+> `measure_select`、`measure_transition`、`measure_interpolation`、
+> `min_score`、`num_instances`、`distance_threshold` 等高级参数不在 GUI
+> 面板中显示（面板高度有限），可在 CLI `vision_ops script` 里用
+> `key=value` 传入；默认值与 HALCON 一致。
 
 > 新增算子只需在 `apps/ops/ops_registry.cpp` 的 `buildOps()` 加一项并在
 > `runOp` 分派；CLI、GUI、对照器自动获得。
@@ -102,11 +118,28 @@ CLI 的 `vision_ops run --out-dir` 输出相同语义的文件
 （`result.png` / `result.txt` / `result.json` / `contours.csv` /
 `region.png` / `out_<name>.png`）。
 
+`vision_ops script --file <script.txt> --input <img> [--out-dir <dir>]`
+在**同一进程**顺序执行脚本里的算子，保持 metrology model 等状态；
+每行 `<op> [key=value ...]`，空行/# 注释跳过。输出
+`script.txt` / `script_result.png` / `script_contours.csv`。
+示例：
+
+```text
+create_metrology_model
+set_metrology_model_image_size width=128 height=128
+add_metrology_object_circle_measure row=64.3 col=63.6 radius=20.4 \
+    measure_length1=10 measure_length2=3 num_measures=12
+apply_metrology_model
+get_metrology_object_result result_type=all_param
+get_metrology_object_result_contour resolution=1.5
+```
+
 ## 5. 限制与后续
 
-- 参数控件为固定行高，单算子最多 7 个参数（当前 lines_gauss 正好 7 个）；
+- 参数控件为固定行高；普通算子最多约 7 行，Metrology 的 add_* 把高级参数
+  收敛到 CLI `script`（见 §3 注）；
 - 画布用 `StretchDIBits`（COLORONCOLOR），超大图缩放不插值；
 - 区域类算子当前只把**区域并集**作为下一步输入（不保留 region 元组下标）；
-- 尚未接入的库能力：算子链脚本化、XLD 属性表格、超大图分块显示；
+- 尚未接入的库能力：XLD 属性表格、超大图分块显示；
   `estimate_noise` 已接入（`vision_matching`），边界/距离变换已接入。
 - 已知精度/性能差异见 [COMPARE_REPORT.md](COMPARE_REPORT.md)。

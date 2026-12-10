@@ -1,6 +1,6 @@
 # TODO
 
-## 接手入口（2026-12-07 第一百五十轮整理）
+## 接手入口（2026-12-08 整理）
 
 > 先读这一段，5 分钟上手。逐轮证据链见文末 §G.41–§G.163，更早的 §G.30–§G.40
 > （**人类向状态汇总**：根目录 [HANDOVER.md](../HANDOVER.md) 第 12 节
@@ -8,10 +8,49 @@
 > 原始记录在一次命令行写入事故中丢失，摘要见本文件末尾「§G.30–§G.40 摘要」，
 > 完整过程在 [COMPARE_REPORT.md](COMPARE_REPORT.md) §4 的逐项编号里。
 
-**当前状态：全绿。** `ctest -C Release` 9/9（新增 `simple_ops`）、
-`vision_tests region` `REGION PASS all`、`vision_tests simple` 55/55、
+**当前状态：全绿。** `ctest -C Release` 10/10（新增 `simple_ops`、
+`metrology`）、`vision_tests region` `REGION PASS all`、
+`vision_tests simple` 55/55、`vision_tests metrology` 0 失败、
 `matchTest --selftest` 0 失败、`vision_ops`/`vision_gui` selftest 0 失败；
-算子注册表 19→42（2026-12-07 简单算子批次）。
+算子注册表 19→52（2026-12-07 简单算子批次 + 2026-12-08 2D Metrology 批次）。
+
+---
+
+## 2026-12-08 任务：2D Metrology 批次（已完成）
+
+> 用户指定的 10 个 metrology model 算子。HALCON 20.11 真值由
+> `apps/probe/probe_metrology.cpp` 生成，回归 `vision_tests metrology`
+> （4 个形状 × 结果参数/score/边缘数/结果轮廓点数；真值
+> `tests/data/metrology_golden.txt`）。实现说明见
+> [METROLOGY.md](METROLOGY.md)。
+
+| # | 算子 | 现状 | 备注 |
+|---|---|---|---|
+| 1 | `create_metrology_model` | ✅ 已实现 | `hv::MetrologyModelStore`，handle 从 1 起，当前模型默认 |
+| 2 | `set_metrology_model_image_size` | ✅ 已实现 | 重建已有对象的测量区域 |
+| 3 | `add_metrology_object_circle_measure` | ✅ 已实现 | 圆周均布；自动 `N=round(2πr/10)` |
+| 4 | `add_metrology_object_ellipse_measure` | ✅ 已实现 | 参数 t 均布 + 外法向；自动按周长 |
+| 5 | `add_metrology_object_line_measure` | ✅ 已实现 | 两端内缩 L2；profile 右法向 |
+| 6 | `add_metrology_object_rectangle2_measure` | ✅ 已实现 | 四边分配；长/短边计数按 HALCON 探针 |
+| 7 | `add_metrology_object_generic` | ✅ 已实现 | `shape` + `shape_param` CSV |
+| 8 | `apply_metrology_model` | ✅ 已实现 | 1D 剖面 + 高斯导数 + 抛物线亚像素 + RANSAC/最小二乘 |
+| 9 | `get_metrology_object_result` | ✅ 已实现 | `all_param`/`score`/`used_edges` |
+| 10 | `get_metrology_object_result_contour` | ✅ 已实现 | 圆/直线/矩形均匀采样；椭圆 64→自适应细分 |
+
+**本批验证**
+
+- `vision_tests metrology`：4 个形状的 HALCON 对拍 0 失败；
+  参数最大偏差：line <0.001 px、ellipse 0.017 px、circle 0.11 px、
+  rect 0.19 px；结果轮廓点数与 HALCON 完全一致（86/131/117/45）。
+- `vision_ops selftest` / `vision_gui --selftest` 0 失败；
+  `ctest -C Release` 10/10。
+- 新增 `vision_ops script` 模式（同一进程连续执行 create→add→apply→get）。
+- 已知限制（继续记为待做）：
+  - HALCON measure 对象的预计算采样表/定点权重未逐位复刻（0.1–0.2 px 系统差）；
+  - RANSAC 随机序列未对齐；`instances_outside_measure_regions` 未完整校验；
+  - 圆弧结果轮廓仍输出整圆/整椭圆；`used_edges` 返回原始边缘而非投影点；
+  - `get_metrology_object_measures`、`get_metrology_object_model_contour`、
+    `align_metrology_model`、序列化等未实现（不在本次需求内）。
 
 ---
 

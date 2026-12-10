@@ -24,15 +24,6 @@ double clampDouble(double v, double lo, double hi)
     return std::max(lo, std::min(hi, v));
 }
 
-/// 归一化到 [0, 2π)。
-double normAngle(double a)
-{
-    a = std::fmod(a, kTwoPi);
-    if (a < 0.0)
-        a += kTwoPi;
-    return a;
-}
-
 /// 归一化到 (-π, π]。
 double wrapPi(double a)
 {
@@ -53,11 +44,6 @@ Vec2 operator-(const Vec2& a, const Vec2& b) { return {a.row - b.row, a.col - b.
 Vec2 operator*(const Vec2& a, double s) { return {a.row * s, a.col * s}; }
 double dot(const Vec2& a, const Vec2& b) { return a.row * b.row + a.col * b.col; }
 double norm(const Vec2& a) { return std::sqrt(dot(a, a)); }
-Vec2 normalized(const Vec2& a)
-{
-    const double n = norm(a);
-    return n > 0.0 ? Vec2{a.row / n, a.col / n} : Vec2{0.0, 0.0};
-}
 
 /// HALCON phi 对应的 (row,col) 方向（从 column 轴起算、数学正方向）。
 Vec2 directionFromPhi(double phi)
@@ -163,6 +149,36 @@ std::vector<ProfileSample> makeProfile(const Image& img,
     // gen_measure_rectangle2 的中心坐标会被舍入），这里复刻该行为。
     const double centerRow = std::round(region.row);
     const double centerCol = std::round(region.column);
+
+    // Byte 图是默认路径：直接用像素指针做双线性/最近邻，避免每个采样点
+    // 的类型分支与 Mat::at 开销。其它类型/插值仍走通用 sampleImage。
+    const bool fastByte = img.type() == PixelType::Byte;
+    const uint8_t* data = fastByte ? img.plane0().ptr<uint8_t>(0) : nullptr;
+    const int iw = img.width();
+    const int ih = img.height();
+    auto fastSample = [&](double row, double col) -> double {
+        col = clampDouble(col, 0.0, double(iw - 1));
+        row = clampDouble(row, 0.0, double(ih - 1));
+        if (interpolation == MetrologyInterpolation::NearestNeighbor)
+        {
+            const int c = int(std::lround(col));
+            const int r = int(std::lround(row));
+            return double(data[size_t(r) * size_t(iw) + size_t(c)]);
+        }
+        const int c0 = int(std::floor(col));
+        const int r0 = int(std::floor(row));
+        const int c1 = std::min(c0 + 1, iw - 1);
+        const int r1 = std::min(r0 + 1, ih - 1);
+        const double fx = col - c0;
+        const double fy = row - r0;
+        const double v00 = data[size_t(r0) * size_t(iw) + size_t(c0)];
+        const double v01 = data[size_t(r0) * size_t(iw) + size_t(c1)];
+        const double v10 = data[size_t(r1) * size_t(iw) + size_t(c0)];
+        const double v11 = data[size_t(r1) * size_t(iw) + size_t(c1)];
+        return (v00 * (1 - fx) + v01 * fx) * (1 - fy) +
+               (v10 * (1 - fx) + v11 * fx) * fy;
+    };
+
     out.reserve(size_t(2 * half1 + 1));
     for (int s = -half1; s <= half1; ++s)
     {
@@ -172,7 +188,9 @@ std::vector<ProfileSample> makeProfile(const Image& img,
         {
             const double col = centerCol + d.col * s + n.col * t;
             const double row = centerRow + d.row * s + n.row * t;
-            sum += sampleImage(img, row, col, interpolation);
+            sum += fastByte && interpolation != MetrologyInterpolation::Bicubic
+                       ? fastSample(row, col)
+                       : sampleImage(img, row, col, interpolation);
             ++count;
         }
         ProfileSample ps;
@@ -258,11 +276,6 @@ struct Point2
 };
 
 Point2 edgePoint(const MetrologyEdge& e) { return {e.row, e.column}; }
-
-double distanceLine(const Point2& p, double nr, double nc, double d)
-{
-    return std::fabs(nr * p.row + nc * p.col - d);
-}
 
 /// 总体最小二乘直线拟合：返回单位法向 (nr,nc) 与 offset d。
 void fitLineTls(const std::vector<Point2>& pts, double& nr, double& nc, double& d)
@@ -553,13 +566,26 @@ bool fitRectangle(const std::vector<Point2>& pts, double cr0, double cc0,
         else
             sides[v > 0.0 ? 1 : 3].push_back(p);
     }
-    if (sides[0].size() < 2 || sides[1].size() < 2 || sides[2].size() < 2 ||
-        sides[3].size() < 2)
+    if (pts.size() < 3)
         return false;
 
+    const Vec2 uax{-sp, cp};
+    const Vec2 vax{cp, sp};
+    const Vec2 initialNormal[4] = {uax, vax, Vec2{-uax.row, -uax.col},
+                                   Vec2{-vax.row, -vax.col}};
+    const double initialHalf[4] = {l10, l20, l10, l20};
     double nr[4], nc[4], d[4];
     for (int k = 0; k < 4; ++k)
-        fitLineTls(sides[k], nr[k], nc[k], d[k]);
+    {
+        if (sides[k].size() >= 2)
+            fitLineTls(sides[k], nr[k], nc[k], d[k]);
+        else
+        {
+            nr[k] = initialNormal[k].row;
+            nc[k] = initialNormal[k].col;
+            d[k] = nr[k] * cr0 + nc[k] * cc0 + initialHalf[k];
+        }
+    }
 
     // 保证法向朝外。
     if (nr[0] * (-sp) + nc[0] * cp < 0.0)
@@ -1257,9 +1283,37 @@ XldCont contourFromPoints(const std::vector<Point2>& pts, bool closed)
     return c;
 }
 
-double ellipsePerimeter(double a, double b)
+/// HALCON 的椭圆结果轮廓：先 64 等分参数 t，再按弦长 > resolution 递归细分。
+std::vector<Point2> ellipseContourPoints(double cr, double cc, double phi,
+                                         double a, double b, double resolution)
 {
-    return kPi * (3.0 * (a + b) - std::sqrt((3.0 * a + b) * (a + 3.0 * b)));
+    const double cp = std::cos(phi), sp = std::sin(phi);
+    auto point = [&](double t) {
+        const double u = a * std::cos(t), v = b * std::sin(t);
+        return Point2{cr - u * sp + v * cp, cc + u * cp + v * sp};
+    };
+    auto chord = [&](double t0, double t1) {
+        const Point2 p0 = point(t0), p1 = point(t1);
+        return std::hypot(p1.row - p0.row, p1.col - p0.col);
+    };
+    std::vector<Point2> pts;
+    pts.push_back(point(0.0));
+    std::function<void(double, double, int)> append =
+        [&](double t0, double t1, int depth) {
+            if (chord(t0, t1) <= resolution || depth >= 20)
+            {
+                pts.push_back(point(t1));
+                return;
+            }
+            const double tm = 0.5 * (t0 + t1);
+            append(t0, tm, depth + 1);
+            append(tm, t1, depth + 1);
+        };
+    const int n0 = 64;
+    for (int i = 0; i < n0; ++i)
+        append(-kTwoPi * double(i) / double(n0),
+               -kTwoPi * double(i + 1) / double(n0), 0);
+    return pts;
 }
 
 } // namespace
@@ -1269,7 +1323,7 @@ std::vector<XldCont> MetrologyObject::resultContours(int instance,
 {
     if (instance < 0 || instance >= int(results_.size()))
         throw std::out_of_range("metrology instance out of range");
-    if (!(resolution > 0.0))
+    if (!(resolution >= 1.192e-7))
         resolution = 1.192e-7;
     const MetrologyResult& r = results_[size_t(instance)];
     std::vector<Point2> pts;
@@ -1290,14 +1344,7 @@ std::vector<XldCont> MetrologyObject::resultContours(int instance,
     {
         const double cr = r.params[0], cc = r.params[1], phi = r.params[2];
         const double a = r.params[3], b = r.params[4];
-        const double cp = std::cos(phi), sp = std::sin(phi);
-        int n = std::max(16, int(std::lround(ellipsePerimeter(a, b) / resolution)));
-        for (int i = 0; i <= n; ++i)
-        {
-            const double t = -kTwoPi * double(i) / double(n);
-            const double u = a * std::cos(t), v = b * std::sin(t);
-            pts.push_back({cr - u * sp + v * cp, cc + u * cp + v * sp});
-        }
+        pts = ellipseContourPoints(cr, cc, phi, a, b, resolution);
         return {contourFromPoints(pts, true)};
     }
 
@@ -1334,7 +1381,7 @@ std::vector<XldCont> MetrologyObject::resultContours(int instance,
         const Point2& p0 = corners[side];
         const Point2& p1 = corners[(side + 1) % 4];
         const double len = std::hypot(p1.row - p0.row, p1.col - p0.col);
-        const int n = std::max(1, int(std::lround(len / resolution)));
+        const int n = std::max(1, int(std::ceil(len / resolution)));
         for (int i = 1; i <= n; ++i)
         {
             const double t = double(i) / double(n);
@@ -1347,7 +1394,7 @@ std::vector<XldCont> MetrologyObject::resultContours(int instance,
 
 std::vector<XldCont> MetrologyObject::modelContours(double resolution) const
 {
-    if (!(resolution > 0.0))
+    if (!(resolution >= 1.192e-7))
         resolution = 1.192e-7;
     std::vector<Point2> pts;
     if (shape_ == MetrologyShape::Circle)
@@ -1367,14 +1414,7 @@ std::vector<XldCont> MetrologyObject::modelContours(double resolution) const
         const double cr = shapeParams_[0], cc = shapeParams_[1];
         const double phi = shapeParams_[2];
         const double a = shapeParams_[3], b = shapeParams_[4];
-        const double cp = std::cos(phi), sp = std::sin(phi);
-        int n = std::max(16, int(std::lround(ellipsePerimeter(a, b) / resolution)));
-        for (int i = 0; i <= n; ++i)
-        {
-            const double t = -kTwoPi * double(i) / double(n);
-            const double u = a * std::cos(t), v = b * std::sin(t);
-            pts.push_back({cr - u * sp + v * cp, cc + u * cp + v * sp});
-        }
+        pts = ellipseContourPoints(cr, cc, phi, a, b, resolution);
         return {contourFromPoints(pts, true)};
     }
     if (shape_ == MetrologyShape::Line)
@@ -1407,7 +1447,7 @@ std::vector<XldCont> MetrologyObject::modelContours(double resolution) const
         const Point2& p0 = corners[side];
         const Point2& p1 = corners[(side + 1) % 4];
         const double len = std::hypot(p1.row - p0.row, p1.col - p0.col);
-        const int n = std::max(1, int(std::lround(len / resolution)));
+        const int n = std::max(1, int(std::ceil(len / resolution)));
         for (int i = 1; i <= n; ++i)
         {
             const double t = double(i) / double(n);
@@ -1597,3 +1637,4 @@ void MetrologyModelStore::clear()
 }
 
 } // namespace hv
+

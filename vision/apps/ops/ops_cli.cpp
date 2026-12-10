@@ -173,6 +173,136 @@ void printList(bool asJson)
     }
 }
 
+// 顺序执行脚本里的算子（同一进程内保持 metrology model 等状态）。
+//   每行：<op> [key=value ...]，空行/# 注释跳过。
+int runScript(int argc, char** argv)
+{
+    std::string file, input, mask, outDir = "ops_out";
+    for (int i = 2; i < argc; ++i)
+    {
+        if (!std::strcmp(argv[i], "--file") && i + 1 < argc)
+            file = argv[++i];
+        else if (!std::strcmp(argv[i], "--input") && i + 1 < argc)
+            input = argv[++i];
+        else if (!std::strcmp(argv[i], "--mask") && i + 1 < argc)
+            mask = argv[++i];
+        else if (!std::strcmp(argv[i], "--out-dir") && i + 1 < argc)
+            outDir = argv[++i];
+        else
+        {
+            std::fprintf(stderr, "vision_ops script: 未知参数 %s\n", argv[i]);
+            return 2;
+        }
+    }
+    if (file.empty() || input.empty())
+    {
+        std::fprintf(stderr, "vision_ops script 需要 --file 与 --input\n");
+        return 2;
+    }
+    std::ifstream in(file.c_str());
+    if (!in)
+    {
+        std::fprintf(stderr, "vision_ops script: 无法打开 %s\n", file.c_str());
+        return 2;
+    }
+    cv::Mat gray;
+    if (!readGray(input, gray))
+        return 2;
+    hv::Image image = hv::Image::fromMat(gray);
+    hv::Region region;
+    bool hasRegion = false;
+    if (!mask.empty())
+    {
+        cv::Mat m;
+        if (!readGray(mask, m))
+            return 2;
+        region = hv::Region::fromMask(m);
+        hasRegion = !region.empty();
+    }
+    if (!ensureDir(outDir))
+    {
+        std::fprintf(stderr, "vision_ops script: 无法创建输出目录 %s\n",
+                     outDir.c_str());
+        return 2;
+    }
+
+    std::ostringstream report;
+    std::vector<hv::XldCont> allContours;
+    std::vector<hv::Region> allRegions;
+    int failures = 0;
+    int lineNo = 0;
+    std::string line;
+    while (std::getline(in, line))
+    {
+        ++lineNo;
+        const size_t hash = line.find('#');
+        if (hash != std::string::npos)
+            line = line.substr(0, hash);
+        std::istringstream ls(line);
+        std::string op;
+        if (!(ls >> op))
+            continue;
+        std::map<std::string, std::string> params;
+        std::string tok;
+        while (ls >> tok)
+        {
+            const size_t eq = tok.find('=');
+            if (eq == std::string::npos)
+            {
+                std::fprintf(stderr, "script:%d: 需要 key=value，实际 %s\n",
+                             lineNo, tok.c_str());
+                ++failures;
+                continue;
+            }
+            params[tok.substr(0, eq)] = tok.substr(eq + 1);
+        }
+        const vops::OpSpec* spec = vops::findOp(op);
+        if (!spec)
+        {
+            report << "### " << op << "  (line " << lineNo << ")\n";
+            report << "ERROR: 未知算子\n";
+            ++failures;
+            continue;
+        }
+        for (const auto& kv : vops::defaultParams(*spec))
+            if (params.find(kv.first) == params.end())
+                params[kv.first] = kv.second;
+        const vops::OpOutput out =
+            vops::runOp(op, image, region, hasRegion, params);
+        report << "### " << op << "  (line " << lineNo << ")\n";
+        if (!out.ok)
+        {
+            report << "ERROR: " << out.error << "\n";
+            ++failures;
+        }
+        report << out.text;
+        if (!out.text.empty() && out.text.back() != '\n')
+            report << "\n";
+        allContours.insert(allContours.end(), out.contours.begin(),
+                           out.contours.end());
+        allRegions.insert(allRegions.end(), out.regions.begin(),
+                          out.regions.end());
+        if (out.contours.empty() && out.regions.empty() && out.images.empty() &&
+            out.text.empty())
+        {
+            report << "OK: no output\n";
+        }
+        report << "\n";
+    }
+
+    writeTextFile(outDir + "/script.txt", report.str());
+    if (!allContours.empty())
+        writeTextFile(outDir + "/script_contours.csv",
+                      vops::contoursCsv(allContours));
+    const cv::Mat base = vops::toBgr(gray);
+    cv::imwrite(outDir + "/script_result.png",
+                vops::drawOverlay(base, allRegions, allContours));
+    std::printf("%s", report.str().c_str());
+    std::printf("%s: %d failure(s)\n",
+                failures ? "SCRIPT FAILED" : "SCRIPT OK", failures);
+    return failures ? 1 : 0;
+}
+
 int runOne(int argc, char** argv)
 {
     std::string op, input, mask, outDir = "ops_out";
@@ -353,6 +483,8 @@ void usage()
         "  list [--json]                        列出算子与参数\n"
         "  run --op <id> --input <img> [--mask <m.png>]\n"
         "      [--param k=v]... [--out-dir <dir>] [--json]\n"
+        "  script --file <script.txt> --input <img> [--mask <m.png>]\n"
+        "      [--out-dir <dir>]            顺序执行（保持模型状态）\n"
         "  selftest                             合成图冒烟测试\n");
 }
 
@@ -380,6 +512,8 @@ int main(int argc, char** argv)
     }
     if (cmd == "run")
         return runOne(argc, argv);
+    if (cmd == "script")
+        return runScript(argc, argv);
     if (cmd == "selftest")
         return selftest();
     usage();

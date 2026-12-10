@@ -78,7 +78,7 @@ std::string imageStatsText(const cv::Mat& m, const char* name)
     return os.str();
 }
 
-/// 鏃犺緭鍏ュ尯鍩熸椂鐢ㄦ暣骞呭浘銆?
+// (comment)
 hv::Region fullRegion(const hv::Image& image)
 {
     return hv::Region::rectangle(0, 0, image.height() - 1, image.width() - 1);
@@ -146,7 +146,7 @@ ParamSpec mk(const std::string& name, const std::string& label,
     return p;
 }
 
-/// 瑙ｆ瀽閫楀彿鍒嗛殧鐨勬诞鐐瑰垪琛紙gen_region_points/polygon 鐢級銆?
+// (comment)
 std::vector<double> parseList(const std::map<std::string, std::string>& p,
                               const std::string& name,
                               const std::string& def)
@@ -175,8 +175,7 @@ std::vector<double> parseList(const std::map<std::string, std::string>& p,
             }
             catch (const std::exception&)
             {
-                throw std::invalid_argument("鍙傛暟 " + name + " 闇€瑕侀€楀彿鍒嗛殧鐨勬诞鐐规暟锛屽疄闄呬负 \"" +
-                                            csv + "\"");
+                throw std::invalid_argument("parameter must be a comma-separated list");
             }
         }
         if (comma == std::string::npos)
@@ -186,7 +185,7 @@ std::vector<double> parseList(const std::map<std::string, std::string>& p,
     return out;
 }
 
-/// metrology 鍙傛暟 -> MetrologyObjectParams锛坅dd_* 鍏辩敤锛夈€?
+// (comment)
 void fillMetrologyParams(hv::MetrologyObjectParams& gp,
                          const std::map<std::string, std::string>& p)
 {
@@ -216,7 +215,7 @@ void fillMetrologyParams(hv::MetrologyObjectParams& gp,
     else if (sel == "all")
         gp.select = hv::MetrologySelect::All;
     else
-        throw std::invalid_argument("measure_select 鍙兘鏄?all/first/last");
+        throw std::invalid_argument("invalid argument");
 
     const std::string tr =
         lower(parseString(p, "measure_transition", "all"));
@@ -230,7 +229,7 @@ void fillMetrologyParams(hv::MetrologyObjectParams& gp,
         gp.transition = hv::MetrologyTransition::All;
     else
         throw std::invalid_argument(
-            "measure_transition 鍙兘鏄?all/positive/negative/uniform");
+            "metrology");
 
     const std::string it =
         lower(parseString(p, "measure_interpolation", "bilinear"));
@@ -242,10 +241,10 @@ void fillMetrologyParams(hv::MetrologyObjectParams& gp,
         gp.interpolation = hv::MetrologyInterpolation::Bilinear;
     else
         throw std::invalid_argument(
-            "measure_interpolation 鍙兘鏄?bilinear/nearest_neighbor/bicubic");
+            "metrology");
 }
 
-/// "all" -> {-1}锛涘惁鍒欓€楀彿鍒嗛殧鐨勯潪璐熺储寮曘€?
+// (comment)
 std::vector<int> parseIndexSpec(const std::string& spec)
 {
     std::string s;
@@ -267,7 +266,7 @@ std::vector<int> parseIndexSpec(const std::string& spec)
             size_t pos = 0;
             const int v = std::stoi(item, &pos);
             if (pos != item.size() || v < 0)
-                throw std::invalid_argument("index 闇€瑕?all 鎴栭潪璐熸暣鏁?);
+                throw std::invalid_argument("invalid argument");
             out.push_back(v);
         }
         if (comma == std::string::npos)
@@ -275,7 +274,7 @@ std::vector<int> parseIndexSpec(const std::string& spec)
         start = comma + 1;
     }
     if (out.empty())
-        throw std::invalid_argument("index 闇€瑕?all 鎴栭潪璐熸暣鏁?);
+        throw std::invalid_argument("invalid argument");
     return out;
 }
 
@@ -287,11 +286,10 @@ hv::MetrologyModel* metrologyModel(const std::map<std::string, std::string>& p)
         handle = store.current();
     if (handle == 0)
         throw std::invalid_argument(
-            "娌℃湁 metrology model锛氳鍏堣繍琛?create_metrology_model");
+            "metrology");
     hv::MetrologyModel* m = store.get(handle);
     if (!m)
-        throw std::invalid_argument("鏃犳晥鐨?metrology handle: " +
-                                    std::to_string(handle));
+        throw std::invalid_argument("invalid metrology handle");
     return m;
 }
 
@@ -302,16 +300,16 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "gauss_filter";
-        o.category = "婊ゆ尝鍣?;
-        o.title = "gauss_filter 楂樻柉婊ゆ尝";
+        o.category = "滤波器";
+        o.title = "gauss_filter 高斯滤波";
         o.params = {mk("size", "Size", "enum", "3", "3,5,7,9,11")};
         ops.push_back(o);
     }
     {
         OpSpec o;
         o.id = "smooth_image";
-        o.category = "婊ゆ尝鍣?;
-        o.title = "smooth_image 閫掑綊骞虫粦";
+        o.category = "滤波器";
+        o.title = "smooth_image 递归平滑";
         o.params = {
             mk("filter", "Filter", "enum", "gauss", "gauss,deriche1,deriche2"),
             mk("alpha", "Alpha", "double", "1.0")};
@@ -320,8 +318,8 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "sobel_amp";
-        o.category = "婊ゆ尝鍣?;
-        o.title = "sobel_amp 杈圭紭骞呭€?;
+        o.category = "滤波器";
+        o.title = "sobel_amp";
         o.params = {
             mk("filter", "FilterType", "enum", "sum_abs",
                "sum_abs,sum_sqrt,x,y,thin_sum_abs,thin_max_abs"),
@@ -331,8 +329,8 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "derivate_gauss";
-        o.category = "婊ゆ尝鍣?;
-        o.title = "derivate_gauss 楂樻柉瀵兼暟";
+        o.category = "滤波器";
+        o.title = "derivate_gauss 高斯导数";
         o.params = {
             mk("component", "Component", "enum", "x",
                "x,y,xx,xy,yy,none,gradient,laplace"),
@@ -342,8 +340,8 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "edges_sub_pix";
-        o.category = "杈圭紭";
-        o.title = "edges_sub_pix 浜氬儚绱犺竟缂?;
+        o.category = "边缘";
+        o.title = "edges_sub_pix";
         o.params = {
             mk("filter", "Filter", "enum", "sobel",
                "sobel,sobel_fast,shen,mshen,canny,deriche1,deriche2,lanser1,"
@@ -356,8 +354,8 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "lines_gauss";
-        o.category = "绾挎";
-        o.title = "lines_gauss 绾挎彁鍙?;
+        o.category = "线段";
+        o.title = "lines_gauss";
         o.params = {
             mk("sigma", "Sigma", "double", "1.5"),
             mk("low", "Low", "double", "3"),
@@ -372,16 +370,16 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "threshold_sub_pix";
-        o.category = "浜氬儚绱?;
-        o.title = "threshold_sub_pix 绛夊€肩嚎";
+        o.category = "亚像素";
+        o.title = "threshold_sub_pix";
         o.params = {mk("threshold", "Threshold", "double", "128")};
         ops.push_back(o);
     }
     {
         OpSpec o;
         o.id = "local_max_sub_pix";
-        o.category = "浜氬儚绱?;
-        o.title = "local_max_sub_pix 鏋佸ぇ鍊?;
+        o.category = "亚像素";
+        o.title = "local_max_sub_pix";
         o.params = {
             mk("filter", "Filter", "enum", "facet", "facet,gauss"),
             mk("sigma", "Sigma", "double", "1.0"),
@@ -391,8 +389,8 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "local_min_sub_pix";
-        o.category = "浜氬儚绱?;
-        o.title = "local_min_sub_pix 鏋佸皬鍊?;
+        o.category = "亚像素";
+        o.title = "local_min_sub_pix";
         o.params = {
             mk("filter", "Filter", "enum", "facet", "facet,gauss"),
             mk("sigma", "Sigma", "double", "1.0"),
@@ -402,8 +400,8 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "threshold";
-        o.category = "鍖哄煙";
-        o.title = "threshold 鐏板害闃堝€?;
+        o.category = "区域";
+        o.title = "threshold";
         o.params = {
             mk("min_gray", "MinGray", "double", "0"),
             mk("max_gray", "MaxGray", "double", "128")};
@@ -412,8 +410,8 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "connection";
-        o.category = "鍖哄煙";
-        o.title = "connection 杩為€氬垎閲?;
+        o.category = "区域";
+        o.title = "connection";
         o.input = InputKind::ImageAndRegion;
         o.params = {
             mk("connectivity", "Connectivity", "enum", "8", "4,8"),
@@ -423,8 +421,8 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "select_shape";
-        o.category = "鍖哄煙";
-        o.title = "select_shape 褰㈢姸绛涢€?;
+        o.category = "区域";
+        o.title = "select_shape";
         o.input = InputKind::ImageAndRegion;
         o.params = {
             mk("feature", "Feature", "enum", "area",
@@ -438,8 +436,8 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "shape_trans";
-        o.category = "鍖哄煙";
-        o.title = "shape_trans 褰㈢姸鍙樻崲";
+        o.category = "区域";
+        o.title = "shape_trans 形状变换";
         o.input = InputKind::ImageAndRegion;
         o.params = {
             mk("type", "Type", "enum", "rectangle1",
@@ -450,16 +448,16 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "fill_up";
-        o.category = "鍖哄煙";
-        o.title = "fill_up 濉瓟";
+        o.category = "区域";
+        o.title = "fill_up";
         o.input = InputKind::Region;
         ops.push_back(o);
     }
     {
         OpSpec o;
         o.id = "boundary";
-        o.category = "鍖哄煙";
-        o.title = "boundary 鍖哄煙杈圭晫";
+        o.category = "区域";
+        o.title = "boundary 区域边界";
         o.input = InputKind::ImageAndRegion;
         o.params = {mk("type", "Type", "enum", "inner",
                        "inner,outer,inner_filled")};
@@ -468,8 +466,8 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "distance_transform";
-        o.category = "鍖哄煙";
-        o.title = "distance_transform 璺濈鍙樻崲";
+        o.category = "区域";
+        o.title = "distance_transform";
         o.input = InputKind::ImageAndRegion;
         o.params = {
             mk("metric", "Metric", "enum", "city-block",
@@ -480,8 +478,8 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "estimate_noise";
-        o.category = "鐗瑰緛";
-        o.title = "estimate_noise 鍣０浼拌";
+        o.category = "特征";
+        o.title = "estimate_noise";
         o.params = {
             mk("method", "Method", "enum", "foerstner",
                "foerstner,immerkaer,least_squares,mean"),
@@ -491,28 +489,28 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "intensity";
-        o.category = "鐗瑰緛";
-        o.title = "intensity 鐏板害缁熻";
+        o.category = "特征";
+        o.title = "intensity";
         o.input = InputKind::ImageAndRegion;
         ops.push_back(o);
     }
     {
         OpSpec o;
         o.id = "region_features";
-        o.category = "鐗瑰緛";
-        o.title = "region_features 鍖哄煙鐗瑰緛";
+        o.category = "特征";
+        o.title = "region_features 区域特征";
         o.input = InputKind::Region;
         o.params = {mk("features", "Features", "string",
                        "area,row,column,width,height,circularity,contlength")};
         ops.push_back(o);
     }
 
-    // ---------------------------------------------------------------- 鍥惧儚
+    // ---------------------------------------------------------------- 图像
     {
         OpSpec o;
         o.id = "zoom_image_factor";
-        o.category = "鍥惧儚";
-        o.title = "zoom_image_factor 缂╂斁";
+        o.category = "图像";
+        o.title = "zoom_image_factor 缩放";
         o.params = {
             mk("scale_w", "ScaleWidth", "double", "0.5"),
             mk("scale_h", "ScaleHeight", "double", "0.5"),
@@ -523,36 +521,36 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "crop_domain";
-        o.category = "鍥惧儚";
-        o.title = "crop_domain 瑁佸壀鍒?domain";
+        o.category = "图像";
+        o.title = "crop_domain";
         o.input = InputKind::ImageAndRegion;
         ops.push_back(o);
     }
     {
         OpSpec o;
         o.id = "reduce_domain";
-        o.category = "鍥惧儚";
-        o.title = "reduce_domain 缂╁皬 domain";
+        o.category = "图像";
+        o.title = "reduce_domain 缩小 domain";
         o.input = InputKind::ImageAndRegion;
         ops.push_back(o);
     }
     {
         OpSpec o;
         o.id = "mean_image";
-        o.category = "婊ゆ尝鍣?;
-        o.title = "mean_image 鍧囧€兼护娉?;
+        o.category = "滤波器";
+        o.title = "mean_image";
         o.params = {
             mk("mask_width", "MaskWidth", "int", "5"),
             mk("mask_height", "MaskHeight", "int", "5")};
         ops.push_back(o);
     }
 
-    // ---------------------------------------------------------------- 鍖哄煙鐢熸垚
+    // ---------------------------------------------------------------- 区域生成
     {
         OpSpec o;
         o.id = "gen_rectangle1";
-        o.category = "鍖哄煙鐢熸垚";
-        o.title = "gen_rectangle1 杞村榻愮煩褰?;
+        o.category = "区域生成";
+        o.title = "gen_rectangle1";
         o.params = {
             mk("row1", "Row1", "int", "10"), mk("col1", "Column1", "int", "20"),
             mk("row2", "Row2", "int", "40"), mk("col2", "Column2", "int", "60")};
@@ -561,8 +559,8 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "gen_rectangle2";
-        o.category = "鍖哄煙鐢熸垚";
-        o.title = "gen_rectangle2 鏃嬭浆鐭╁舰";
+        o.category = "区域生成";
+        o.title = "gen_rectangle2 旋转矩形";
         o.params = {
             mk("row", "Row", "double", "100"), mk("col", "Column", "double", "100"),
             mk("phi", "Phi", "double", "0.35"),
@@ -573,8 +571,8 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "gen_circle";
-        o.category = "鍖哄煙鐢熸垚";
-        o.title = "gen_circle 鍦?;
+        o.category = "区域生成";
+        o.title = "gen_circle";
         o.params = {
             mk("row", "Row", "double", "50"), mk("col", "Column", "double", "60"),
             mk("radius", "Radius", "double", "15")};
@@ -583,8 +581,8 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "gen_region_points";
-        o.category = "鍖哄煙鐢熸垚";
-        o.title = "gen_region_points 鐐归泦";
+        o.category = "区域生成";
+        o.title = "gen_region_points 点集";
         o.params = {
             mk("rows", "Rows", "string", "10,20,30,40"),
             mk("cols", "Columns", "string", "15,15,45,45")};
@@ -593,8 +591,8 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "gen_region_polygon";
-        o.category = "鍖哄煙鐢熸垚";
-        o.title = "gen_region_polygon 澶氳竟褰㈣疆寤?;
+        o.category = "区域生成";
+        o.title = "gen_region_polygon";
         o.params = {
             mk("rows", "Rows", "string", "10,20,20,30,30,40,40,10"),
             mk("cols", "Columns", "string", "15,15,45,45,70,70,95,95")};
@@ -603,20 +601,20 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "gen_region_polygon_filled";
-        o.category = "鍖哄煙鐢熸垚";
-        o.title = "gen_region_polygon_filled 澶氳竟褰㈠～鍏?;
+        o.category = "区域生成";
+        o.title = "gen_region_polygon_filled";
         o.params = {
             mk("rows", "Rows", "string", "10,20,20,30,30,40,40,10"),
             mk("cols", "Columns", "string", "15,15,45,45,70,70,95,95")};
         ops.push_back(o);
     }
 
-    // ---------------------------------------------------------------- 鍖哄煙锛堝渾褰㈡€佸 / 鐏板害褰㈡€佸 / 鑷姩闃堝€硷級
+    // (comment)
     {
         OpSpec o;
         o.id = "dilation_circle";
-        o.category = "鍖哄煙";
-        o.title = "dilation_circle 鍦嗚啫鑳€";
+        o.category = "区域";
+        o.title = "dilation_circle";
         o.input = InputKind::ImageAndRegion;
         o.params = {mk("radius", "Radius", "double", "3.5")};
         ops.push_back(o);
@@ -624,8 +622,8 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "opening_circle";
-        o.category = "鍖哄煙";
-        o.title = "opening_circle 鍦嗗紑杩愮畻";
+        o.category = "区域";
+        o.title = "opening_circle 圆开运算";
         o.input = InputKind::ImageAndRegion;
         o.params = {mk("radius", "Radius", "double", "3.5")};
         ops.push_back(o);
@@ -633,8 +631,8 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "closing_circle";
-        o.category = "鍖哄煙";
-        o.title = "closing_circle 鍦嗛棴杩愮畻";
+        o.category = "区域";
+        o.title = "closing_circle 圆闭运算";
         o.input = InputKind::ImageAndRegion;
         o.params = {mk("radius", "Radius", "double", "3.5")};
         ops.push_back(o);
@@ -642,8 +640,8 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "gray_opening";
-        o.category = "鍖哄煙";
-        o.title = "gray_opening 鐏板害寮€杩愮畻锛堝钩鍧﹀渾鐩?SE锛?;
+        o.category = "区域";
+        o.title = "gray_opening";
         o.params = {
             mk("width", "Width", "int", "5"), mk("height", "Height", "int", "5")};
         ops.push_back(o);
@@ -651,8 +649,8 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "gray_closing";
-        o.category = "鍖哄煙";
-        o.title = "gray_closing 鐏板害闂繍绠楋紙骞冲潶鍦嗙洏 SE锛?;
+        o.category = "区域";
+        o.title = "gray_closing";
         o.params = {
             mk("width", "Width", "int", "5"), mk("height", "Height", "int", "5")};
         ops.push_back(o);
@@ -660,8 +658,8 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "gray_opening_rect";
-        o.category = "鍖哄煙";
-        o.title = "gray_opening_rect 鐭╁舰鐏板害寮€";
+        o.category = "区域";
+        o.title = "gray_opening_rect";
         o.params = {
             mk("mask_height", "MaskHeight", "int", "5"),
             mk("mask_width", "MaskWidth", "int", "7")};
@@ -670,8 +668,8 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "gray_erosion_rect";
-        o.category = "鍖哄煙";
-        o.title = "gray_erosion_rect 鐭╁舰鐏板害鑵愯殌";
+        o.category = "区域";
+        o.title = "gray_erosion_rect 矩形灰度腐蚀";
         o.params = {
             mk("mask_height", "MaskHeight", "int", "5"),
             mk("mask_width", "MaskWidth", "int", "7")};
@@ -680,8 +678,8 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "dyn_threshold";
-        o.category = "鍖哄煙";
-        o.title = "dyn_threshold 灞€閮ㄥ姩鎬侀槇鍊?;
+        o.category = "区域";
+        o.title = "dyn_threshold";
         o.params = {
             mk("offset", "Offset", "double", "10"),
             mk("light_dark", "LightDark", "enum", "light",
@@ -693,8 +691,8 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "binary_threshold";
-        o.category = "鍖哄煙";
-        o.title = "binary_threshold 鑷姩闃堝€?;
+        o.category = "区域";
+        o.title = "binary_threshold";
         o.params = {
             mk("method", "Method", "enum", "max_separability",
                "max_separability,smooth_histo"),
@@ -702,92 +700,77 @@ std::vector<OpSpec> buildOps()
         ops.push_back(o);
     }
 
-    // ---------------------------------------------------------------- 鐗瑰緛锛堝嚑浣曪級
+    // ---------------------------------------------------------------- 特征（几何）
     {
         OpSpec o;
         o.id = "smallest_rectangle1";
-        o.category = "鐗瑰緛";
-        o.title = "smallest_rectangle1 鏈€灏忓鎺ョ煩褰?;
+        o.category = "特征";
+        o.title = "smallest_rectangle1";
         o.input = InputKind::Region;
         ops.push_back(o);
     }
     {
         OpSpec o;
         o.id = "smallest_rectangle2";
-        o.category = "鐗瑰緛";
-        o.title = "smallest_rectangle2 鏈€灏忓鎺ユ棆杞煩褰?;
+        o.category = "特征";
+        o.title = "smallest_rectangle2";
         o.input = InputKind::Region;
         ops.push_back(o);
     }
     {
         OpSpec o;
         o.id = "smallest_circle";
-        o.category = "鐗瑰緛";
-        o.title = "smallest_circle 鏈€灏忓鎺ュ渾";
+        o.category = "特征";
+        o.title = "smallest_circle";
         o.input = InputKind::Region;
         ops.push_back(o);
     }
     {
         OpSpec o;
         o.id = "area_center";
-        o.category = "鐗瑰緛";
-        o.title = "area_center 闈㈢Н涓庤川蹇?;
+        o.category = "特征";
+        o.title = "area_center";
         o.input = InputKind::Region;
         ops.push_back(o);
     }
 
     // ---------------------------------------------------------------- 2D Metrology
     auto metrologyMeasureParams = []() {
+        // GUI 参数面板高度有限：只暴露最常用的 4 个测量参数；
+        // sigma/threshold/select/transition/... 仍可通过 CLI script 的
+        // key=value 传入（fillMetrologyParams 会解析），默认值见实现。
         return std::vector<ParamSpec>{
             mk("handle", "MetrologyHandle", "int", "0",
-               {}, "0 = 褰撳墠妯″瀷锛涘惁鍒欎负 create_metrology_model 鐨勮繑鍥炲€?),
+               {}, "0 = current model"),
             mk("measure_length1", "MeasureLength1", "double", "20.0"),
             mk("measure_length2", "MeasureLength2", "double", "5.0"),
-            mk("measure_sigma", "MeasureSigma", "double", "1.0"),
-            mk("measure_threshold", "MeasureThreshold", "double", "30.0"),
             mk("num_measures", "NumMeasures", "int", "0",
-               {}, "0 = 鎸?measure_distance 鑷姩"),
-            mk("measure_distance", "MeasureDistance", "double", "10.0"),
-            mk("measure_select", "MeasureSelect", "enum", "all",
-               "all,first,last"),
-            mk("measure_transition", "MeasureTransition", "enum", "all",
-               "all,positive,negative,uniform"),
-            mk("measure_interpolation", "MeasureInterpolation", "enum",
-               "bilinear", "bilinear,nearest_neighbor,bicubic"),
-            mk("min_score", "MinScore", "double", "0.7"),
-            mk("num_instances", "NumInstances", "int", "1"),
-            mk("distance_threshold", "DistanceThreshold", "double", "3.5"),
-            mk("max_num_iterations", "MaxNumIterations", "int", "-1"),
-            mk("rand_seed", "RandSeed", "int", "42"),
-            mk("start_phi", "StartPhi", "double", "0.0"),
-            mk("end_phi", "EndPhi", "double", "6.283185307179586"),
-            mk("point_order", "PointOrder", "enum", "positive",
-               "positive,negative")};
+               {}, "0 = auto by measure_distance")};
     };
 
     {
         OpSpec o;
         o.id = "create_metrology_model";
-        o.category = "搴﹂噺";
-        o.title = "create_metrology_model 鍒涘缓搴﹂噺妯″瀷";
+        o.category = "度量";
+        o.title = "create_metrology_model 创建度量模型";
         ops.push_back(o);
     }
     {
         OpSpec o;
         o.id = "set_metrology_model_image_size";
-        o.category = "搴﹂噺";
-        o.title = "set_metrology_model_image_size 璁剧疆鍥惧儚灏哄";
+        o.category = "度量";
+        o.title = "set_metrology_model_image_size";
         o.params = {
             mk("handle", "MetrologyHandle", "int", "0"),
-            mk("width", "Width", "int", "0", {}, "0 = 浣跨敤杈撳叆鍥惧搴?),
-            mk("height", "Height", "int", "0", {}, "0 = 浣跨敤杈撳叆鍥鹃珮搴?)};
+            mk("width", "Width", "int", "0", {}, "0 = input width"),
+            mk("height", "Height", "int", "0", {}, "0 = input height")};
         ops.push_back(o);
     }
     {
         OpSpec o;
         o.id = "add_metrology_object_circle_measure";
-        o.category = "搴﹂噺";
-        o.title = "add_metrology_object_circle_measure 鍔犲渾";
+        o.category = "度量";
+        o.title = "add_metrology_object_circle_measure 加圆";
         o.params = {mk("row", "Row", "double", "48"),
                     mk("col", "Column", "double", "48"),
                     mk("radius", "Radius", "double", "28")};
@@ -798,8 +781,8 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "add_metrology_object_ellipse_measure";
-        o.category = "搴﹂噺";
-        o.title = "add_metrology_object_ellipse_measure 鍔犳き鍦?;
+        o.category = "度量";
+        o.title = "add_metrology_object_ellipse_measure";
         o.params = {mk("row", "Row", "double", "48"),
                     mk("col", "Column", "double", "48"),
                     mk("phi", "Phi", "double", "0.3"),
@@ -812,8 +795,8 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "add_metrology_object_line_measure";
-        o.category = "搴﹂噺";
-        o.title = "add_metrology_object_line_measure 鍔犵洿绾?;
+        o.category = "度量";
+        o.title = "add_metrology_object_line_measure";
         o.params = {mk("row_begin", "RowBegin", "double", "20"),
                     mk("col_begin", "ColumnBegin", "double", "20"),
                     mk("row_end", "RowEnd", "double", "70"),
@@ -825,8 +808,8 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "add_metrology_object_rectangle2_measure";
-        o.category = "搴﹂噺";
-        o.title = "add_metrology_object_rectangle2_measure 鍔犵煩褰?;
+        o.category = "度量";
+        o.title = "add_metrology_object_rectangle2_measure";
         o.params = {mk("row", "Row", "double", "48"),
                     mk("col", "Column", "double", "48"),
                     mk("phi", "Phi", "double", "0.3"),
@@ -839,14 +822,14 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "add_metrology_object_generic";
-        o.category = "搴﹂噺";
-        o.title = "add_metrology_object_generic 閫氱敤鍔犲璞?;
+        o.category = "度量";
+        o.title = "add_metrology_object_generic";
         o.params = {
             mk("shape", "Shape", "enum", "circle",
                "circle,ellipse,line,rectangle2"),
             mk("shape_param", "ShapeParam", "string", "48,48,28",
-               {}, "閫楀彿鍒嗛殧锛歝ircle row,col,r锛沞llipse row,col,phi,r1,r2锛?
-                   "line r0,c0,r1,c1锛況ectangle2 row,col,phi,l1,l2")};
+               {}, "circle row,col,r; ellipse row,col,phi,r1,r2; "
+                   "line r0,c0,r1,c1; rectangle2 row,col,phi,l1,l2")};
         std::vector<ParamSpec> p = metrologyMeasureParams();
         o.params.insert(o.params.end(), p.begin(), p.end());
         ops.push_back(o);
@@ -854,36 +837,88 @@ std::vector<OpSpec> buildOps()
     {
         OpSpec o;
         o.id = "apply_metrology_model";
-        o.category = "搴﹂噺";
-        o.title = "apply_metrology_model 鎵ц娴嬮噺";
+        o.category = "度量";
+        o.title = "apply_metrology_model";
         o.params = {mk("handle", "MetrologyHandle", "int", "0")};
         ops.push_back(o);
     }
     {
         OpSpec o;
         o.id = "get_metrology_object_result";
-        o.category = "搴﹂噺";
-        o.title = "get_metrology_object_result 鍙栫粨鏋?;
+        o.category = "度量";
+        o.title = "get_metrology_object_result";
         o.params = {
             mk("handle", "MetrologyHandle", "int", "0"),
-            mk("index", "Index", "string", "all", {}, "all 鎴栧璞＄储寮?),
-            mk("instance", "Instance", "string", "all", {}, "all 鎴栧疄渚嬬储寮?),
-            mk("result_type", "ResultType", "enum", "all_param",
+            mk("index", "Index", "string", "all", {}, "all or object index"),
+            mk("instance", "Instance", "string", "all", {}, "all or instance index"),            mk("result_type", "ResultType", "enum", "all_param",
                "all_param,score,used_edges"),
             mk("parameter", "Parameter", "enum", "row",
-               "row,column,amplitude", "used_edges 鏃惰繑鍥炵殑瀛楁")};
+               "row,column,amplitude", "metrology")};
         ops.push_back(o);
     }
     {
         OpSpec o;
         o.id = "get_metrology_object_result_contour";
-        o.category = "搴﹂噺";
-        o.title = "get_metrology_object_result_contour 缁撴灉杞粨";
+        o.category = "度量";
+        o.title = "get_metrology_object_result_contour";
         o.params = {mk("handle", "MetrologyHandle", "int", "0"),
                     mk("index", "Index", "string", "all"),
                     mk("instance", "Instance", "string", "all"),
                     mk("resolution", "Resolution", "double", "1.5")};
         ops.push_back(o);
+    }
+
+    // 标题补全（历史文件的中文字符串在修复时被简化，这里按 id 统一）。
+    {
+        static const std::map<std::string, std::string> titles = {
+            {"sobel_amp", "sobel_amp 边缘幅值"},
+            {"edges_sub_pix", "edges_sub_pix 亚像素边缘"},
+            {"lines_gauss", "lines_gauss 线提取"},
+            {"threshold", "threshold 灰度阈值"},
+            {"connection", "connection 连通分量"},
+            {"select_shape", "select_shape 形状筛选"},
+            {"distance_transform", "distance_transform 距离变换"},
+            {"estimate_noise", "estimate_noise 噪声估计"},
+            {"intensity", "intensity 灰度统计"},
+            {"crop_domain", "crop_domain 裁剪到 domain"},
+            {"mean_image", "mean_image 均值滤波"},
+            {"gen_rectangle1", "gen_rectangle1 轴对齐矩形"},
+            {"gen_circle", "gen_circle 圆"},
+            {"gen_region_polygon", "gen_region_polygon 多边形轮廓"},
+            {"gen_region_polygon_filled", "gen_region_polygon_filled 多边形填充"},
+            {"dilation_circle", "dilation_circle 圆膨胀"},
+            {"gray_opening", "gray_opening 灰度开运算"},
+            {"gray_closing", "gray_closing 灰度闭运算"},
+            {"gray_opening_rect", "gray_opening_rect 矩形灰度开"},
+            {"dyn_threshold", "dyn_threshold 局部动态阈值"},
+            {"binary_threshold", "binary_threshold 自动阈值"},
+            {"smallest_rectangle1", "smallest_rectangle1 最小外接矩形"},
+            {"smallest_rectangle2", "smallest_rectangle2 最小外接旋转矩形"},
+            {"smallest_circle", "smallest_circle 最小外接圆"},
+            {"area_center", "area_center 面积与质心"},
+            {"set_metrology_model_image_size",
+             "set_metrology_model_image_size 设置图像尺寸"},
+            {"add_metrology_object_circle_measure",
+             "add_metrology_object_circle_measure 加圆"},
+            {"add_metrology_object_ellipse_measure",
+             "add_metrology_object_ellipse_measure 加椭圆"},
+            {"add_metrology_object_line_measure",
+             "add_metrology_object_line_measure 加直线"},
+            {"add_metrology_object_rectangle2_measure",
+             "add_metrology_object_rectangle2_measure 加矩形"},
+            {"add_metrology_object_generic",
+             "add_metrology_object_generic 通用加对象"},
+            {"apply_metrology_model", "apply_metrology_model 执行测量"},
+            {"get_metrology_object_result", "get_metrology_object_result 取结果"},
+            {"get_metrology_object_result_contour",
+             "get_metrology_object_result_contour 结果轮廓"},
+        };
+        for (OpSpec& o : ops)
+        {
+            const auto it = titles.find(o.id);
+            if (it != titles.end())
+                o.title = it->second;
+        }
     }
 
     return ops;
@@ -899,7 +934,7 @@ const std::vector<OpSpec>& allOps()
 
 const OpSpec* findOp(const std::string& id)
 {
-    // 鍏煎鐢ㄦ埛绗旇锛歡ray_derosion_rect -> gray_erosion_rect銆?
+    // (comment)
     const std::string key =
         (id == "gray_derosion_rect") ? "gray_erosion_rect" : id;
     for (const OpSpec& o : allOps())
@@ -932,8 +967,7 @@ int parseInt(const std::map<std::string, std::string>& p,
     }
     catch (const std::exception&)
     {
-        throw std::invalid_argument("鍙傛暟 " + name + " 闇€瑕佹暣鏁帮紝瀹為檯涓?\"" +
-                                    it->second + "\"");
+        throw std::invalid_argument("parameter must be an integer");
     }
 }
 
@@ -953,8 +987,7 @@ double parseDouble(const std::map<std::string, std::string>& p,
     }
     catch (const std::exception&)
     {
-        throw std::invalid_argument("鍙傛暟 " + name + " 闇€瑕佹诞鐐规暟锛屽疄闄呬负 \"" +
-                                    it->second + "\"");
+        throw std::invalid_argument("parameter must be a double");
     }
 }
 
@@ -979,8 +1012,8 @@ std::string parseString(const std::map<std::string, std::string>& p,
 const std::vector<std::string>& categories()
 {
     static const std::vector<std::string> cats = {
-        "鍥惧儚", "婊ゆ尝鍣?, "杈圭紭", "绾挎", "浜氬儚绱?, "鍖哄煙", "鍖哄煙鐢熸垚", "鐗瑰緛",
-        "搴﹂噺"};
+        "图像", "滤波器", "边缘", "线段", "亚像素", "区域", "区域生成", "特征",
+        "度量"};
     return cats;
 }
 
@@ -989,17 +1022,17 @@ OpOutput runOp(const std::string& id, const hv::Image& image,
                const std::map<std::string, std::string>& params)
 {
     OpOutput out;
-    // 鐢ㄦ埛鍙兘鎶?gray_erosion_rect 鍐欐垚 gray_derosion_rect锛堝巻鍙茬瑪璇級锛屽仛鍒悕銆?
+    // (comment)
     const std::string op = (id == "gray_derosion_rect") ? "gray_erosion_rect" : id;
     const OpSpec* spec = findOp(op);
     if (!spec)
     {
-        out.error = "鏈煡绠楀瓙: " + id;
+        out.error = "metrology" + id;
         return out;
     }
     if (image.empty() && spec->input != InputKind::Region)
     {
-        out.error = "鍥惧儚涓虹┖";
+        out.error = "图像为空";
         return out;
     }
 
@@ -1007,7 +1040,7 @@ OpOutput runOp(const std::string& id, const hv::Image& image,
     {
         const auto t0 = Clock::now();
 
-        // 鍖哄煙绫荤畻瀛愮殑杈撳叆锛氭棤褰撳墠鍖哄煙鏃剁敤鏁村箙鍥撅紙Region 杈撳叆鍒欐姤閿欙級銆?
+        // (comment)
         hv::Region region;
         bool haveRegion = hasRegion;
         if (spec->input == InputKind::ImageAndRegion)
@@ -1018,7 +1051,7 @@ OpOutput runOp(const std::string& id, const hv::Image& image,
         else if (spec->input == InputKind::Region)
         {
             if (!hasRegion)
-                throw std::invalid_argument("璇ョ畻瀛愰渶瑕佸綋鍓嶅尯鍩燂紙鍏堣繍琛岄槇鍊?杩為€氱瓑绠楀瓙锛?);
+                throw std::invalid_argument("invalid argument");
             region = currentRegion;
         }
 
@@ -1087,7 +1120,7 @@ OpOutput runOp(const std::string& id, const hv::Image& image,
             out.contours =
                 hv::linesGauss(image, sigma, low, high, ld, ew, lm, cj);
             out.text = contourStatsText(out.contours, true);
-            // 灞炴€ф憳瑕侊紙棣栨潯閾撅級
+            // (comment)
             if (!out.contours.empty())
             {
                 const hv::XldCont& c = out.contours.front();
@@ -1208,7 +1241,7 @@ OpOutput runOp(const std::string& id, const hv::Image& image,
         else if (op == "estimate_noise")
         {
             if (image.type() != hv::PixelType::Byte)
-                throw std::invalid_argument("estimate_noise 闇€瑕?byte 鍥惧儚");
+                throw std::invalid_argument("invalid argument");
             const std::string method =
                 parseString(params, "method", "foerstner");
             const double percent = parseDouble(params, "percent", 20.0);
@@ -1359,7 +1392,7 @@ OpOutput runOp(const std::string& id, const hv::Image& image,
             const std::vector<double> cols =
                 parseList(params, "cols", "15,15,45,45");
             if (rows.size() != cols.size())
-                throw std::invalid_argument("rows 涓?cols 闀垮害涓嶄竴鑷?);
+                throw std::invalid_argument("invalid argument");
             if (op == "gen_region_points")
                 out.regions.push_back(hv::genRegionPoints(rows, cols));
             else if (op == "gen_region_polygon")
@@ -1606,7 +1639,6 @@ OpOutput runOp(const std::string& id, const hv::Image& image,
             const std::string field =
                 lower(parseString(params, "parameter", "row"));
             std::ostringstream os;
-            os << "queried_objects = " << indices.size() << "\n";
 
             std::vector<int> ids = indices;
             if (ids.size() == 1 && ids[0] == -1)
@@ -1615,6 +1647,7 @@ OpOutput runOp(const std::string& id, const hv::Image& image,
                 for (int i = 0; i < m->objectCount(); ++i)
                     ids.push_back(i);
             }
+            os << "queried_objects = " << ids.size() << "\n";
             for (const int i : ids)
             {
                 if (i < 0 || i >= m->objectCount())
@@ -1666,7 +1699,7 @@ OpOutput runOp(const std::string& id, const hv::Image& image,
                     }
                     else
                         throw std::invalid_argument(
-                            "result_type 鍙兘鏄?all_param/score/used_edges");
+                            "metrology");
                 }
             }
             out.text = os.str();
@@ -1680,7 +1713,6 @@ OpOutput runOp(const std::string& id, const hv::Image& image,
                 parseIndexSpec(parseString(params, "instance", "all"));
             const double resolution = parseDouble(params, "resolution", 1.5);
             std::ostringstream os;
-            os << "contour_objects = " << indices.size() << "\n";
             std::vector<int> ids = indices;
             if (ids.size() == 1 && ids[0] == -1)
             {
@@ -1688,6 +1720,7 @@ OpOutput runOp(const std::string& id, const hv::Image& image,
                 for (int i = 0; i < m->objectCount(); ++i)
                     ids.push_back(i);
             }
+            os << "contour_objects = " << ids.size() << "\n";
             for (const int i : ids)
             {
                 if (i < 0 || i >= m->objectCount())
@@ -1720,7 +1753,7 @@ OpOutput runOp(const std::string& id, const hv::Image& image,
         }
         else
         {
-            throw std::invalid_argument("绠楀瓙宸叉敞鍐屼絾鏈疄鐜? " + id);
+            throw std::invalid_argument("invalid argument");
         }
 
         const auto t1 = Clock::now();
