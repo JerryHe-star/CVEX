@@ -96,6 +96,24 @@ build\bin\Release\vision_gui.exe --selftest
 | 度量 | `apply_metrology_model` | Handle（0 = 当前模型） |
 | 度量 | `get_metrology_object_result` | Handle、Index、Instance、ResultType、Parameter |
 | 度量 | `get_metrology_object_result_contour` | Handle、Index、Instance、Resolution |
+| 度量 | `gen_measure_rectangle2` | Row/Column/Phi/Length1/Length2、Width/Height、Interpolation |
+| 度量 | `measure_pos` | Handle、Sigma、Threshold、Transition、Select |
+| 度量 | `measure_pairs` | Handle、Sigma、Threshold、Transition（含 `*_strongest`）、Select |
+| 度量 | `close_measure` | Handle |
+| 度量 | `set_fuzzy_measure` | Handle、SetType、Function（`x,y,x,y,...`） |
+| 度量 | `set_fuzzy_measure_norm_pair` | Handle、PairSize、SetType、Function |
+| 度量 | `reset_fuzzy_measure` | Handle、SetType |
+| 度量 | `fuzzy_measure_pos` | Handle、Sigma、AmpThresh、FuzzyThresh、Transition |
+| 度量 | `fuzzy_measure_pairs` | Handle、Sigma、AmpThresh、FuzzyThresh、Transition |
+| 度量 | `fuzzy_measure_pairing` | Handle、Sigma、AmpThresh、FuzzyThresh、Transition、Pairing、NumPairs |
+
+> 1D 测量算子（`gen_measure_rectangle2` / `measure_pos` / `measure_pairs` /
+> `close_measure`，以及 `set_fuzzy_measure*` / `reset_fuzzy_measure` /
+> `fuzzy_measure_*`）与 HALCON 1D Measuring 接口一致：`gen` 创建对象并设为
+> 当前 handle，后续算子默认 `handle=0` 使用它。用 `measure_pairs` 或
+> `fuzzy_measure_pairs` 可以在一个矩形 ROI 内一次拿到一根粗线的两条边缘
+> （`pair[i]`）与宽度（`IntraDistance`）。详见
+> [METROLOGY.md](METROLOGY.md) §3.5、§3.6。
 
 > Metrology 的 `measure_sigma`、`measure_threshold`、`measure_distance`、
 > `measure_select`、`measure_transition`、`measure_interpolation`、

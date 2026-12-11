@@ -12,7 +12,8 @@
 `metrology`）、`vision_tests region` `REGION PASS all`、
 `vision_tests simple` 55/55、`vision_tests metrology` 0 失败、
 `matchTest --selftest` 0 失败、`vision_ops`/`vision_gui` selftest 0 失败；
-算子注册表 19→52（2026-12-07 简单算子批次 + 2026-12-08 2D Metrology 批次）。
+算子注册表 19→62（2026-12-07 简单算子批次 + 2026-12-08 2D Metrology 批次
++ 2026-12-10 1D 测量/模糊测量批次）。
 
 ---
 

@@ -299,6 +299,436 @@ int validationTest()
     return fails;
 }
 
+// 1D 测量算子：合成暗带/亮带图，与 HALCON 20.11 的 measure_pos /
+// measure_pairs 输出对拍（真值由 apps/probe/probe_measure2.exe 得到）。
+int measureOpsTest()
+{
+    const int w = 200, h = 100;
+    hv::Image img = hv::Image::create(hv::PixelType::Byte, w, h);
+    cv::Mat& pix = img.plane0();
+    pix.setTo(200);
+    auto fillRows = [&](int r0, int r1, int value) {
+        for (int r = r0; r <= r1; ++r)
+            for (int c = 0; c < w; ++c)
+                pix.at<uint8_t>(r, c) = uint8_t(value);
+    };
+    fillRows(20, 24, 40); // 暗带
+    fillRows(40, 42, 40); // 暗带
+    fillRows(50, 70, 40); // 暗块
+    fillRows(56, 62, 200); // 暗块里的亮带
+
+    int fails = 0;
+    hv::MeasureStore::instance().clear();
+    const int handle = hv::genMeasureRectangle2(
+        50, 100, 1.5707963267948966, 45, 5, w, h,
+        hv::MetrologyInterpolation::Bilinear);
+    if (handle <= 0 ||
+        hv::MeasureStore::instance().current() != handle)
+    {
+        std::printf("FAIL measure: gen handle\n");
+        return 1;
+    }
+
+    auto checkRow = [&](const char* what, double got, double expected) {
+        if (std::fabs(got - expected) > 0.1)
+        {
+            std::printf("FAIL measure %s: %.4f expected %.4f\n", what, got,
+                        expected);
+            return 1;
+        }
+        return 0;
+    };
+
+    // measure_pos：8 条边缘 + 7 个距离。
+    {
+        const hv::MeasurePosResult pos =
+            hv::measurePos(img, handle, 1.5, 20,
+                           hv::MetrologyTransition::All, hv::MetrologySelect::All);
+        if (pos.edges.size() != 8 || pos.distance.size() != 7)
+        {
+            std::printf("FAIL measure_pos counts: %zu / %zu\n",
+                        pos.edges.size(), pos.distance.size());
+            ++fails;
+        }
+        else
+        {
+            const double rows[8] = {70.500946, 62.4998512, 55.503521,
+                                    49.4965019, 42.8909683, 39.1084328,
+                                    24.5274048, 19.4694214};
+            const double dist[7] = {8.00109482, 6.99633026, 6.00701904,
+                                    6.6055336, 3.78253555, 14.581028,
+                                    5.0579834};
+            for (int i = 0; i < 8; ++i)
+                fails += checkRow("pos row", pos.edges[size_t(i)].row, rows[i]);
+            for (int i = 0; i < 7; ++i)
+                fails += checkRow("pos distance", pos.distance[size_t(i)],
+                                  dist[i]);
+        }
+    }
+
+    // measure_pairs：暗带 4 对，亮带 3 对。
+    {
+        const hv::MeasurePairsResult neg = hv::measurePairs(
+            img, handle, 1.5, 20, "negative", hv::MetrologySelect::All);
+        if (neg.first.size() != 4 || neg.second.size() != 4 ||
+            neg.intraDistance.size() != 4 || neg.interDistance.size() != 3)
+        {
+            std::printf("FAIL measure_pairs negative counts\n");
+            ++fails;
+        }
+        else
+        {
+            const double first[4] = {70.500946, 55.503521, 42.8909683,
+                                     24.5274048};
+            const double second[4] = {62.4998512, 49.4965019, 39.1084328,
+                                      19.4694214};
+            const double intra[4] = {8.00109482, 6.00701904, 3.78253555,
+                                     5.0579834};
+            const double inter[3] = {6.99633026, 6.6055336, 14.581028};
+            for (int i = 0; i < 4; ++i)
+            {
+                fails += checkRow("pair first", neg.first[size_t(i)].row,
+                                  first[i]);
+                fails += checkRow("pair second", neg.second[size_t(i)].row,
+                                  second[i]);
+                fails += checkRow("pair intra", neg.intraDistance[size_t(i)],
+                                  intra[i]);
+            }
+            for (int i = 0; i < 3; ++i)
+                fails += checkRow("pair inter", neg.interDistance[size_t(i)],
+                                  inter[i]);
+        }
+
+        const hv::MeasurePairsResult posp = hv::measurePairs(
+            img, handle, 1.5, 20, "positive", hv::MetrologySelect::All);
+        if (posp.first.size() != 3)
+        {
+            std::printf("FAIL measure_pairs positive count: %zu\n",
+                        posp.first.size());
+            ++fails;
+        }
+        else
+        {
+            const double first[3] = {62.4998512, 49.4965019, 39.1084328};
+            for (int i = 0; i < 3; ++i)
+                fails += checkRow("positive first",
+                                  posp.first[size_t(i)].row, first[i]);
+        }
+    }
+
+    // select=first/last 作用在边缘/对上。
+    {
+        const hv::MeasurePosResult f =
+            hv::measurePos(img, handle, 1.5, 20,
+                           hv::MetrologyTransition::All, hv::MetrologySelect::First);
+        if (f.edges.size() != 1 || !f.distance.empty())
+        {
+            std::printf("FAIL measure_pos select first\n");
+            ++fails;
+        }
+        else
+            fails += checkRow("pos first", f.edges[0].row, 70.500946);
+
+        const hv::MeasurePairsResult l =
+            hv::measurePairs(img, handle, 1.5, 20, "negative",
+                             hv::MetrologySelect::Last);
+        if (l.first.size() != 1 || !l.interDistance.empty())
+        {
+            std::printf("FAIL measure_pairs select last\n");
+            ++fails;
+        }
+        else
+            fails += checkRow("pair last", l.first[0].row, 24.5274048);
+    }
+
+    // 图像尺寸必须与 gen 时一致。
+    {
+        hv::Image other = hv::Image::create(hv::PixelType::Byte, w - 10, h);
+        bool threw = false;
+        try
+        {
+            hv::measurePos(other, handle, 1.5, 20,
+                           hv::MetrologyTransition::All, hv::MetrologySelect::All);
+        }
+        catch (const std::invalid_argument&)
+        {
+            threw = true;
+        }
+        if (!threw)
+        {
+            std::printf("FAIL measure: accepted mismatched image size\n");
+            ++fails;
+        }
+    }
+
+    // 任意角度：第 2 次调用起使用预计算采样表，结果须与通用路径一致。
+    {
+        const int hr = hv::genMeasureRectangle2(
+            50, 100, 1.8707963267948966, 45, 5, w, h,
+            hv::MetrologyInterpolation::Bilinear);
+        const hv::MeasurePosResult a = hv::measurePos(
+            img, hr, 1.5, 20, hv::MetrologyTransition::All,
+            hv::MetrologySelect::All);
+        const hv::MeasurePosResult b = hv::measurePos(
+            img, hr, 1.5, 20, hv::MetrologyTransition::All,
+            hv::MetrologySelect::All);
+        if (a.edges.size() != b.edges.size() || a.edges.empty())
+        {
+            std::printf("FAIL measure plan: count mismatch %zu/%zu\n",
+                        a.edges.size(), b.edges.size());
+            ++fails;
+        }
+        else
+        {
+            for (size_t i = 0; i < a.edges.size(); ++i)
+                if (std::fabs(a.edges[i].row - b.edges[i].row) > 0.01 ||
+                    std::fabs(a.edges[i].column - b.edges[i].column) > 0.01)
+                {
+                    std::printf("FAIL measure plan: point %zu differs\n", i);
+                    ++fails;
+                    break;
+                }
+        }
+        const hv::MeasureObject* mo = hv::MeasureStore::instance().get(hr);
+        if (!mo || !mo->plan || !mo->plan->valid)
+        {
+            std::printf("FAIL measure plan: not built\n");
+            ++fails;
+        }
+        hv::closeMeasure(hr);
+    }
+    // 近轴角度走快速路径，不建表。
+    {
+        const int hn = hv::genMeasureRectangle2(
+            50, 100, 1.5707963267948966, 45, 5, w, h,
+            hv::MetrologyInterpolation::Bilinear);
+        hv::measurePos(img, hn, 1.5, 20, hv::MetrologyTransition::All,
+                       hv::MetrologySelect::All);
+        hv::measurePos(img, hn, 1.5, 20, hv::MetrologyTransition::All,
+                       hv::MetrologySelect::All);
+        const hv::MeasureObject* mo = hv::MeasureStore::instance().get(hn);
+        if (mo && mo->plan)
+        {
+            std::printf("FAIL measure plan: built for axis-like angle\n");
+            ++fails;
+        }
+        hv::closeMeasure(hn);
+    }
+
+    // close_measure 之后 handle 失效。
+    if (!hv::closeMeasure(handle))
+    {
+        std::printf("FAIL measure: close\n");
+        ++fails;
+    }
+    bool threw = false;
+    try
+    {
+        hv::measurePos(img, handle, 1.5, 20, hv::MetrologyTransition::All,
+                       hv::MetrologySelect::All);
+    }
+    catch (const std::invalid_argument&)
+    {
+        threw = true;
+    }
+    if (!threw)
+    {
+        std::printf("FAIL measure: closed handle still usable\n");
+        ++fails;
+    }
+    return fails;
+}
+
+// 模糊测量：与 HALCON 20.11 fuzzy_measure_* 探针对拍。
+int fuzzyMeasureTest()
+{
+    const int w = 200, h = 100;
+    auto makeImage = [&](const std::vector<std::array<int, 3>>& rows) {
+        hv::Image img = hv::Image::create(hv::PixelType::Byte, w, h);
+        cv::Mat& pix = img.plane0();
+        pix.setTo(200);
+        for (const auto& rv : rows)
+            for (int r = rv[0]; r <= rv[1]; ++r)
+                for (int c = 0; c < w; ++c)
+                    pix.at<uint8_t>(r, c) = uint8_t(rv[2]);
+        return img;
+    };
+    // 4 条对比度不同的边缘（row 89.5/79.5/69.5/59.5）。
+    const hv::Image steps = makeImage({{80, 89, 100}, {70, 79, 150}, {60, 69, 30}});
+    // 4 根暗带（20-24、40-42、50-70，其中 56-62 为亮带）-> 8 条边缘。
+    const hv::Image bands =
+        makeImage({{20, 24, 40}, {40, 42, 40}, {50, 70, 40}, {56, 62, 200}});
+
+    int fails = 0;
+    auto checkNear = [&](const char* what, double got, double expected,
+                         double tol) {
+        if (std::fabs(got - expected) > tol)
+        {
+            std::printf("FAIL fuzzy %s: %.5f expected %.5f\n", what, got,
+                        expected);
+            return 1;
+        }
+        return 0;
+    };
+    auto checkScores = [&](const hv::FuzzyMeasurePosResult& r,
+                           const double* expected, int n, double tol) {
+        int f = 0;
+        if (int(r.fuzzyScore.size()) != n)
+            return 1;
+        for (int i = 0; i < n; ++i)
+            f += checkNear("score", r.fuzzyScore[size_t(i)], expected[i], tol);
+        return f;
+    };
+
+    hv::MeasureStore::instance().clear();
+    const int hs = hv::genMeasureRectangle2(
+        50, 100, 1.5707963267948966, 45, 3, w, h,
+        hv::MetrologyInterpolation::Bilinear);
+
+    // position / position_center / position_end（HALCON 真值）。
+    {
+        hv::setFuzzyMeasure(hs, "position", {-90, 90}, {0, 1});
+        const double expPos[4] = {0.530545, 0.586105, 0.641662, 0.697222};
+        fails += checkScores(hv::fuzzyMeasurePos(steps, hs, 1.5, 20, 0,
+                                                 hv::MetrologyTransition::All),
+                             expPos, 4, 1e-3);
+        hv::resetFuzzyMeasure(hs, "position");
+
+        hv::setFuzzyMeasure(hs, "position_center", {-90, 90}, {0, 1});
+        const double expCenter[4] = {0.277767, 0.333327, 0.388884, 0.444444};
+        fails += checkScores(hv::fuzzyMeasurePos(steps, hs, 1.5, 20, 0,
+                                                 hv::MetrologyTransition::All),
+                             expCenter, 4, 1e-3);
+        hv::resetFuzzyMeasure(hs, "position_center");
+
+        hv::setFuzzyMeasure(hs, "position_end", {-90, 90}, {0, 1});
+        const double expEnd[4] = {0.024989, 0.080550, 0.136106, 0.191667};
+        fails += checkScores(hv::fuzzyMeasurePos(steps, hs, 1.5, 20, 0,
+                                                 hv::MetrologyTransition::All),
+                             expEnd, 4, 1e-3);
+        hv::resetFuzzyMeasure(hs, "position_end");
+    }
+
+    // contrast + FuzzyThresh：0.6 滤掉对比度 50 的边缘 -> 3 条，距离 20/10。
+    {
+        hv::setFuzzyMeasure(hs, "contrast", {0, 25, 50, 100, 255},
+                            {0, 0.25, 0.5, 1, 1});
+        const hv::FuzzyMeasurePosResult r = hv::fuzzyMeasurePos(
+            steps, hs, 1.5, 20, 0.6, hv::MetrologyTransition::All);
+        if (r.edges.size() != 3 || r.distance.size() != 2)
+        {
+            std::printf("FAIL fuzzy contrast counts\n");
+            ++fails;
+        }
+        else
+        {
+            fails += checkNear("contrast d0", r.distance[0], 20.001, 0.05);
+            fails += checkNear("contrast d1", r.distance[1], 10.001, 0.05);
+            fails += checkNear("contrast s0", r.fuzzyScore[0], 0.987, 0.03);
+            fails += checkNear("contrast s1", r.fuzzyScore[1], 1.0, 0.03);
+        }
+        // 同类型再设置一次 = 替换（这里全部权重 0）。
+        hv::setFuzzyMeasure(hs, "contrast", {0, 1}, {0, 0});
+        const hv::FuzzyMeasurePosResult r0 = hv::fuzzyMeasurePos(
+            steps, hs, 1.5, 20, 0, hv::MetrologyTransition::All);
+        if (r0.edges.size() != 4)
+        {
+            std::printf("FAIL fuzzy contrast replace\n");
+            ++fails;
+        }
+        hv::resetFuzzyMeasure(hs, "contrast");
+        hv::closeMeasure(hs);
+    }
+
+    const int hb = hv::genMeasureRectangle2(
+        50, 100, 1.5707963267948966, 45, 5, w, h,
+        hv::MetrologyInterpolation::Bilinear);
+
+    // size 函数：贪心配对选中 (70.5,49.5) 与 (42.9,19.5) 两对。
+    {
+        hv::setFuzzyMeasure(hb, "size", {0, 10, 20, 40}, {0, 0.5, 1, 0});
+        const hv::FuzzyMeasurePairsResult r =
+            hv::fuzzyMeasurePairs(bands, hb, 1.5, 20, 0, "negative");
+        if (r.first.size() != 2)
+        {
+            std::printf("FAIL fuzzy pairs size count %zu\n", r.first.size());
+            ++fails;
+        }
+        else
+        {
+            fails += checkNear("pair0 first", r.first[0].row, 70.5009, 0.1);
+            fails += checkNear("pair0 second", r.second[0].row, 49.4965, 0.1);
+            fails += checkNear("pair0 score", r.fuzzyScore[0], 0.94978, 0.01);
+            fails += checkNear("pair0 intra", r.intraDistance[0], 21.0044,
+                               0.05);
+            fails += checkNear("pair1 first", r.first[1].row, 42.8910, 0.1);
+            fails += checkNear("pair1 second", r.second[1].row, 19.4694, 0.1);
+            fails += checkNear("pair1 score", r.fuzzyScore[1], 0.82892, 0.01);
+            fails += checkNear("pair1 intra", r.intraDistance[1], 23.4215,
+                               0.05);
+            fails += checkNear("pair0 center", r.centerRow[0], 59.9987, 0.1);
+        }
+
+        // pairing：NumPairs=0 返回全部 10 个候选，NumPairs=2 取前二。
+        const hv::FuzzyMeasurePairingResult all = hv::fuzzyMeasurePairing(
+            bands, hb, 1.5, 20, 0, "negative", "no_restriction", 0);
+        if (all.first.size() != 10)
+        {
+            std::printf("FAIL fuzzy pairing all count %zu\n", all.first.size());
+            ++fails;
+        }
+        const hv::FuzzyMeasurePairingResult top = hv::fuzzyMeasurePairing(
+            bands, hb, 1.5, 20, 0, "negative", "no_restriction", 2);
+        if (top.first.size() != 2)
+        {
+            std::printf("FAIL fuzzy pairing top count %zu\n", top.first.size());
+            ++fails;
+        }
+        else
+        {
+            fails += checkNear("pairing top0", top.fuzzyScore[0], 0.94978,
+                               0.01);
+            fails += checkNear("pairing top1", top.fuzzyScore[1], 0.82892,
+                               0.01);
+        }
+
+        // 归一化 size（PairSize=8，三角函数）。
+        hv::resetFuzzyMeasure(hb, "size");
+        hv::setFuzzyMeasureNormPair(hb, 8, "size", {0.7, 1, 1.3}, {0, 1, 0});
+        const hv::FuzzyMeasurePairsResult nr =
+            hv::fuzzyMeasurePairs(bands, hb, 1.5, 20, 0, "negative");
+        if (nr.first.size() != 4)
+        {
+            std::printf("FAIL fuzzy norm size count %zu\n", nr.first.size());
+            ++fails;
+        }
+        else
+        {
+            fails += checkNear("norm0 score", nr.fuzzyScore[0], 0.99954, 0.01);
+            fails += checkNear("norm1 score", nr.fuzzyScore[1], 0.16959, 0.01);
+            fails += checkNear("norm1 intra", nr.intraDistance[1], 6.0070,
+                               0.05);
+        }
+        hv::resetFuzzyMeasure(hb, "size");
+
+        // 没有模糊函数时退化为相邻配对，分数为 1。
+        const hv::FuzzyMeasurePairsResult adj =
+            hv::fuzzyMeasurePairs(bands, hb, 1.5, 20, 0, "negative");
+        if (adj.first.size() != 4)
+        {
+            std::printf("FAIL fuzzy pairs no set count %zu\n",
+                        adj.first.size());
+            ++fails;
+        }
+        else
+            fails += checkNear("no set score", adj.fuzzyScore[0], 1.0, 1e-9);
+        hv::closeMeasure(hb);
+    }
+
+    hv::MeasureStore::instance().clear();
+    return fails;
+}
+
 } // namespace
 
 int runMetrologyTest(int argc, char** argv)
@@ -325,6 +755,8 @@ int runMetrologyTest(int argc, char** argv)
     fails += validationTest();
     fails += defaultCountTest();
     fails += genericTest();
+    fails += measureOpsTest();
+    fails += fuzzyMeasureTest();
     std::printf("metrology: %d failure(s)\n", fails);
     return fails ? 1 : 0;
 }

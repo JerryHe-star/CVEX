@@ -249,4 +249,184 @@ private:
     int nextHandle_ = 1;
 };
 
+// ---------------------------------------------------------------- 1D Measuring
+//
+// HALCON 1D 测量算子复刻：
+//   gen_measure_rectangle2 / measure_pos / measure_pairs / close_measure
+// 测量对象只保存 ROI、图像尺寸与插值方式；剖面/亚像素边缘与 metrology 共用
+// 同一套代码（包括把 ROI 中心取整到像素网格的行为）。
+//
+// 与 HALCON 的 tuple 语义一致：measure_pos 的 Distance 比边缘少一个
+// （Distance[i] = Edge[i+1] - Edge[i]），measure_pairs 的 InterDistance
+// 比对数少一个（InterDistance[i] = First[i+1] - Second[i]）。
+
+/// 模糊集合（HALCON set_fuzzy_measure 的 function_1d）：分段线性，
+/// x 升序、y ∈ [0,1]，区间外按端点值常量延伸。
+struct FuzzySet
+{
+    std::string type;
+    std::vector<double> x;
+    std::vector<double> y;
+    double pairSize = 0.0; // > 0：归一化 pair 函数（x 除以 pairSize）
+};
+
+/// 采样计划条目：4 邻域线性索引 + 4 个双线性权重（255 定点，和 = 65025）。
+struct MeasurePlanEntry
+{
+    int32_t idx = 0;
+    uint16_t w00 = 0, w01 = 0, w10 = 0, w11 = 0;
+};
+
+/// measure 对象的预计算采样表：只在 Byte 图、双线性、且所有采样点都在
+/// 图像内部时生成；用于任意角度 ROI 的第二次及以后的 measure 调用。
+struct MeasureSamplingPlan
+{
+    int width = 0;
+    int height = 0;
+    int half1 = 0;
+    int half2 = 0;
+    bool valid = false;
+    std::vector<MeasurePlanEntry> entries;
+};
+
+struct MeasureObject
+{
+    double row = 0.0;
+    double column = 0.0;
+    double phi = 0.0;
+    double length1 = 0.0; // 沿 Phi 的半长（剖面方向）
+    double length2 = 0.0; // 垂直 Phi 的半宽（切片平均方向）
+    int width = 0;
+    int height = 0;
+    MetrologyInterpolation interpolation = MetrologyInterpolation::Bilinear;
+
+    /// set_fuzzy_measure / set_fuzzy_measure_norm_pair 定义的分段线性函数。
+    std::vector<FuzzySet> fuzzySets;
+
+    // 采样表缓存（懒构建：同一 handle 的第 2 次 measure 才开始建）。
+    std::shared_ptr<MeasureSamplingPlan> plan;
+    bool planTried = false;
+    int measureCount = 0;
+};
+
+struct MeasurePosResult
+{
+    std::vector<MetrologyEdge> edges;
+    std::vector<double> distance; // size = edges.size()-1
+};
+
+struct MeasurePairsResult
+{
+    std::vector<MetrologyEdge> first;
+    std::vector<MetrologyEdge> second;
+    std::vector<double> intraDistance; // size = first.size()
+    std::vector<double> interDistance; // size = first.size()-1
+};
+
+/// 全局 measure handle 表（HALCON handle 语义；0 = 当前对象）。
+class MeasureStore
+{
+public:
+    static MeasureStore& instance();
+
+    int create(const MeasureObject& object); // 返回新 handle（从 1 开始）
+    const MeasureObject* get(int handle) const;
+    MeasureObject* get(int handle);
+    bool remove(int handle);
+
+    int current() const noexcept { return current_; }
+    void setCurrent(int handle) noexcept { current_ = handle; }
+
+    void clear();
+
+private:
+    MeasureStore() = default;
+    std::vector<MeasureObject> objects_;
+    std::vector<int> handles_;
+    int current_ = 0;
+    int nextHandle_ = 1;
+};
+
+/// gen_measure_rectangle2：创建测量对象；row/column 内部按 HALCON 取整。
+int genMeasureRectangle2(double row, double column, double phi, double length1,
+                         double length2, int width, int height,
+                         MetrologyInterpolation interpolation);
+
+/// measure_pos；select = first/last 时只保留一个边缘（Distance 为空）。
+MeasurePosResult measurePos(const Image& image, int handle, double sigma,
+                            double threshold, MetrologyTransition transition,
+                            MetrologySelect select);
+
+/// measure_pairs；transition = all/positive/negative（可带 _strongest）。
+MeasurePairsResult measurePairs(const Image& image, int handle, double sigma,
+                                double threshold, const std::string& transition,
+                                MetrologySelect select);
+
+/// close_measure：删除测量对象；返回是否删除成功。
+bool closeMeasure(int handle);
+
+// ---------------------------------------------------------------- fuzzy measuring
+//
+// HALCON fuzzy_measure_pos / fuzzy_measure_pairs / fuzzy_measure_pairing：
+// 在 measure_* 的基础上用模糊函数评价边缘/边缘对，按 FuzzyThresh 过滤。
+// 评分 = 所有已定义集合权重的几何平均；contrast/position 用于边缘时，对
+// pair 取两边缘权重的几何平均；size/gray/position_pair* 只用于 pair。
+
+struct FuzzyMeasurePosResult
+{
+    std::vector<MetrologyEdge> edges;
+    std::vector<double> fuzzyScore;
+    std::vector<double> distance; // size = edges.size()-1
+};
+
+struct FuzzyMeasurePairsResult
+{
+    std::vector<MetrologyEdge> first;
+    std::vector<MetrologyEdge> second;
+    std::vector<double> centerRow;
+    std::vector<double> centerColumn;
+    std::vector<double> fuzzyScore;
+    std::vector<double> intraDistance; // size = first.size()
+    std::vector<double> interDistance; // size = first.size()-1
+};
+
+struct FuzzyMeasurePairingResult
+{
+    std::vector<MetrologyEdge> first;
+    std::vector<MetrologyEdge> second;
+    std::vector<double> centerRow;
+    std::vector<double> centerColumn;
+    std::vector<double> fuzzyScore;
+    std::vector<double> intraDistance; // size = first.size()
+};
+
+/// set_fuzzy_measure：type 见 HALCON（contrast/gray/position/…/size）。
+void setFuzzyMeasure(int handle, const std::string& type,
+                     const std::vector<double>& x,
+                     const std::vector<double>& y);
+
+/// set_fuzzy_measure_norm_pair：x 相对 pairSize 归一化。
+void setFuzzyMeasureNormPair(int handle, double pairSize,
+                             const std::string& type,
+                             const std::vector<double>& x,
+                             const std::vector<double>& y);
+
+/// reset_fuzzy_measure：删除指定集合；返回是否删除成功。
+bool resetFuzzyMeasure(int handle, const std::string& type);
+
+FuzzyMeasurePosResult fuzzyMeasurePos(const Image& image, int handle,
+                                      double sigma, double ampThresh,
+                                      double fuzzyThresh,
+                                      MetrologyTransition transition);
+
+FuzzyMeasurePairsResult fuzzyMeasurePairs(const Image& image, int handle,
+                                          double sigma, double ampThresh,
+                                          double fuzzyThresh,
+                                          const std::string& transition);
+
+FuzzyMeasurePairingResult fuzzyMeasurePairing(
+    const Image& image, int handle, double sigma, double ampThresh,
+    double fuzzyThresh, const std::string& transition,
+    const std::string& pairing, int numPairs);
+
 } // namespace hv

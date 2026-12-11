@@ -2,6 +2,7 @@
 #include "metrology.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -31,6 +32,31 @@ double wrapPi(double a)
     if (a <= 0.0)
         a += kTwoPi;
     return a - kPi;
+}
+
+/// 近轴角度吸附：|cos| 或 |sin| 很小时，采样网格按精确轴向处理，
+/// 走 makeProfile 的连续切片快速路径。只影响“采样网格”，不改变几何：
+/// extractEdges 仍用真实 phi 把剖面坐标换算成像素坐标，所以对直线边缘
+/// 没有角度/位置偏差（见 doc/MEASURE_SPEED.md §4.3）。
+double snapProfilePhi(double phi)
+{
+    constexpr double kSnap = 0.005; // rad（约 0.29°）
+    const double c = std::cos(phi);
+    const double s = std::sin(phi);
+    if (std::fabs(c) <= kSnap)
+        return s >= 0.0 ? 0.5 * kPi : -0.5 * kPi;
+    if (std::fabs(s) <= kSnap)
+        return c >= 0.0 ? 0.0 : kPi;
+    return phi;
+}
+
+/// 是否按轴向处理（含精确轴向）：此时 makeProfile 走连续切片快速路径，
+/// 不需要（也不应该）建采样表。
+bool isAxisLikePhi(double phi)
+{
+    constexpr double kSnap = 0.005;
+    return std::fabs(std::cos(phi)) <= kSnap ||
+           std::fabs(std::sin(phi)) <= kSnap;
 }
 
 struct Vec2
@@ -134,14 +160,104 @@ double sampleImage(const Image& img, double row, double col,
     return sum;
 }
 
+/// 为任意角度 ROI 预计算双线性采样表（Byte 图、双线性、采样点全在图内）。
+/// 每次采样只需 4 次无符号乘加；表在 measure 对象的第 2 次调用时懒构建。
+std::shared_ptr<MeasureSamplingPlan> buildSamplingPlan(
+    const MeasureObject& mo)
+{
+    if (mo.interpolation != MetrologyInterpolation::Bilinear)
+        return nullptr;
+    const int half1 = std::max(0, int(std::floor(mo.length1 + 1e-9)));
+    const int half2 = std::max(0, int(std::floor(mo.length2 + 1e-9)));
+    const size_t n1 = size_t(2 * half1 + 1);
+    const size_t n2 = size_t(2 * half2 + 1);
+    const size_t total = n1 * n2;
+    if (total == 0 || total > 1000000)
+        return nullptr; // 内存上限约 20 MB
+    auto plan = std::make_shared<MeasureSamplingPlan>();
+    plan->width = mo.width;
+    plan->height = mo.height;
+    plan->half1 = half1;
+    plan->half2 = half2;
+    plan->entries.resize(total);
+    const double phi = snapProfilePhi(mo.phi);
+    const Vec2 d = directionFromPhi(phi);
+    const Vec2 nv{std::cos(phi), std::sin(phi)};
+    const double cr = std::round(mo.row);
+    const double cc = std::round(mo.column);
+    const int iw = mo.width;
+    const int ih = mo.height;
+    size_t k = 0;
+    for (int s = -half1; s <= half1; ++s)
+    {
+        const double rb = cr + d.row * double(s);
+        const double cb = cc + d.col * double(s);
+        for (int t = -half2; t <= half2; ++t)
+        {
+            const double rr = rb + nv.row * double(t);
+            const double ccol = cb + nv.col * double(t);
+            const int rf = int(std::floor(rr));
+            const int cf = int(std::floor(ccol));
+            if (rf < 0 || rf + 1 >= ih || cf < 0 || cf + 1 >= iw)
+                return nullptr; // 有越界采样：退回通用路径
+            const double fy = rr - double(rf);
+            const double fx = ccol - double(cf);
+            const int fxi = int(std::lround(clampDouble(fx, 0.0, 1.0) * 255.0));
+            const int fyi = int(std::lround(clampDouble(fy, 0.0, 1.0) * 255.0));
+            MeasurePlanEntry e;
+            e.idx = rf * iw + cf;
+            e.w00 = uint16_t((255 - fxi) * (255 - fyi));
+            e.w01 = uint16_t(fxi * (255 - fyi));
+            e.w10 = uint16_t((255 - fxi) * fyi);
+            e.w11 = uint16_t(fxi * fyi);
+            plan->entries[k++] = e;
+        }
+    }
+    plan->valid = true;
+    return plan;
+}
+
 /// 沿测量区域主轴生成 1D 灰度剖面：整数距离采样 + 垂直切片平均。
 std::vector<ProfileSample> makeProfile(const Image& img,
                                        const MetrologyMeasureRegion& region,
-                                       MetrologyInterpolation interpolation)
+                                       MetrologyInterpolation interpolation,
+                                       const MeasureSamplingPlan* plan = nullptr)
 {
+    if (plan && plan->valid && interpolation == MetrologyInterpolation::Bilinear &&
+        img.type() == PixelType::Byte && img.width() == plan->width &&
+        img.height() == plan->height)
+    {
+        const uint8_t* data = img.plane0().ptr<uint8_t>(0);
+        const int iw = plan->width;
+        const int n1 = 2 * plan->half1 + 1;
+        const int n2 = 2 * plan->half2 + 1;
+        std::vector<ProfileSample> out;
+        out.resize(size_t(n1));
+        const double inv = 1.0 / (65025.0 * double(n2));
+        for (int s = 0; s < n1; ++s)
+        {
+            const MeasurePlanEntry* e =
+                plan->entries.data() + size_t(s) * size_t(n2);
+            int64_t sum = 0;
+            for (int t = 0; t < n2; ++t)
+            {
+                const uint8_t* p = data + e[t].idx;
+                sum += int64_t(p[0]) * e[t].w00 + int64_t(p[1]) * e[t].w01 +
+                       int64_t(p[iw]) * e[t].w10 +
+                       int64_t(p[iw + 1]) * e[t].w11;
+            }
+            ProfileSample ps;
+            ps.s = double(s - plan->half1);
+            ps.value = double(sum) * inv;
+            out[size_t(s)] = ps;
+        }
+        return out;
+    }
+
     std::vector<ProfileSample> out;
-    const Vec2 d = directionFromPhi(region.phi);
-    const Vec2 n{std::cos(region.phi), std::sin(region.phi)};
+    const double phiSample = snapProfilePhi(region.phi);
+    const Vec2 d = directionFromPhi(phiSample);
+    const Vec2 n{std::cos(phiSample), std::sin(phiSample)};
 
     const int half1 = std::max(0, int(std::floor(region.length1 + 1e-9)));
     const int half2 = std::max(0, int(std::floor(region.length2 + 1e-9)));
@@ -179,6 +295,82 @@ std::vector<ProfileSample> makeProfile(const Image& img,
                (v10 * (1 - fx) + v11 * fx) * fy;
     };
 
+    // 轴对齐快速路径（phi = k*pi/2）：采样点正好落在像素中心，插值退化为
+    // 直接取像素值；用整数指针步进代替每点的坐标/插值计算（约 5-10 倍）。
+    const double kAxisEps = 1e-9;
+    const bool vertical =
+        std::fabs(d.col) < kAxisEps && std::fabs(std::fabs(d.row) - 1.0) < kAxisEps;
+    const bool horizontal =
+        std::fabs(d.row) < kAxisEps && std::fabs(std::fabs(d.col) - 1.0) < kAxisEps;
+    if (fastByte && (vertical || horizontal))
+    {
+        const int cR = int(std::lround(centerRow));
+        const int cC = int(std::lround(centerCol));
+        const int dirR = vertical ? (d.row > 0.0 ? 1 : -1) : 0;
+        const int dirC = horizontal ? (d.col > 0.0 ? 1 : -1) : 0;
+        const int sliceR = vertical ? 0 : (n.row > 0.0 ? 1 : -1);
+        const int sliceC = vertical ? (n.col > 0.0 ? 1 : -1) : 0;
+        out.reserve(size_t(2 * half1 + 1));
+        if (vertical)
+        {
+            // 切片沿列方向：列索引只与 t 有关，先算好一次。
+            std::vector<int> cols(size_t(2 * half2 + 1));
+            for (int t = -half2; t <= half2; ++t)
+            {
+                int cc = cC + sliceC * t;
+                cols[size_t(t + half2)] = std::min(std::max(cc, 0), iw - 1);
+            }
+            const bool colsInside = (cC - half2 >= 0) && (cC + half2 < iw);
+            const int sliceLen = 2 * half2 + 1;
+            for (int s = -half1; s <= half1; ++s)
+            {
+                const int rr =
+                    std::min(std::max(cR + dirR * s, 0), ih - 1);
+                const uint8_t* rp = data + size_t(rr) * size_t(iw);
+                int sum = 0;
+                if (colsInside && half2 > 0)
+                {
+                    const uint8_t* q = rp + (cC - half2);
+                    for (int k = 0; k < sliceLen; ++k)
+                        sum += int(q[k]);
+                }
+                else
+                {
+                    for (const int cc : cols)
+                        sum += int(rp[cc]);
+                }
+                ProfileSample ps;
+                ps.s = double(s);
+                ps.value = sliceLen > 0 ? double(sum) / double(sliceLen) : 0.0;
+                out.push_back(ps);
+            }
+        }
+        else
+        {
+            // 切片沿行方向：每个 t 的行指针只算一次。
+            std::vector<const uint8_t*> rows(size_t(2 * half2 + 1));
+            for (int t = -half2; t <= half2; ++t)
+            {
+                const int rr = std::min(std::max(cR + sliceR * t, 0), ih - 1);
+                rows[size_t(t + half2)] = data + size_t(rr) * size_t(iw);
+            }
+            for (int s = -half1; s <= half1; ++s)
+            {
+                const int cc = std::min(std::max(cC + dirC * s, 0), iw - 1);
+                int sum = 0;
+                for (const uint8_t* rp : rows)
+                    sum += int(rp[cc]);
+                ProfileSample ps;
+                ps.s = double(s);
+                ps.value = !rows.empty()
+                               ? double(sum) / double(rows.size())
+                               : 0.0;
+                out.push_back(ps);
+            }
+        }
+        return out;
+    }
+
     out.reserve(size_t(2 * half1 + 1));
     for (int s = -half1; s <= half1; ++s)
     {
@@ -213,10 +405,11 @@ std::vector<double> gaussDerivative(double sigma)
 
 std::vector<MetrologyEdge> extractEdges(
     const Image& img, const MetrologyMeasureRegion& region,
-    const MetrologyObjectParams& params)
+    const MetrologyObjectParams& params,
+    const MeasureSamplingPlan* plan = nullptr)
 {
     const std::vector<ProfileSample> prof =
-        makeProfile(img, region, params.interpolation);
+        makeProfile(img, region, params.interpolation, plan);
     if (prof.size() < 3)
         return {};
 
@@ -224,15 +417,23 @@ std::vector<MetrologyEdge> extractEdges(
     const int radius = int(kernel.size() / 2);
     const int n = int(prof.size());
 
+    // 边界复制到 padded 缓冲区，卷积内层不再做下标钳制。
+    std::vector<double> padded(size_t(n + 2 * radius), 0.0);
+    for (int i = 0; i < n; ++i)
+        padded[size_t(i + radius)] = prof[size_t(i)].value;
+    for (int k = 1; k <= radius; ++k)
+    {
+        padded[size_t(radius - k)] = prof.front().value;
+        padded[size_t(radius + n - 1 + k)] = prof.back().value;
+    }
+
     std::vector<double> response(size_t(n), 0.0);
     for (int i = 0; i < n; ++i)
     {
+        const double* p = padded.data() + size_t(i);
         double sum = 0.0;
-        for (int k = -radius; k <= radius; ++k)
-        {
-            const int j = std::min(std::max(i + k, 0), n - 1);
-            sum += kernel[size_t(k + radius)] * prof[size_t(j)].value;
-        }
+        for (int k = 0; k <= 2 * radius; ++k)
+            sum += kernel[size_t(k)] * p[size_t(k)];
         response[size_t(i)] = sum;
     }
 
@@ -247,9 +448,12 @@ std::vector<MetrologyEdge> extractEdges(
             continue;
         if (!(std::fabs(b) >= std::fabs(a) && std::fabs(b) > std::fabs(c)))
             continue;
-        if (params.transition == MetrologyTransition::Positive && b <= 0.0)
+        // 卷积核方向与 HALCON 的 amplitude 符号相反：HALCON 规定 positive =
+        // 沿主轴方向由暗到亮（探针验证），这里统一取 -b。位置/阈值只看 |b|。
+        const double amp = -b;
+        if (params.transition == MetrologyTransition::Positive && amp <= 0.0)
             continue;
-        if (params.transition == MetrologyTransition::Negative && b >= 0.0)
+        if (params.transition == MetrologyTransition::Negative && amp >= 0.0)
             continue;
 
         const double den = a - 2.0 * b + c;
@@ -257,7 +461,7 @@ std::vector<MetrologyEdge> extractEdges(
         const double s = prof[size_t(i)].s + clampDouble(off, -0.5, 0.5);
         const double col = std::round(region.column) + d.col * s;
         const double row = std::round(region.row) + d.row * s;
-        edges.push_back({row, col, b});
+        edges.push_back({row, col, amp});
     }
 
     if (params.select == MetrologySelect::First && !edges.empty())
@@ -1634,6 +1838,945 @@ void MetrologyModelStore::clear()
     models_.clear();
     current_ = 0;
     nextHandle_ = 1;
+}
+
+// ---------------------------------------------------------------- 1D Measuring
+
+namespace {
+
+/// 用测量对象生成 1D 剖面并提取全部边缘（select 由调用方处理）。
+/// 任意角度 + Byte + 双线性时，从第 2 次调用起使用预计算采样表。
+std::vector<MetrologyEdge> measureProfileEdges(const Image& image,
+                                               MeasureObject& mo,
+                                               double sigma, double threshold,
+                                               MetrologyTransition transition)
+{
+    if (image.empty())
+        throw std::invalid_argument("measure: empty image");
+    if (image.width() != mo.width || image.height() != mo.height)
+        throw std::invalid_argument(
+            "measure: image size does not match the measure object");
+    if (!(sigma >= 0.4 && sigma <= 100.0))
+        throw std::invalid_argument("measure: sigma must be in [0.4, 100]");
+    if (!(threshold >= 1.0))
+        throw std::invalid_argument("measure: threshold must be >= 1");
+
+    Image converted;
+    const Image* src = &image;
+    if (image.type() != PixelType::Byte && image.type() != PixelType::UInt2 &&
+        image.type() != PixelType::Float)
+    {
+        converted = image.convert(PixelType::Float);
+        src = &converted;
+    }
+
+    const bool tryPlan = image.type() == PixelType::Byte &&
+                         mo.interpolation == MetrologyInterpolation::Bilinear &&
+                         !isAxisLikePhi(mo.phi);
+    if (tryPlan && !mo.plan && !mo.planTried && mo.measureCount >= 1)
+    {
+        mo.plan = buildSamplingPlan(mo);
+        mo.planTried = true;
+    }
+    const MeasureSamplingPlan* plan =
+        (tryPlan && mo.plan && mo.plan->valid) ? mo.plan.get() : nullptr;
+    ++mo.measureCount;
+
+    MetrologyObjectParams p;
+    p.measureSigma = sigma;
+    p.measureThreshold = threshold;
+    p.transition = transition;
+    p.select = MetrologySelect::All;
+    p.interpolation = mo.interpolation;
+
+    MetrologyMeasureRegion rg;
+    rg.row = mo.row;
+    rg.column = mo.column;
+    rg.phi = mo.phi;
+    rg.length1 = mo.length1;
+    rg.length2 = mo.length2;
+    return extractEdges(*src, rg, p, plan);
+}
+
+/// 边缘在剖面主轴上的坐标（HALCON 的距离都定义在这个坐标上）。
+double profileCoordinate(const MeasureObject& mo, const MetrologyEdge& e)
+{
+    const Vec2 d = directionFromPhi(mo.phi);
+    return (e.row - std::round(mo.row)) * d.row +
+           (e.column - std::round(mo.column)) * d.col;
+}
+
+int amplitudeSign(double v) { return v >= 0.0 ? 1 : -1; }
+
+bool endsWith(const std::string& s, const std::string& suffix)
+{
+    return s.size() >= suffix.size() &&
+           s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+} // namespace
+
+MeasureStore& MeasureStore::instance()
+{
+    static MeasureStore store;
+    return store;
+}
+
+int MeasureStore::create(const MeasureObject& object)
+{
+    const int h = nextHandle_++;
+    handles_.push_back(h);
+    objects_.push_back(object);
+    current_ = h;
+    return h;
+}
+
+MeasureObject* MeasureStore::get(int handle)
+{
+    for (size_t i = 0; i < handles_.size(); ++i)
+        if (handles_[i] == handle)
+            return &objects_[i];
+    return nullptr;
+}
+
+const MeasureObject* MeasureStore::get(int handle) const
+{
+    for (size_t i = 0; i < handles_.size(); ++i)
+        if (handles_[i] == handle)
+            return &objects_[i];
+    return nullptr;
+}
+
+bool MeasureStore::remove(int handle)
+{
+    for (size_t i = 0; i < handles_.size(); ++i)
+    {
+        if (handles_[i] == handle)
+        {
+            handles_.erase(handles_.begin() + std::ptrdiff_t(i));
+            objects_.erase(objects_.begin() + std::ptrdiff_t(i));
+            if (current_ == handle)
+                current_ = handles_.empty() ? 0 : handles_.back();
+            return true;
+        }
+    }
+    return false;
+}
+
+void MeasureStore::clear()
+{
+    handles_.clear();
+    objects_.clear();
+    current_ = 0;
+    nextHandle_ = 1;
+}
+
+int genMeasureRectangle2(double row, double column, double phi, double length1,
+                         double length2, int width, int height,
+                         MetrologyInterpolation interpolation)
+{
+    if (!(length1 > 0.0))
+        throw std::invalid_argument("gen_measure_rectangle2: length1 must be > 0");
+    if (!(length2 >= 0.0))
+        throw std::invalid_argument(
+            "gen_measure_rectangle2: length2 must be >= 0");
+    if (width <= 0 || height <= 0)
+        throw std::invalid_argument(
+            "gen_measure_rectangle2: width/height must be > 0");
+    MeasureObject mo;
+    mo.row = row;
+    mo.column = column;
+    mo.phi = phi;
+    mo.length1 = length1;
+    mo.length2 = length2;
+    mo.width = width;
+    mo.height = height;
+    mo.interpolation = interpolation;
+    return MeasureStore::instance().create(mo);
+}
+
+MeasurePosResult measurePos(const Image& image, int handle, double sigma,
+                            double threshold, MetrologyTransition transition,
+                            MetrologySelect select)
+{
+    MeasureObject* mo = MeasureStore::instance().get(handle);
+    if (!mo)
+        throw std::invalid_argument("measure_pos: invalid measure handle");
+    if (transition == MetrologyTransition::Uniform)
+        throw std::invalid_argument("measure_pos: invalid transition");
+
+    std::vector<MetrologyEdge> edges =
+        measureProfileEdges(image, *mo, sigma, threshold, transition);
+    if (select == MetrologySelect::First && edges.size() > 1)
+        edges.resize(1);
+    else if (select == MetrologySelect::Last && edges.size() > 1)
+        edges.assign(1, edges.back());
+
+    MeasurePosResult out;
+    out.edges = std::move(edges);
+    if (out.edges.size() >= 2)
+    {
+        std::vector<double> s(out.edges.size());
+        for (size_t i = 0; i < out.edges.size(); ++i)
+            s[i] = profileCoordinate(*mo, out.edges[i]);
+        out.distance.resize(out.edges.size() - 1);
+        for (size_t i = 0; i + 1 < s.size(); ++i)
+            out.distance[i] = s[i + 1] - s[i];
+    }
+    return out;
+}
+
+MeasurePairsResult measurePairs(const Image& image, int handle, double sigma,
+                                double threshold, const std::string& transition,
+                                MetrologySelect select)
+{
+    MeasureObject* mo = MeasureStore::instance().get(handle);
+    if (!mo)
+        throw std::invalid_argument("measure_pairs: invalid measure handle");
+
+    std::string mode = transition;
+    for (char& c : mode)
+        c = char(std::tolower((unsigned char)c));
+    bool strongest = false;
+    if (endsWith(mode, "_strongest"))
+    {
+        strongest = true;
+        mode = mode.substr(0, mode.size() - 10);
+    }
+    int startSign = 0;
+    if (mode == "positive")
+        startSign = 1;
+    else if (mode == "negative")
+        startSign = -1;
+    else if (mode != "all")
+        throw std::invalid_argument("measure_pairs: invalid transition");
+
+    std::vector<MetrologyEdge> edges = measureProfileEdges(
+        image, *mo, sigma, threshold, MetrologyTransition::All);
+
+    // *_strongest：连续同号边缘只保留 |amplitude| 最大的那个。
+    if (strongest && edges.size() > 1)
+    {
+        std::vector<MetrologyEdge> collapsed;
+        for (size_t i = 0; i < edges.size();)
+        {
+            const int sgn = amplitudeSign(edges[i].amplitude);
+            size_t best = i;
+            size_t j = i + 1;
+            while (j < edges.size() &&
+                   amplitudeSign(edges[j].amplitude) == sgn)
+            {
+                if (std::fabs(edges[j].amplitude) >
+                    std::fabs(edges[best].amplitude))
+                    best = j;
+                ++j;
+            }
+            collapsed.push_back(edges[best]);
+            i = j;
+        }
+        edges.swap(collapsed);
+    }
+
+    MeasurePairsResult out;
+    if (edges.empty())
+        return out;
+    if (startSign == 0)
+        startSign = amplitudeSign(edges[0].amplitude);
+
+    // 配对：从一个 startSign 边缘出发，跳过同号边缘，与后续第一条反号边缘
+    // 组成一对（HALCON 文档：连续同号时第一个作为配对元素）。
+    std::vector<size_t> firstIndex;
+    std::vector<size_t> secondIndex;
+    for (size_t i = 0; i < edges.size(); ++i)
+    {
+        if (amplitudeSign(edges[i].amplitude) != startSign)
+            continue;
+        for (size_t j = i + 1; j < edges.size(); ++j)
+        {
+            if (amplitudeSign(edges[j].amplitude) == startSign)
+                continue;
+            firstIndex.push_back(i);
+            secondIndex.push_back(j);
+            i = j;
+            break;
+        }
+    }
+    if (firstIndex.size() > 1)
+    {
+        if (select == MetrologySelect::First)
+        {
+            firstIndex.resize(1);
+            secondIndex.resize(1);
+        }
+        else if (select == MetrologySelect::Last)
+        {
+            firstIndex = {firstIndex.back()};
+            secondIndex = {secondIndex.back()};
+        }
+    }
+
+    out.first.reserve(firstIndex.size());
+    out.second.reserve(secondIndex.size());
+    out.intraDistance.reserve(firstIndex.size());
+    for (size_t k = 0; k < firstIndex.size(); ++k)
+    {
+        out.first.push_back(edges[firstIndex[k]]);
+        out.second.push_back(edges[secondIndex[k]]);
+        out.intraDistance.push_back(profileCoordinate(*mo, edges[secondIndex[k]]) -
+                                   profileCoordinate(*mo, edges[firstIndex[k]]));
+    }
+    for (size_t k = 0; k + 1 < firstIndex.size(); ++k)
+        out.interDistance.push_back(
+            profileCoordinate(*mo, edges[firstIndex[k + 1]]) -
+            profileCoordinate(*mo, edges[secondIndex[k]]));
+    return out;
+}
+
+bool closeMeasure(int handle)
+{
+    return MeasureStore::instance().remove(handle);
+}
+
+// ---------------------------------------------------------------- fuzzy measuring
+
+namespace {
+
+bool isFuzzyEdgeType(const std::string& t)
+{
+    return t == "contrast" || t == "position" || t == "position_center" ||
+           t == "position_end" || t == "position_first_edge" ||
+           t == "position_last_edge";
+}
+
+bool isFuzzyPairPositionType(const std::string& t)
+{
+    return t == "position_pair_center" || t == "position_pair_end" ||
+           t == "position_first_pair" || t == "position_last_pair";
+}
+
+bool isFuzzyTypeAllowed(const std::string& t, bool normalized)
+{
+    if (t == "contrast")
+        return !normalized;
+    if (t == "gray")
+        return !normalized;
+    if (t == "size")
+        return true;
+    if (t == "size_diff" || t == "size_abs_diff")
+        return normalized;
+    return isFuzzyEdgeType(t) || isFuzzyPairPositionType(t);
+}
+
+void validateFuzzySet(const std::string& type, const std::vector<double>& x,
+                      const std::vector<double>& y, bool normalized,
+                      double pairSize)
+{
+    if (!isFuzzyTypeAllowed(type, normalized))
+        throw std::invalid_argument("fuzzy: unsupported set type '" + type +
+                                    "'");
+    if (x.size() != y.size() || x.size() < 2)
+        throw std::invalid_argument(
+            "fuzzy: function needs >= 2 (x,y) points");
+    if (normalized && !(pairSize > 0.0))
+        throw std::invalid_argument("fuzzy: pair_size must be > 0");
+    for (size_t i = 0; i < x.size(); ++i)
+    {
+        if (i > 0 && !(x[i] > x[i - 1]))
+            throw std::invalid_argument(
+                "fuzzy: x values must be strictly ascending");
+        if (!(y[i] >= 0.0 && y[i] <= 1.0))
+            throw std::invalid_argument("fuzzy: y values must be in [0,1]");
+    }
+}
+
+void storeFuzzySet(MeasureObject& mo, const FuzzySet& set)
+{
+    for (FuzzySet& s : mo.fuzzySets)
+        if (s.type == set.type)
+        {
+            s = set;
+            return;
+        }
+    mo.fuzzySets.push_back(set);
+}
+
+double fuzzyWeight(const FuzzySet& set, double x)
+{
+    if (set.x.size() < 2)
+        return 1.0;
+    if (x <= set.x.front())
+        return set.y.front();
+    if (x >= set.x.back())
+        return set.y.back();
+    for (size_t i = 1; i < set.x.size(); ++i)
+    {
+        if (x <= set.x[i])
+        {
+            const double dx = set.x[i] - set.x[i - 1];
+            const double t = dx > 0.0 ? (x - set.x[i - 1]) / dx : 0.0;
+            return set.y[i - 1] + (set.y[i] - set.y[i - 1]) * t;
+        }
+    }
+    return set.y.back();
+}
+
+int fuzzyHalf1(const MeasureObject& mo)
+{
+    return std::max(0, int(std::floor(mo.length1 + 1e-9)));
+}
+
+double fuzzyQ(const MeasureObject& mo, const MetrologyEdge& e)
+{
+    return profileCoordinate(mo, e) + double(fuzzyHalf1(mo));
+}
+
+/// 一次算好方向/中心，避免每条边缘重复三角函数。
+struct FuzzyQHelper
+{
+    Vec2 dir;
+    double centerRow = 0.0;
+    double centerColumn = 0.0;
+    double half1 = 0.0;
+
+    double operator()(const MetrologyEdge& e) const
+    {
+        return (e.row - centerRow) * dir.row +
+               (e.column - centerColumn) * dir.col + half1;
+    }
+};
+
+FuzzyQHelper makeQHelper(const MeasureObject& mo)
+{
+    FuzzyQHelper h;
+    h.dir = directionFromPhi(mo.phi);
+    h.centerRow = std::round(mo.row);
+    h.centerColumn = std::round(mo.column);
+    h.half1 = double(fuzzyHalf1(mo));
+    return h;
+}
+
+struct FuzzyGeom
+{
+    int half1 = 0;
+    double qFirstEdge = 0.0;
+    double qLastEdge = 0.0;
+    double qFirstPair = 0.0;
+    double qLastPair = 0.0;
+};
+
+double edgeFeature(const std::string& type, double q, double amp,
+                   const FuzzyGeom& g)
+{
+    if (type == "contrast")
+        return std::fabs(amp);
+    if (type == "position")
+        return q;
+    if (type == "position_center")
+        return q - (double(g.half1) + 0.5);
+    if (type == "position_end")
+        return q - (2.0 * double(g.half1) + 1.0);
+    if (type == "position_first_edge")
+        return q - g.qFirstEdge;
+    if (type == "position_last_edge")
+        return q - g.qLastEdge;
+    return 0.0;
+}
+
+double pairFeature(const std::string& type, double size, double gray,
+                   double pairCenter, const FuzzyGeom& g)
+{
+    if (type == "size" || type == "size_diff" || type == "size_abs_diff")
+        return size;
+    if (type == "gray")
+        return gray;
+    if (type == "position_pair_center")
+        return pairCenter - (double(g.half1) + 0.5);
+    if (type == "position_pair_end")
+        return pairCenter - (2.0 * double(g.half1) + 1.0);
+    if (type == "position_first_pair")
+        return pairCenter - g.qFirstPair;
+    if (type == "position_last_pair")
+        return pairCenter - g.qLastPair;
+    return 0.0;
+}
+
+double fuzzyX(const FuzzySet& set, double raw)
+{
+    if (set.type == "size_diff")
+        raw -= set.pairSize;
+    else if (set.type == "size_abs_diff")
+        raw = std::fabs(raw - set.pairSize);
+    if (set.pairSize > 0.0)
+        raw /= set.pairSize;
+    return raw;
+}
+
+double fuzzyRoot(double prod, int n)
+{
+    if (n <= 1)
+        return prod;
+    if (n == 2)
+        return std::sqrt(prod);
+    return std::pow(prod, 1.0 / double(n));
+}
+
+double edgeScore(const std::vector<FuzzySet>& sets, const MetrologyEdge& e,
+                 double q, const FuzzyGeom& g)
+{
+    double prod = 1.0;
+    int n = 0;
+    for (const FuzzySet& s : sets)
+    {
+        if (!isFuzzyEdgeType(s.type))
+            continue;
+        double x = edgeFeature(s.type, q, e.amplitude, g);
+        if (s.pairSize > 0.0)
+            x /= s.pairSize;
+        prod *= fuzzyWeight(s, x);
+        ++n;
+    }
+    return fuzzyRoot(prod, n);
+}
+
+double pairScore(const std::vector<FuzzySet>& sets, const MetrologyEdge& e1,
+                 double q1, const MetrologyEdge& e2, double q2,
+                 const FuzzyGeom& g, double gray)
+{
+    const double size = q2 - q1;
+    const double center = 0.5 * (q1 + q2);
+    double prod = 1.0;
+    int n = 0;
+    for (const FuzzySet& s : sets)
+    {
+        if (isFuzzyEdgeType(s.type))
+        {
+            double x1 = edgeFeature(s.type, q1, e1.amplitude, g);
+            double x2 = edgeFeature(s.type, q2, e2.amplitude, g);
+            if (s.pairSize > 0.0)
+            {
+                x1 /= s.pairSize;
+                x2 /= s.pairSize;
+            }
+            prod *= std::sqrt(fuzzyWeight(s, x1) * fuzzyWeight(s, x2));
+            ++n;
+        }
+        else
+        {
+            const double raw = pairFeature(s.type, size, gray, center, g);
+            prod *= fuzzyWeight(s, fuzzyX(s, raw));
+            ++n;
+        }
+    }
+    return fuzzyRoot(prod, n);
+}
+
+std::vector<double> measureProfileValues(const Image& image,
+                                         const MeasureObject& mo)
+{
+    Image converted;
+    const Image* src = &image;
+    if (image.type() != PixelType::Byte && image.type() != PixelType::UInt2 &&
+        image.type() != PixelType::Float)
+    {
+        converted = image.convert(PixelType::Float);
+        src = &converted;
+    }
+    MetrologyMeasureRegion rg;
+    rg.row = mo.row;
+    rg.column = mo.column;
+    rg.phi = mo.phi;
+    rg.length1 = mo.length1;
+    rg.length2 = mo.length2;
+    const std::vector<ProfileSample> ps = makeProfile(
+        *src, rg, mo.interpolation,
+        (mo.plan && mo.plan->valid) ? mo.plan.get() : nullptr);
+    std::vector<double> values;
+    values.reserve(ps.size());
+    for (const ProfileSample& p : ps)
+        values.push_back(p.value);
+    return values;
+}
+
+double grayBetween(const std::vector<double>& values, double q1, double q2)
+{
+    if (values.empty())
+        return 0.0;
+    const double lo = std::min(q1, q2);
+    const double hi = std::max(q1, q2);
+    int i0 = int(std::floor(lo)) + 1;
+    int i1 = int(std::ceil(hi)) - 1;
+    i0 = std::max(0, i0);
+    i1 = std::min(int(values.size()) - 1, i1);
+    if (i0 > i1)
+    {
+        int mid = int(std::lround(0.5 * (lo + hi)));
+        mid = std::max(0, std::min(int(values.size()) - 1, mid));
+        return values[size_t(mid)];
+    }
+    double sum = 0.0;
+    for (int i = i0; i <= i1; ++i)
+        sum += values[size_t(i)];
+    return sum / double(i1 - i0 + 1);
+}
+
+bool hasFuzzySet(const std::vector<FuzzySet>& sets, const std::string& type)
+{
+    for (const FuzzySet& s : sets)
+        if (s.type == type)
+            return true;
+    return false;
+}
+
+int transitionStartSign(const std::string& transition,
+                        const std::vector<MetrologyEdge>& edges)
+{
+    std::string t = transition;
+    for (char& c : t)
+        c = char(std::tolower((unsigned char)c));
+    if (t == "positive")
+        return 1;
+    if (t == "negative")
+        return -1;
+    if (t != "all")
+        throw std::invalid_argument("fuzzy measure: invalid transition '" +
+                                    transition + "'");
+    if (edges.empty())
+        return 1;
+    return amplitudeSign(edges[0].amplitude);
+}
+
+struct FuzzyPairCandidate
+{
+    size_t first = 0;
+    size_t second = 0;
+    double score = 0.0;
+    double q1 = 0.0;
+    double q2 = 0.0;
+};
+
+std::vector<FuzzyPairCandidate> makePairCandidates(
+    const std::vector<MetrologyEdge>& edges, const std::vector<double>& q,
+    int startSign, const std::vector<FuzzySet>& sets, const FuzzyGeom& g,
+    const std::vector<double>& profile, bool needGray)
+{
+    std::vector<FuzzyPairCandidate> cands;
+    for (size_t i = 0; i < edges.size(); ++i)
+    {
+        if (amplitudeSign(edges[i].amplitude) != startSign)
+            continue;
+        for (size_t j = i + 1; j < edges.size(); ++j)
+        {
+            if (amplitudeSign(edges[j].amplitude) == startSign)
+                continue;
+            FuzzyPairCandidate c;
+            c.first = i;
+            c.second = j;
+            c.q1 = q[i];
+            c.q2 = q[j];
+            const double gray =
+                needGray ? grayBetween(profile, q[i], q[j]) : 0.0;
+            c.score = pairScore(sets, edges[i], q[i], edges[j], q[j], g, gray);
+            cands.push_back(c);
+        }
+    }
+    return cands;
+}
+
+} // namespace
+
+void setFuzzyMeasure(int handle, const std::string& type,
+                     const std::vector<double>& x,
+                     const std::vector<double>& y)
+{
+    MeasureObject* mo = MeasureStore::instance().get(handle);
+    if (!mo)
+        throw std::invalid_argument("set_fuzzy_measure: invalid measure handle");
+    validateFuzzySet(type, x, y, false, 0.0);
+    FuzzySet s;
+    s.type = type;
+    s.x = x;
+    s.y = y;
+    storeFuzzySet(*mo, s);
+}
+
+void setFuzzyMeasureNormPair(int handle, double pairSize,
+                             const std::string& type,
+                             const std::vector<double>& x,
+                             const std::vector<double>& y)
+{
+    MeasureObject* mo = MeasureStore::instance().get(handle);
+    if (!mo)
+        throw std::invalid_argument(
+            "set_fuzzy_measure_norm_pair: invalid measure handle");
+    validateFuzzySet(type, x, y, true, pairSize);
+    FuzzySet s;
+    s.type = type;
+    s.x = x;
+    s.y = y;
+    s.pairSize = pairSize;
+    storeFuzzySet(*mo, s);
+}
+
+bool resetFuzzyMeasure(int handle, const std::string& type)
+{
+    MeasureObject* mo = MeasureStore::instance().get(handle);
+    if (!mo)
+        throw std::invalid_argument("reset_fuzzy_measure: invalid measure handle");
+    for (size_t i = 0; i < mo->fuzzySets.size(); ++i)
+        if (mo->fuzzySets[i].type == type)
+        {
+            mo->fuzzySets.erase(mo->fuzzySets.begin() + std::ptrdiff_t(i));
+            return true;
+        }
+    return false;
+}
+
+FuzzyMeasurePosResult fuzzyMeasurePos(const Image& image, int handle,
+                                      double sigma, double ampThresh,
+                                      double fuzzyThresh,
+                                      MetrologyTransition transition)
+{
+    MeasureObject* mo = MeasureStore::instance().get(handle);
+    if (!mo)
+        throw std::invalid_argument("fuzzy_measure_pos: invalid measure handle");
+    if (!(fuzzyThresh >= 0.0 && fuzzyThresh <= 1.0))
+        throw std::invalid_argument(
+            "fuzzy_measure_pos: fuzzy_thresh must be in [0,1]");
+    if (transition == MetrologyTransition::Uniform)
+        throw std::invalid_argument(
+            "fuzzy_measure_pos: invalid transition");
+
+    const std::vector<MetrologyEdge> edges =
+        measureProfileEdges(image, *mo, sigma, ampThresh, transition);
+    FuzzyMeasurePosResult out;
+    if (edges.empty())
+        return out;
+
+    FuzzyGeom g;
+    g.half1 = fuzzyHalf1(*mo);
+    std::vector<double> q(edges.size());
+    const FuzzyQHelper qh = makeQHelper(*mo);
+    for (size_t i = 0; i < edges.size(); ++i)
+        q[i] = qh(edges[i]);
+    g.qFirstEdge = q.front();
+    g.qLastEdge = q.back();
+
+    std::vector<double> keptQ;
+    keptQ.reserve(edges.size());
+    out.edges.reserve(edges.size());
+    out.fuzzyScore.reserve(edges.size());
+    for (size_t i = 0; i < edges.size(); ++i)
+    {
+        const double score = edgeScore(mo->fuzzySets, edges[i], q[i], g);
+        if (score + 1e-12 < fuzzyThresh)
+            continue;
+        out.edges.push_back(edges[i]);
+        out.fuzzyScore.push_back(score);
+        keptQ.push_back(q[i]);
+    }
+    for (size_t i = 0; i + 1 < keptQ.size(); ++i)
+        out.distance.push_back(keptQ[i + 1] - keptQ[i]);
+    return out;
+}
+
+FuzzyMeasurePairsResult fuzzyMeasurePairs(const Image& image, int handle,
+                                          double sigma, double ampThresh,
+                                          double fuzzyThresh,
+                                          const std::string& transition)
+{
+    MeasureObject* mo = MeasureStore::instance().get(handle);
+    if (!mo)
+        throw std::invalid_argument(
+            "fuzzy_measure_pairs: invalid measure handle");
+    if (!(fuzzyThresh >= 0.0 && fuzzyThresh <= 1.0))
+        throw std::invalid_argument(
+            "fuzzy_measure_pairs: fuzzy_thresh must be in [0,1]");
+
+    const std::vector<MetrologyEdge> edges =
+        measureProfileEdges(image, *mo, sigma, ampThresh,
+                            MetrologyTransition::All);
+    FuzzyMeasurePairsResult out;
+    if (edges.size() < 2)
+        return out;
+
+    const int startSign = transitionStartSign(transition, edges);
+    FuzzyGeom g;
+    g.half1 = fuzzyHalf1(*mo);
+    std::vector<double> q(edges.size());
+    const FuzzyQHelper qh = makeQHelper(*mo);
+    for (size_t i = 0; i < edges.size(); ++i)
+        q[i] = qh(edges[i]);
+    g.qFirstEdge = q.front();
+    g.qLastEdge = q.back();
+
+    const bool needGray = hasFuzzySet(mo->fuzzySets, "gray");
+    const std::vector<double> profile =
+        needGray ? measureProfileValues(image, *mo) : std::vector<double>();
+
+    std::vector<FuzzyPairCandidate> cands = makePairCandidates(
+        edges, q, startSign, mo->fuzzySets, g, profile, needGray);
+    if (cands.empty())
+        return out;
+
+    double minCenter = 0.5 * (cands[0].q1 + cands[0].q2);
+    double maxCenter = minCenter;
+    for (const FuzzyPairCandidate& c : cands)
+    {
+        minCenter = std::min(minCenter, 0.5 * (c.q1 + c.q2));
+        maxCenter = std::max(maxCenter, 0.5 * (c.q1 + c.q2));
+    }
+    g.qFirstPair = minCenter;
+    g.qLastPair = maxCenter;
+    if (hasFuzzySet(mo->fuzzySets, "position_first_pair") ||
+        hasFuzzySet(mo->fuzzySets, "position_last_pair"))
+    {
+        for (FuzzyPairCandidate& c : cands)
+            c.score = pairScore(mo->fuzzySets, edges[c.first], c.q1,
+                                edges[c.second], c.q2, g,
+                                needGray ? grayBetween(profile, c.q1, c.q2)
+                                         : 0.0);
+    }
+
+    std::vector<size_t> order(cands.size());
+    for (size_t i = 0; i < order.size(); ++i)
+        order[i] = i;
+    std::stable_sort(order.begin(), order.end(),
+                     [&](size_t a, size_t b) {
+                         return cands[a].score > cands[b].score;
+                     });
+
+    std::vector<size_t> accepted;
+    for (const size_t idx : order)
+    {
+        const FuzzyPairCandidate& c = cands[idx];
+        if (c.score + 1e-12 < fuzzyThresh)
+            continue;
+        bool conflict = false;
+        for (const size_t k : accepted)
+            if (!(c.second < cands[k].first || c.first > cands[k].second))
+            {
+                conflict = true;
+                break;
+            }
+        if (!conflict)
+            accepted.push_back(idx);
+    }
+    std::sort(accepted.begin(), accepted.end(), [&](size_t a, size_t b) {
+        return cands[a].first < cands[b].first;
+    });
+
+    out.first.reserve(accepted.size());
+    out.second.reserve(accepted.size());
+    out.centerRow.reserve(accepted.size());
+    out.centerColumn.reserve(accepted.size());
+    out.fuzzyScore.reserve(accepted.size());
+    out.intraDistance.reserve(accepted.size());
+    for (const size_t idx : accepted)
+    {
+        const FuzzyPairCandidate& c = cands[idx];
+        out.first.push_back(edges[c.first]);
+        out.second.push_back(edges[c.second]);
+        out.centerRow.push_back(
+            0.5 * (edges[c.first].row + edges[c.second].row));
+        out.centerColumn.push_back(
+            0.5 * (edges[c.first].column + edges[c.second].column));
+        out.fuzzyScore.push_back(c.score);
+        out.intraDistance.push_back(c.q2 - c.q1);
+    }
+    for (size_t k = 0; k + 1 < accepted.size(); ++k)
+        out.interDistance.push_back(cands[accepted[k + 1]].q1 -
+                                    cands[accepted[k]].q2);
+    return out;
+}
+
+FuzzyMeasurePairingResult fuzzyMeasurePairing(
+    const Image& image, int handle, double sigma, double ampThresh,
+    double fuzzyThresh, const std::string& transition, const std::string& pairing,
+    int numPairs)
+{
+    MeasureObject* mo = MeasureStore::instance().get(handle);
+    if (!mo)
+        throw std::invalid_argument(
+            "fuzzy_measure_pairing: invalid measure handle");
+    if (!(fuzzyThresh >= 0.0 && fuzzyThresh <= 1.0))
+        throw std::invalid_argument(
+            "fuzzy_measure_pairing: fuzzy_thresh must be in [0,1]");
+    if (pairing != "no_restriction")
+        throw std::invalid_argument("fuzzy_measure_pairing: invalid pairing");
+
+    const std::vector<MetrologyEdge> edges =
+        measureProfileEdges(image, *mo, sigma, ampThresh,
+                            MetrologyTransition::All);
+    FuzzyMeasurePairingResult out;
+    if (edges.size() < 2)
+        return out;
+
+    const int startSign = transitionStartSign(transition, edges);
+    FuzzyGeom g;
+    g.half1 = fuzzyHalf1(*mo);
+    std::vector<double> q(edges.size());
+    const FuzzyQHelper qh = makeQHelper(*mo);
+    for (size_t i = 0; i < edges.size(); ++i)
+        q[i] = qh(edges[i]);
+    g.qFirstEdge = q.front();
+    g.qLastEdge = q.back();
+
+    const bool needGray = hasFuzzySet(mo->fuzzySets, "gray");
+    const std::vector<double> profile =
+        needGray ? measureProfileValues(image, *mo) : std::vector<double>();
+    std::vector<FuzzyPairCandidate> cands = makePairCandidates(
+        edges, q, startSign, mo->fuzzySets, g, profile, needGray);
+    if (cands.empty())
+        return out;
+
+    double minCenter = 0.5 * (cands[0].q1 + cands[0].q2);
+    double maxCenter = minCenter;
+    for (const FuzzyPairCandidate& c : cands)
+    {
+        minCenter = std::min(minCenter, 0.5 * (c.q1 + c.q2));
+        maxCenter = std::max(maxCenter, 0.5 * (c.q1 + c.q2));
+    }
+    g.qFirstPair = minCenter;
+    g.qLastPair = maxCenter;
+    if (hasFuzzySet(mo->fuzzySets, "position_first_pair") ||
+        hasFuzzySet(mo->fuzzySets, "position_last_pair"))
+    {
+        for (FuzzyPairCandidate& c : cands)
+            c.score = pairScore(mo->fuzzySets, edges[c.first], c.q1,
+                                edges[c.second], c.q2, g,
+                                needGray ? grayBetween(profile, c.q1, c.q2)
+                                         : 0.0);
+    }
+
+    std::stable_sort(cands.begin(), cands.end(),
+                     [](const FuzzyPairCandidate& a,
+                        const FuzzyPairCandidate& b) {
+                         return a.score > b.score;
+                     });
+    size_t keep = cands.size();
+    if (numPairs > 0 && size_t(numPairs) < keep)
+        keep = size_t(numPairs);
+    out.first.reserve(keep);
+    out.second.reserve(keep);
+    out.centerRow.reserve(keep);
+    out.centerColumn.reserve(keep);
+    out.fuzzyScore.reserve(keep);
+    out.intraDistance.reserve(keep);
+    for (size_t k = 0; k < keep; ++k)
+    {
+        const FuzzyPairCandidate& c = cands[k];
+        if (c.score + 1e-12 < fuzzyThresh)
+            continue;
+        out.first.push_back(edges[c.first]);
+        out.second.push_back(edges[c.second]);
+        out.centerRow.push_back(
+            0.5 * (edges[c.first].row + edges[c.second].row));
+        out.centerColumn.push_back(
+            0.5 * (edges[c.first].column + edges[c.second].column));
+        out.fuzzyScore.push_back(c.score);
+        out.intraDistance.push_back(c.q2 - c.q1);
+    }
+    return out;
 }
 
 } // namespace hv

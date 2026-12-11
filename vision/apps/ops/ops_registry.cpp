@@ -293,6 +293,68 @@ hv::MetrologyModel* metrologyModel(const std::map<std::string, std::string>& p)
     return m;
 }
 
+int measureHandle(const std::map<std::string, std::string>& p)
+{
+    hv::MeasureStore& store = hv::MeasureStore::instance();
+    int handle = parseInt(p, "handle", 0);
+    if (handle == 0)
+        handle = store.current();
+    if (handle == 0 || store.get(handle) == nullptr)
+        throw std::invalid_argument("invalid measure handle");
+    return handle;
+}
+
+hv::MetrologyInterpolation parseInterpolation(const std::string& name)
+{
+    const std::string s = lower(name);
+    if (s == "nearest_neighbor" || s == "nearest")
+        return hv::MetrologyInterpolation::NearestNeighbor;
+    if (s == "bicubic")
+        return hv::MetrologyInterpolation::Bicubic;
+    if (s == "bilinear")
+        return hv::MetrologyInterpolation::Bilinear;
+    throw std::invalid_argument("invalid interpolation: " + name);
+}
+
+hv::MetrologyTransition parseMeasureTransition(const std::string& name)
+{
+    const std::string s = lower(name);
+    if (s == "positive")
+        return hv::MetrologyTransition::Positive;
+    if (s == "negative")
+        return hv::MetrologyTransition::Negative;
+    if (s == "all")
+        return hv::MetrologyTransition::All;
+    throw std::invalid_argument("invalid transition: " + name);
+}
+
+void parseFuzzyFunction(const std::map<std::string, std::string>& p,
+                        std::vector<double>& x, std::vector<double>& y)
+{
+    const std::vector<double> v = parseList(p, "function", "0,0,1,1");
+    if (v.size() < 4 || (v.size() % 2) != 0)
+        throw std::invalid_argument(
+            "fuzzy function needs x,y pairs (at least 2 points)");
+    x.clear();
+    y.clear();
+    for (size_t i = 0; i + 1 < v.size(); i += 2)
+    {
+        x.push_back(v[i]);
+        y.push_back(v[i + 1]);
+    }
+}
+
+/// 1D 测量的边缘点用一个小菱形显示（避免把不同边缘连成长线）。
+void addMeasureMarker(OpOutput& out, double row, double col)
+{
+    std::vector<float> xs{float(col - 2.0), float(col), float(col + 2.0),
+                          float(col), float(col - 2.0)};
+    std::vector<float> ys{float(row), float(row - 2.0), float(row),
+                          float(row + 2.0), float(row)};
+    hv::XldCont c(xs, ys, true);
+    out.contours.push_back(std::move(c));
+}
+
 std::vector<OpSpec> buildOps()
 {
     std::vector<OpSpec> ops;
@@ -865,6 +927,160 @@ std::vector<OpSpec> buildOps()
                     mk("index", "Index", "string", "all"),
                     mk("instance", "Instance", "string", "all"),
                     mk("resolution", "Resolution", "double", "1.5")};
+        ops.push_back(o);
+    }
+
+    // ---------------------------------------------------------------- 1D Measuring
+    {
+        OpSpec o;
+        o.id = "gen_measure_rectangle2";
+        o.category = "度量";
+        o.title = "gen_measure_rectangle2 生成测量对象";
+        o.params = {
+            mk("row", "Row", "double", "50"),
+            mk("col", "Column", "double", "100"),
+            mk("phi", "Phi", "double", "0"),
+            mk("length1", "Length1", "double", "30", {},
+               "half length along Phi (profile direction)"),
+            mk("length2", "Length2", "double", "5", {},
+               "half width perpendicular to Phi"),
+            mk("width", "Width", "int", "0", {}, "0 = input width"),
+            mk("height", "Height", "int", "0", {}, "0 = input height"),
+            mk("interpolation", "Interpolation", "enum", "bilinear",
+               "nearest_neighbor,bilinear,bicubic")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "measure_pos";
+        o.category = "度量";
+        o.title = "measure_pos 1D 边缘";
+        o.params = {
+            mk("handle", "MeasureHandle", "int", "0", {},
+               "0 = current measure handle"),
+            mk("sigma", "Sigma", "double", "1.0"),
+            mk("threshold", "Threshold", "double", "30"),
+            mk("transition", "Transition", "enum", "all",
+               "all,positive,negative"),
+            mk("select", "Select", "enum", "all", "all,first,last")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "measure_pairs";
+        o.category = "度量";
+        o.title = "measure_pairs 1D 边缘对";
+        o.params = {
+            mk("handle", "MeasureHandle", "int", "0", {},
+               "0 = current measure handle"),
+            mk("sigma", "Sigma", "double", "1.0"),
+            mk("threshold", "Threshold", "double", "30"),
+            mk("transition", "Transition", "enum", "all",
+               "all,positive,negative,all_strongest,positive_strongest,"
+               "negative_strongest"),
+            mk("select", "Select", "enum", "all", "all,first,last")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "set_fuzzy_measure";
+        o.category = "度量";
+        o.title = "set_fuzzy_measure 设置模糊函数";
+        o.params = {
+            mk("handle", "MeasureHandle", "int", "0", {},
+               "0 = current measure handle"),
+            mk("set_type", "SetType", "enum", "contrast",
+               "contrast,gray,position,position_center,position_end,"
+               "position_first_edge,position_last_edge,position_pair_center,"
+               "position_pair_end,position_first_pair,position_last_pair,size"),
+            mk("function", "Function", "string", "0,0,10,1,20,1,40,0", {},
+               "fuzzy function as x,y,x,y,...")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "set_fuzzy_measure_norm_pair";
+        o.category = "度量";
+        o.title = "set_fuzzy_measure_norm_pair 归一化 pair 模糊函数";
+        o.params = {
+            mk("handle", "MeasureHandle", "int", "0", {},
+               "0 = current measure handle"),
+            mk("pair_size", "PairSize", "double", "20"),
+            mk("set_type", "SetType", "enum", "size",
+               "position,position_center,position_end,position_first_edge,"
+               "position_last_edge,position_pair_center,position_pair_end,"
+               "position_first_pair,position_last_pair,size,size_diff,"
+               "size_abs_diff"),
+            mk("function", "Function", "string", "0,0,1,1,1.3,0", {},
+               "x is relative to pair_size; x,y,x,y,...")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "reset_fuzzy_measure";
+        o.category = "度量";
+        o.title = "reset_fuzzy_measure 删除模糊函数";
+        o.params = {
+            mk("handle", "MeasureHandle", "int", "0", {},
+               "0 = current measure handle"),
+            mk("set_type", "SetType", "string", "contrast")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "fuzzy_measure_pos";
+        o.category = "度量";
+        o.title = "fuzzy_measure_pos 模糊 1D 边缘";
+        o.params = {
+            mk("handle", "MeasureHandle", "int", "0", {},
+               "0 = current measure handle"),
+            mk("sigma", "Sigma", "double", "1.0"),
+            mk("amp_thresh", "AmpThresh", "double", "30"),
+            mk("fuzzy_thresh", "FuzzyThresh", "double", "0.5"),
+            mk("transition", "Transition", "enum", "all",
+               "all,positive,negative")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "fuzzy_measure_pairs";
+        o.category = "度量";
+        o.title = "fuzzy_measure_pairs 模糊 1D 边缘对";
+        o.params = {
+            mk("handle", "MeasureHandle", "int", "0", {},
+               "0 = current measure handle"),
+            mk("sigma", "Sigma", "double", "1.0"),
+            mk("amp_thresh", "AmpThresh", "double", "30"),
+            mk("fuzzy_thresh", "FuzzyThresh", "double", "0.5"),
+            mk("transition", "Transition", "enum", "all",
+               "all,positive,negative")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "fuzzy_measure_pairing";
+        o.category = "度量";
+        o.title = "fuzzy_measure_pairing 模糊配对（允许交叉）";
+        o.params = {
+            mk("handle", "MeasureHandle", "int", "0", {},
+               "0 = current measure handle"),
+            mk("sigma", "Sigma", "double", "1.0"),
+            mk("amp_thresh", "AmpThresh", "double", "30"),
+            mk("fuzzy_thresh", "FuzzyThresh", "double", "0.5"),
+            mk("transition", "Transition", "enum", "all",
+               "all,positive,negative"),
+            mk("pairing", "Pairing", "enum", "no_restriction",
+               "no_restriction"),
+            mk("num_pairs", "NumPairs", "int", "0", {}, "0 = all")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "close_measure";
+        o.category = "度量";
+        o.title = "close_measure 释放测量对象";
+        o.params = {mk("handle", "MeasureHandle", "int", "0", {},
+                       "0 = current measure handle")};
         ops.push_back(o);
     }
 
@@ -1750,6 +1966,332 @@ OpOutput runOp(const std::string& id, const hv::Image& image,
                 }
             }
             out.text = os.str();
+        }
+        else if (op == "gen_measure_rectangle2")
+        {
+            const double row = parseDouble(params, "row", 50.0);
+            const double col = parseDouble(params, "col", 100.0);
+            const double phi = parseDouble(params, "phi", 0.0);
+            const double len1 = parseDouble(params, "length1", 30.0);
+            const double len2 = parseDouble(params, "length2", 5.0);
+            int width = parseInt(params, "width", 0);
+            int height = parseInt(params, "height", 0);
+            if (width <= 0)
+                width = image.width();
+            if (height <= 0)
+                height = image.height();
+            const hv::MetrologyInterpolation interp =
+                parseInterpolation(parseString(params, "interpolation",
+                                               "bilinear"));
+            const int h =
+                hv::genMeasureRectangle2(row, col, phi, len1, len2, width,
+                                         height, interp);
+            std::ostringstream os;
+            os << "handle = " << h << "\n";
+            os << "row = " << fmt(row, 10) << "\n";
+            os << "column = " << fmt(col, 10) << "\n";
+            os << "phi = " << fmt(phi, 10) << "\n";
+            os << "length1 = " << fmt(len1, 10) << "\n";
+            os << "length2 = " << fmt(len2, 10) << "\n";
+            os << "width = " << width << "\n";
+            os << "height = " << height << "\n";
+            out.text = os.str();
+
+            // 仅用于显示：测量矩形四角。
+            const double ur = -std::sin(phi), uc = std::cos(phi);
+            const double vr = std::cos(phi), vc = std::sin(phi);
+            std::vector<float> xs, ys;
+            const int signs[5][2] = {{1, 1}, {1, -1}, {-1, -1}, {-1, 1}, {1, 1}};
+            for (const auto& sg : signs)
+            {
+                const double rr = row + sg[0] * len1 * ur + sg[1] * len2 * vr;
+                const double cc = col + sg[0] * len1 * uc + sg[1] * len2 * vc;
+                xs.push_back(float(cc));
+                ys.push_back(float(rr));
+            }
+            hv::XldCont c(xs, ys, true);
+            out.contours.push_back(std::move(c));
+        }
+        else if (op == "measure_pos")
+        {
+            const int handle = measureHandle(params);
+            const double sigma = parseDouble(params, "sigma", 1.0);
+            const double threshold = parseDouble(params, "threshold", 30.0);
+            const std::string tr = lower(parseString(params, "transition", "all"));
+            hv::MetrologyTransition transition = hv::MetrologyTransition::All;
+            if (tr == "positive")
+                transition = hv::MetrologyTransition::Positive;
+            else if (tr == "negative")
+                transition = hv::MetrologyTransition::Negative;
+            else if (tr != "all")
+                throw std::invalid_argument("invalid transition: " + tr);
+            const std::string sel = lower(parseString(params, "select", "all"));
+            hv::MetrologySelect select = hv::MetrologySelect::All;
+            if (sel == "first")
+                select = hv::MetrologySelect::First;
+            else if (sel == "last")
+                select = hv::MetrologySelect::Last;
+            else if (sel != "all")
+                throw std::invalid_argument("invalid select: " + sel);
+
+            const hv::MeasurePosResult r =
+                hv::measurePos(image, handle, sigma, threshold, transition,
+                               select);
+            std::ostringstream os;
+            os << "edges = " << r.edges.size() << "\n";
+            os << "distances = " << r.distance.size() << "\n";
+            for (size_t i = 0; i < r.edges.size(); ++i)
+            {
+                os << "edge[" << i << "].row = " << fmt(r.edges[i].row, 10)
+                   << "\n";
+                os << "edge[" << i << "].column = "
+                   << fmt(r.edges[i].column, 10) << "\n";
+                os << "edge[" << i << "].amplitude = "
+                   << fmt(r.edges[i].amplitude, 10) << "\n";
+            }
+            for (size_t i = 0; i < r.distance.size(); ++i)
+                os << "distance[" << i << "] = " << fmt(r.distance[i], 10)
+                   << "\n";
+            out.text = os.str();
+            for (const hv::MetrologyEdge& e : r.edges)
+                addMeasureMarker(out, e.row, e.column);
+        }
+        else if (op == "measure_pairs")
+        {
+            const int handle = measureHandle(params);
+            const double sigma = parseDouble(params, "sigma", 1.0);
+            const double threshold = parseDouble(params, "threshold", 30.0);
+            const std::string tr = lower(parseString(params, "transition", "all"));
+            const std::string sel = lower(parseString(params, "select", "all"));
+            hv::MetrologySelect select = hv::MetrologySelect::All;
+            if (sel == "first")
+                select = hv::MetrologySelect::First;
+            else if (sel == "last")
+                select = hv::MetrologySelect::Last;
+            else if (sel != "all")
+                throw std::invalid_argument("invalid select: " + sel);
+
+            const hv::MeasurePairsResult r =
+                hv::measurePairs(image, handle, sigma, threshold, tr, select);
+            std::ostringstream os;
+            os << "pairs = " << r.first.size() << "\n";
+            os << "intra_distances = " << r.intraDistance.size() << "\n";
+            os << "inter_distances = " << r.interDistance.size() << "\n";
+            for (size_t i = 0; i < r.first.size(); ++i)
+            {
+                os << "pair[" << i << "].row_first = "
+                   << fmt(r.first[i].row, 10) << "\n";
+                os << "pair[" << i << "].column_first = "
+                   << fmt(r.first[i].column, 10) << "\n";
+                os << "pair[" << i << "].amplitude_first = "
+                   << fmt(r.first[i].amplitude, 10) << "\n";
+                os << "pair[" << i << "].row_second = "
+                   << fmt(r.second[i].row, 10) << "\n";
+                os << "pair[" << i << "].column_second = "
+                   << fmt(r.second[i].column, 10) << "\n";
+                os << "pair[" << i << "].amplitude_second = "
+                   << fmt(r.second[i].amplitude, 10) << "\n";
+                os << "pair[" << i << "].intra_distance = "
+                   << fmt(r.intraDistance[i], 10) << "\n";
+                if (i < r.interDistance.size())
+                    os << "pair[" << i << "].inter_distance = "
+                       << fmt(r.interDistance[i], 10) << "\n";
+            }
+            out.text = os.str();
+            for (size_t i = 0; i < r.first.size(); ++i)
+            {
+                std::vector<float> xs{float(r.first[i].column),
+                                      float(r.second[i].column)};
+                std::vector<float> ys{float(r.first[i].row),
+                                      float(r.second[i].row)};
+                hv::XldCont c(xs, ys, false);
+                out.contours.push_back(std::move(c));
+            }
+        }
+        else if (op == "close_measure")
+        {
+            const int handle = measureHandle(params);
+            if (!hv::closeMeasure(handle))
+                throw std::invalid_argument("close_measure: invalid handle");
+            std::ostringstream os;
+            os << "handle = " << handle << "\n";
+            os << "closed = 1\n";
+            out.text = os.str();
+        }
+        else if (op == "set_fuzzy_measure" ||
+                 op == "set_fuzzy_measure_norm_pair")
+        {
+            const int handle = measureHandle(params);
+            const std::string type =
+                lower(parseString(params, "set_type", "contrast"));
+            std::vector<double> x, y;
+            parseFuzzyFunction(params, x, y);
+            const bool norm = (op == "set_fuzzy_measure_norm_pair");
+            double pairSize = 0.0;
+            if (norm)
+            {
+                pairSize = parseDouble(params, "pair_size", 20.0);
+                hv::setFuzzyMeasureNormPair(handle, pairSize, type, x, y);
+            }
+            else
+                hv::setFuzzyMeasure(handle, type, x, y);
+            std::ostringstream os;
+            os << "handle = " << handle << "\n";
+            os << "set_type = " << type << "\n";
+            os << "points = " << x.size() << "\n";
+            os << "normalized = " << (norm ? 1 : 0) << "\n";
+            if (norm)
+                os << "pair_size = " << fmt(pairSize, 10) << "\n";
+            out.text = os.str();
+        }
+        else if (op == "reset_fuzzy_measure")
+        {
+            const int handle = measureHandle(params);
+            const std::string type =
+                lower(parseString(params, "set_type", "contrast"));
+            const bool removed = hv::resetFuzzyMeasure(handle, type);
+            std::ostringstream os;
+            os << "handle = " << handle << "\n";
+            os << "reset = " << type << "\n";
+            os << "removed = " << (removed ? 1 : 0) << "\n";
+            out.text = os.str();
+        }
+        else if (op == "fuzzy_measure_pos")
+        {
+            const int handle = measureHandle(params);
+            const double sigma = parseDouble(params, "sigma", 1.0);
+            const double amp = parseDouble(params, "amp_thresh", 30.0);
+            const double fz = parseDouble(params, "fuzzy_thresh", 0.5);
+            const hv::MetrologyTransition tr =
+                parseMeasureTransition(parseString(params, "transition", "all"));
+            const hv::FuzzyMeasurePosResult r =
+                hv::fuzzyMeasurePos(image, handle, sigma, amp, fz, tr);
+            std::ostringstream os;
+            os << "edges = " << r.edges.size() << "\n";
+            os << "fuzzy_scores = " << r.fuzzyScore.size() << "\n";
+            os << "distances = " << r.distance.size() << "\n";
+            for (size_t i = 0; i < r.edges.size(); ++i)
+            {
+                os << "edge[" << i << "].row = " << fmt(r.edges[i].row, 10)
+                   << "\n";
+                os << "edge[" << i << "].column = "
+                   << fmt(r.edges[i].column, 10) << "\n";
+                os << "edge[" << i << "].amplitude = "
+                   << fmt(r.edges[i].amplitude, 10) << "\n";
+                os << "edge[" << i << "].fuzzy_score = "
+                   << fmt(r.fuzzyScore[i], 10) << "\n";
+            }
+            for (size_t i = 0; i < r.distance.size(); ++i)
+                os << "distance[" << i << "] = " << fmt(r.distance[i], 10)
+                   << "\n";
+            out.text = os.str();
+            for (const hv::MetrologyEdge& e : r.edges)
+                addMeasureMarker(out, e.row, e.column);
+        }
+        else if (op == "fuzzy_measure_pairs")
+        {
+            const int handle = measureHandle(params);
+            const double sigma = parseDouble(params, "sigma", 1.0);
+            const double amp = parseDouble(params, "amp_thresh", 30.0);
+            const double fz = parseDouble(params, "fuzzy_thresh", 0.5);
+            const std::string tr =
+                lower(parseString(params, "transition", "all"));
+            const hv::FuzzyMeasurePairsResult r =
+                hv::fuzzyMeasurePairs(image, handle, sigma, amp, fz, tr);
+            std::ostringstream os;
+            os << "pairs = " << r.first.size() << "\n";
+            os << "centers = " << r.centerRow.size() << "\n";
+            os << "fuzzy_scores = " << r.fuzzyScore.size() << "\n";
+            os << "intra_distances = " << r.intraDistance.size() << "\n";
+            os << "inter_distances = " << r.interDistance.size() << "\n";
+            for (size_t i = 0; i < r.first.size(); ++i)
+            {
+                os << "pair[" << i << "].row_first = "
+                   << fmt(r.first[i].row, 10) << "\n";
+                os << "pair[" << i << "].column_first = "
+                   << fmt(r.first[i].column, 10) << "\n";
+                os << "pair[" << i << "].amplitude_first = "
+                   << fmt(r.first[i].amplitude, 10) << "\n";
+                os << "pair[" << i << "].row_second = "
+                   << fmt(r.second[i].row, 10) << "\n";
+                os << "pair[" << i << "].column_second = "
+                   << fmt(r.second[i].column, 10) << "\n";
+                os << "pair[" << i << "].amplitude_second = "
+                   << fmt(r.second[i].amplitude, 10) << "\n";
+                os << "pair[" << i << "].row_center = "
+                   << fmt(r.centerRow[i], 10) << "\n";
+                os << "pair[" << i << "].column_center = "
+                   << fmt(r.centerColumn[i], 10) << "\n";
+                os << "pair[" << i << "].fuzzy_score = "
+                   << fmt(r.fuzzyScore[i], 10) << "\n";
+                os << "pair[" << i << "].intra_distance = "
+                   << fmt(r.intraDistance[i], 10) << "\n";
+                if (i < r.interDistance.size())
+                    os << "pair[" << i << "].inter_distance = "
+                       << fmt(r.interDistance[i], 10) << "\n";
+            }
+            out.text = os.str();
+            for (size_t i = 0; i < r.first.size(); ++i)
+            {
+                std::vector<float> xs{float(r.first[i].column),
+                                      float(r.second[i].column)};
+                std::vector<float> ys{float(r.first[i].row),
+                                      float(r.second[i].row)};
+                hv::XldCont c(xs, ys, false);
+                out.contours.push_back(std::move(c));
+            }
+        }
+        else if (op == "fuzzy_measure_pairing")
+        {
+            const int handle = measureHandle(params);
+            const double sigma = parseDouble(params, "sigma", 1.0);
+            const double amp = parseDouble(params, "amp_thresh", 30.0);
+            const double fz = parseDouble(params, "fuzzy_thresh", 0.5);
+            const std::string tr =
+                lower(parseString(params, "transition", "all"));
+            const std::string pairing =
+                lower(parseString(params, "pairing", "no_restriction"));
+            const int numPairs = parseInt(params, "num_pairs", 0);
+            const hv::FuzzyMeasurePairingResult r = hv::fuzzyMeasurePairing(
+                image, handle, sigma, amp, fz, tr, pairing, numPairs);
+            std::ostringstream os;
+            os << "pairs = " << r.first.size() << "\n";
+            os << "centers = " << r.centerRow.size() << "\n";
+            os << "fuzzy_scores = " << r.fuzzyScore.size() << "\n";
+            os << "intra_distances = " << r.intraDistance.size() << "\n";
+            for (size_t i = 0; i < r.first.size(); ++i)
+            {
+                os << "pair[" << i << "].row_first = "
+                   << fmt(r.first[i].row, 10) << "\n";
+                os << "pair[" << i << "].column_first = "
+                   << fmt(r.first[i].column, 10) << "\n";
+                os << "pair[" << i << "].amplitude_first = "
+                   << fmt(r.first[i].amplitude, 10) << "\n";
+                os << "pair[" << i << "].row_second = "
+                   << fmt(r.second[i].row, 10) << "\n";
+                os << "pair[" << i << "].column_second = "
+                   << fmt(r.second[i].column, 10) << "\n";
+                os << "pair[" << i << "].amplitude_second = "
+                   << fmt(r.second[i].amplitude, 10) << "\n";
+                os << "pair[" << i << "].row_pair_center = "
+                   << fmt(r.centerRow[i], 10) << "\n";
+                os << "pair[" << i << "].column_pair_center = "
+                   << fmt(r.centerColumn[i], 10) << "\n";
+                os << "pair[" << i << "].fuzzy_score = "
+                   << fmt(r.fuzzyScore[i], 10) << "\n";
+                os << "pair[" << i << "].intra_distance = "
+                   << fmt(r.intraDistance[i], 10) << "\n";
+            }
+            out.text = os.str();
+            for (size_t i = 0; i < r.first.size(); ++i)
+            {
+                std::vector<float> xs{float(r.first[i].column),
+                                      float(r.second[i].column)};
+                std::vector<float> ys{float(r.first[i].row),
+                                      float(r.second[i].row)};
+                hv::XldCont c(xs, ys, false);
+                out.contours.push_back(std::move(c));
+            }
         }
         else
         {

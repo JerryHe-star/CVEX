@@ -1,9 +1,20 @@
 # vision 项目交接文档（HALCON 20.11 算子复刻）
 
-> 最后更新：2026-12-08（简单算子 + 2D Metrology 两个批次完成；当前状态见文末 §12；逐轮证据链见 doc/todo.md 「接手入口」与 COMPARE_REPORT/FINAL_REPORT）
+> 最后更新：2026-12-10（简单算子 + 2D Metrology + 1D 测量三个批次完成；当前状态见文末 §12；逐轮证据链见 doc/todo.md 「接手入口」与 COMPARE_REPORT/FINAL_REPORT）
+> 2026-12-10：HALCON 1D 测量 + 模糊测量算子（`gen_measure_rectangle2` /
+> `measure_pos` / `measure_pairs` / `close_measure` / `set_fuzzy_measure*` /
+> `reset_fuzzy_measure` / `fuzzy_measure_pos` / `fuzzy_measure_pairs` /
+> `fuzzy_measure_pairing`）已实现，语义与 tuple 长度/符号/配对按 HALCON
+> 20.11 探针对齐；`E:\test\measure\sample\1.png` 的 4 根粗黑线用
+> `fuzzy_measure_pairs`（size 模糊函数）得到 4 对（宽度
+> 15.10/14.38/14.13/15.41 px），与 HALCON 一致。算子注册表 52→62；
+> 说明见 doc/METROLOGY.md §3.5/§3.6，测试见 `vision_tests metrology` 的
+> measureOpsTest / fuzzyMeasureTest；速度对比见 doc/MEASURE_SPEED.md
+> （单张流程快 7–80 倍；稳态轴向/近轴 0.6–0.7× HALCON 耗时，旋转 ~1.1×；
+> 近轴角度自动吸附、任意角度第 2 次 measure 起用懒加载采样表）。
 > 2026-12-08：2D Metrology 10 个算子（metrology model / 四种形状 add /
 > apply / get_result / get_result_contour）已实现并纳入
-> `vision_tests metrology`（4 个形状 HALCON golden），算子注册表 42→52；
+> `vision_tests metrology`（4 个形状 HALCON golden），算子注册表 42→62；
 > 实现说明见 doc/METROLOGY.md。
 > 2026-12-08：25 个简单算子（zoom/crop/reduce、mean_image、灰度形态学、
 > binary_threshold、gen_*、圆形态学、smallest_*、area_center）已实现并纳入
@@ -1860,7 +1871,7 @@ deriche1 30.7 vs 20.5（1.50×）、lanser2 34.2 vs 38.0（0.90×）。
 `ctest -C Release` 10/10、`vision_tests region` 全部 PASS、
 `vision_tests simple` 55/55、`vision_tests metrology` 0 失败、
 `matchTest --selftest` PASS、`vision_ops`/`vision_gui` selftest 0 失败、
-算子注册表 52 个。
+算子注册表 62 个。
 
 ### 12.2 剩余 DIFF（全部是结构性缺口，证据见 doc/todo.md §G）
 

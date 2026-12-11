@@ -72,6 +72,26 @@ void runCase(const char* name, int w, int h, int iters, F&& fn)
     std::printf("%-24s %8.3f ms  %8.2f MPix/s\n", name, med, mps);
 }
 
+/// 只报中位耗时（1D 测量用：MPix/s 没有意义）。
+template <typename F>
+double medianMsOp(int iters, F&& fn)
+{
+    volatile long sink = 0;
+    for (int i = 0; i < 3; ++i)
+        fn(sink); // warmup
+    std::vector<double> ms;
+    ms.reserve((size_t)iters);
+    for (int i = 0; i < iters; ++i)
+    {
+        const auto t0 = Clock::now();
+        fn(sink);
+        const auto t1 = Clock::now();
+        ms.push_back(
+            std::chrono::duration<double, std::milli>(t1 - t0).count());
+    }
+    return medianMs(ms);
+}
+
 } // namespace
 
 int runBenchCli(int argc, char** argv)
@@ -80,6 +100,9 @@ int runBenchCli(int argc, char** argv)
     std::string op = "all";
     std::string inputPath;
     int measuresOverride = 0;
+    double roiRow = 0.0, roiCol = 0.0;
+    double roiPhi = 1.5707963267948966;
+    double roiL1 = 0.0, roiL2 = 5.0;
     for (int i = 1; i < argc; ++i)
     {
         if (!std::strcmp(argv[i], "--w") && i + 1 < argc)
@@ -94,11 +117,22 @@ int runBenchCli(int argc, char** argv)
             measuresOverride = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--input") && i + 1 < argc)
             inputPath = argv[++i];
+        else if (!std::strcmp(argv[i], "--row") && i + 1 < argc)
+            roiRow = std::atof(argv[++i]);
+        else if (!std::strcmp(argv[i], "--col") && i + 1 < argc)
+            roiCol = std::atof(argv[++i]);
+        else if (!std::strcmp(argv[i], "--phi") && i + 1 < argc)
+            roiPhi = std::atof(argv[++i]);
+        else if (!std::strcmp(argv[i], "--l1") && i + 1 < argc)
+            roiL1 = std::atof(argv[++i]);
+        else if (!std::strcmp(argv[i], "--l2") && i + 1 < argc)
+            roiL2 = std::atof(argv[++i]);
         else
         {
             std::printf("usage: vision_tests bench [--w N] [--h N] "
                         "[--iters N] [--op all|sobel|intensity|edges|file|"
-                        "metrology] [--measures N] "
+                        "metrology|measure] [--measures N] "
+                        "[--row R] [--col C] [--phi P] [--l1 L1] [--l2 L2] "
                         "[--input path]\n");
             return 2;
         }
@@ -368,6 +402,170 @@ int runBenchCli(int argc, char** argv)
                         sink += (long)cs.size() + (long)cs[0].size();
                     });
         }
+        return 0;
+    }
+    if (op == "measure")
+    {
+#ifdef _WIN32
+        // 与 HALCON speed probe 相同：固定到 CPU 0。
+        SetThreadAffinityMask(GetCurrentThread(), 1);
+        SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
+#endif
+        if (inputPath.empty())
+        {
+            // 合成横条纹（与 HALCON 探针共用同一几何，内容只影响边缘数量）。
+            img.create(h, w, CV_8UC1);
+            for (int r = 0; r < h; ++r)
+                for (int c = 0; c < w; ++c)
+                {
+                    const int band = (r / 40) % 2;
+                    img.at<uint8_t>(r, c) = uint8_t(band ? 40 : 200);
+                }
+        }
+        hv::Image mimg = hv::Image::fromMat(img);
+        const int iw = mimg.width(), ih = mimg.height();
+        const double row = roiRow > 0.0 ? roiRow : 0.5 * double(ih);
+        const double col = roiCol > 0.0 ? roiCol : 0.5 * double(iw);
+        const double l1 =
+            roiL1 > 0.0 ? roiL1 : std::max(1.0, 0.5 * double(ih) - 20.0);
+        const double l2 = roiL2;
+        std::printf("measure roi: row=%.3f col=%.3f phi=%.4f l1=%.3f l2=%.3f "
+                    "image=%dx%d threads=%d\n",
+                    row, col, roiPhi, l1, l2, iw, ih, cv::getNumThreads());
+
+        hv::MeasureStore::instance().clear();
+        const double genMs = medianMsOp(iters, [&](volatile long& sink) {
+            const int hd = hv::genMeasureRectangle2(
+                row, col, roiPhi, l1, l2, iw, ih,
+                hv::MetrologyInterpolation::Bilinear);
+            sink += hd;
+            hv::closeMeasure(hd);
+        });
+        std::printf("%-24s %8.4f ms\n", "gen_measure_rectangle2", genMs);
+
+        const int handle = hv::genMeasureRectangle2(
+            row, col, roiPhi, l1, l2, iw, ih,
+            hv::MetrologyInterpolation::Bilinear);
+
+        // 先把 CPU 频率拉到稳定状态（小图只有几十微秒，冷启动会明显偏高）。
+        {
+            volatile long warm = 0;
+            const auto t0 = Clock::now();
+            while (std::chrono::duration<double, std::milli>(Clock::now() - t0)
+                       .count() < 120.0)
+            {
+                const hv::MeasurePosResult r = hv::measurePos(
+                    mimg, handle, 1.5, 30, hv::MetrologyTransition::All,
+                    hv::MetrologySelect::All);
+                warm += (long)r.edges.size();
+            }
+        }
+
+        {
+            const hv::MeasurePosResult once = hv::measurePos(
+                mimg, handle, 1.5, 30, hv::MetrologyTransition::All,
+                hv::MetrologySelect::All);
+            const double ms = medianMsOp(iters, [&](volatile long& sink) {
+                const hv::MeasurePosResult r = hv::measurePos(
+                    mimg, handle, 1.5, 30, hv::MetrologyTransition::All,
+                    hv::MetrologySelect::All);
+                sink += (long)r.edges.size();
+            });
+            std::printf("%-24s %8.4f ms  edges=%zu\n", "measure_pos", ms,
+                        once.edges.size());
+        }
+        {
+            // 单发：每次新建 handle 再测一次（模拟每张图重新 gen 的用法）。
+            const double ms = medianMsOp(std::min(iters, 100),
+                                         [&](volatile long& sink) {
+                const int h = hv::genMeasureRectangle2(
+                    row, col, roiPhi, l1, l2, iw, ih,
+                    hv::MetrologyInterpolation::Bilinear);
+                const hv::MeasurePosResult r = hv::measurePos(
+                    mimg, h, 1.5, 30, hv::MetrologyTransition::All,
+                    hv::MetrologySelect::All);
+                sink += (long)r.edges.size() + h;
+                hv::closeMeasure(h);
+            });
+            std::printf("%-24s %8.4f ms  (new handle each call)\n",
+                        "gen+measure_pos_single", ms);
+        }
+        {
+            const hv::MeasurePairsResult once = hv::measurePairs(
+                mimg, handle, 1.5, 30, "negative", hv::MetrologySelect::All);
+            const double ms = medianMsOp(iters, [&](volatile long& sink) {
+                const hv::MeasurePairsResult r = hv::measurePairs(
+                    mimg, handle, 1.5, 30, "negative",
+                    hv::MetrologySelect::All);
+                sink += (long)r.first.size();
+            });
+            std::printf("%-24s %8.4f ms  pairs=%zu\n", "measure_pairs", ms,
+                        once.first.size());
+        }
+
+        hv::setFuzzyMeasure(handle, "contrast", {0, 25, 50, 100, 255},
+                            {0, 0.25, 0.5, 1, 1});
+        hv::setFuzzyMeasure(handle, "position", {-90, 90}, {0, 1});
+        {
+            const double ms = medianMsOp(iters, [&](volatile long& sink) {
+                hv::setFuzzyMeasure(handle, "position", {-90, 90}, {0, 1});
+                sink += 1;
+            });
+            std::printf("%-24s %8.4f ms\n", "set_fuzzy_measure", ms);
+        }
+        {
+            // 无模糊集合：只测 fuzzy 路径本身的开销。
+            hv::MeasureObject* mo = hv::MeasureStore::instance().get(handle);
+            mo->fuzzySets.clear();
+            const double ms = medianMsOp(iters, [&](volatile long& sink) {
+                const hv::FuzzyMeasurePosResult r = hv::fuzzyMeasurePos(
+                    mimg, handle, 1.5, 30, 0.0, hv::MetrologyTransition::All);
+                sink += (long)r.edges.size();
+            });
+            std::printf("%-24s %8.4f ms  (no sets)\n",
+                        "fuzzy_measure_pos_base", ms);
+            hv::setFuzzyMeasure(handle, "contrast", {0, 25, 50, 100, 255},
+                                {0, 0.25, 0.5, 1, 1});
+            hv::setFuzzyMeasure(handle, "position", {-90, 90}, {0, 1});
+        }
+        {
+            const hv::FuzzyMeasurePosResult once = hv::fuzzyMeasurePos(
+                mimg, handle, 1.5, 30, 0.5, hv::MetrologyTransition::All);
+            const double ms = medianMsOp(iters, [&](volatile long& sink) {
+                const hv::FuzzyMeasurePosResult r = hv::fuzzyMeasurePos(
+                    mimg, handle, 1.5, 30, 0.5, hv::MetrologyTransition::All);
+                sink += (long)r.edges.size();
+            });
+            std::printf("%-24s %8.4f ms  edges=%zu\n", "fuzzy_measure_pos", ms,
+                        once.edges.size());
+        }
+        hv::resetFuzzyMeasure(handle, "contrast");
+        hv::resetFuzzyMeasure(handle, "position");
+        hv::setFuzzyMeasure(handle, "size", {0, 10, 20, 40}, {0, 0.5, 1, 0});
+        {
+            const hv::FuzzyMeasurePairsResult once = hv::fuzzyMeasurePairs(
+                mimg, handle, 1.5, 30, 0.5, "negative");
+            const double ms = medianMsOp(iters, [&](volatile long& sink) {
+                const hv::FuzzyMeasurePairsResult r = hv::fuzzyMeasurePairs(
+                    mimg, handle, 1.5, 30, 0.5, "negative");
+                sink += (long)r.first.size();
+            });
+            std::printf("%-24s %8.4f ms  pairs=%zu\n", "fuzzy_measure_pairs",
+                        ms, once.first.size());
+        }
+        {
+            const hv::FuzzyMeasurePairingResult once = hv::fuzzyMeasurePairing(
+                mimg, handle, 1.5, 30, 0.5, "negative", "no_restriction", 0);
+            const double ms = medianMsOp(iters, [&](volatile long& sink) {
+                const hv::FuzzyMeasurePairingResult r = hv::fuzzyMeasurePairing(
+                    mimg, handle, 1.5, 30, 0.5, "negative", "no_restriction", 0);
+                sink += (long)r.first.size();
+            });
+            std::printf("%-24s %8.4f ms  pairs=%zu\n",
+                        "fuzzy_measure_pairing", ms, once.first.size());
+        }
+        hv::closeMeasure(handle);
+        hv::MeasureStore::instance().clear();
         return 0;
     }
     return 0;
