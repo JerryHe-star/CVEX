@@ -59,32 +59,59 @@ build\bin\Release\vision_gui.exe --selftest
 |---|---|---|
 | 图像 | `zoom_image_factor` | ScaleWidth、ScaleHeight、Interpolation nearest_neighbor/bilinear/constant |
 | 图像 | `crop_domain` / `reduce_domain` | 当前区域作为 domain（无区域时整幅图） |
+| 图像 | `convert_image_type` | Type byte/int1/int2/uint2/int4/real |
+| 图像 | `crop_rectangle1` | Row1、Col1、Row2、Col2 |
 | 滤波器 | `gauss_filter` | Size 3/5/7/9/11 |
 | 滤波器 | `smooth_image` | Filter gauss/deriche1/deriche2、Alpha |
 | 滤波器 | `sobel_amp` | FilterType 6 种、Size 3..13 |
 | 滤波器 | `derivate_gauss` | Component x/y/xx/xy/yy/none/gradient/laplace、Sigma |
 | 滤波器 | `mean_image` | MaskWidth、MaskHeight（偶数自动 +1） |
+| 滤波器 | `median_image` | MaskType circle/square、Radius、Margin |
+| 滤波器 | `laplace` | ResultType absolute/signed、MaskSize、FilterMask n_4/n_8 |
+| 滤波器 | `diff_of_gauss` | Sigma、SigFactor |
+| 滤波器 | `edges_image` | Filter、Alpha、NMS、Low、High（输出幅值/方向图） |
+| 滤波器 | `points_foerstner` | SigmaGrad/SigmaInt/SigmaPoints、ThreshInhom/Shape、Smoothing |
 | 边缘 | `edges_sub_pix` | Filter 9 种、Alpha、Low、High |
 | 线段 | `lines_gauss` | Sigma、Low、High、LightDark、ExtractWidth、LineModel、CompleteJunctions |
 | 亚像素 | `threshold_sub_pix` | Threshold |
 | 亚像素 | `local_max_sub_pix` / `local_min_sub_pix` | Filter、Sigma、Threshold |
 | 区域生成 | `gen_rectangle1` / `gen_rectangle2` / `gen_circle` | 矩形/旋转矩形/圆的几何参数 |
 | 区域生成 | `gen_region_points` / `gen_region_polygon` / `gen_region_polygon_filled` | Rows、Columns（逗号分隔） |
+| 区域生成 | `region_to_bin` | ForegroundGray、BackgroundGray、Width、Height |
 | 区域 | `threshold` | MinGray、MaxGray |
 | 区域 | `dyn_threshold` | Offset、LightDark 4 种、MeanWidth/MeanHeight（内建 mean_image） |
 | 区域 | `binary_threshold` | Method max_separability/smooth_histo、LightDark |
 | 区域 | `connection` | Connectivity、MaxConnection |
 | 区域 | `dilation_circle` / `opening_circle` / `closing_circle` | Radius |
+| 区域 | `erosion1` / `dilation1` / `opening` / `closing` | StructElement square/rectangle/cross/circle、Width/Height/Radius、Iterations |
+| 区域 | `hit_or_miss` | SE1/SE2 尺寸、Row、Column |
+| 区域 | `fast_threshold` | MinGray、MaxGray、MinSize |
+| 区域 | `hysteresis_threshold` | Low、High、MaxLength |
+| 区域 | `auto_threshold` | Sigma（输出多个灰度段区域） |
 | 区域 | `gray_opening` / `gray_closing` | Width、Height（平坦圆盘 SE） |
 | 区域 | `gray_opening_rect` / `gray_erosion_rect` | MaskHeight、MaskWidth |
 | 区域 | `select_shape` | Feature、Min、Max、Operation |
 | 区域 | `shape_trans` | Type |
 | 区域 | `fill_up` | — |
 | 区域 | `boundary` | Type inner/outer/inner_filled |
+| 区域 | `skeleton` / `junctions_skeleton` | 当前区域（`junctions` 输出端点 + 分叉点两个 region） |
+| 区域 | `split_skeleton_lines` / `split_skeleton_region` | MaxDistance（`lines` 输出 XLD 线段） |
+| 滤波器 | `gray_skeleton` | 无参数（byte/uint2 灰度细化） |
+| 特征 | `fit_line_contour_xld` / `fit_rectangle2_contour_xld` | Algorithm、MaxNumPoints、ClippingEndPoints、Iterations、ClippingFactor |
+| 特征 | `fit_circle_contour_xld` / `fit_ellipse_contour_xld` | 同上 + MaxClosureDist（椭圆另有 VossTabSize） |
+| 特征 | `area_center_xld` / `length_xld` / `orientation_xld` / `smallest_rectangle2_xld` | 上一次输出的轮廓 |
+| 特征 | `select_shape_xld` | Features、Operation and/or、Min、Max |
+
+> 四个 `fit_*_contour_xld` 都是轮廓输入：GUI 使用**上一次运行输出的
+> 轮廓**（先用 `edges_sub_pix` / `lines_gauss` 等）；CLI 用
+> `--contours contours.csv` 显式传入，`script` 模式自动把上一步轮廓
+> 传给下一步。
 | 区域 | `distance_transform` | Metric、Foreground |
 | 特征 | `smallest_rectangle1` / `smallest_rectangle2` / `smallest_circle` / `area_center` | 当前区域 |
 | 特征 | `intensity` | 当前区域 |
 | 特征 | `region_features` | Features（逗号分隔） |
+| 特征 | `min_max_gray` | Percent |
+| 特征 | `gray_histo` | 当前区域（byte 256 / uint2 65536 档） |
 | 特征 | `estimate_noise` | Method 4 种、Percent |
 | 度量 | `create_metrology_model` | —（创建并设为当前模型） |
 | 度量 | `set_metrology_model_image_size` | Handle、Width/Height（0 = 输入图尺寸） |

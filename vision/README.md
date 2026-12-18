@@ -19,7 +19,7 @@
 | 工具 | 用途 | 文档 |
 |---|---|---|
 | `vision_gui` | 算子测试界面：读图 → 选算子/参数 → 运行 → Region/XLD 叠加 → 导出 | [doc/GUI.md](doc/GUI.md) |
-| `vision_ops` | 无界面算子运行器（62 个算子；`list` / `run` / `script` / `selftest`） | [doc/GUI.md](doc/GUI.md) §4 |
+| `vision_ops` | 无界面算子运行器（94 个算子；`list` / `run` / `script` / `selftest`） | [doc/GUI.md](doc/GUI.md) §4 |
 | `vision_compare` | 本实现 vs HALCON 20.11 的速度/精度对照器（可选链接 HALCON） | [doc/COMPARE_REPORT.md](doc/COMPARE_REPORT.md) |
 
 ```bat
@@ -163,9 +163,9 @@ PUBLIC 链接 `vision_core` 以复用 `regionMorphology` 的 IPThinning 复刻�
 |---|---|---|---|
 | 3D Reconstruction | `src/3d_reconstruction/ps_core.*` | `photometric_stereo` | `3d_reconstruction/CIPShapeFrom.c` |
 | 3D Reconstruction | `src/3d_reconstruction/dff_core.*` | `depth_from_focus`、`select_grayvalues_from_channels` | `3d_reconstruction/CIPDFF.c` |
-| Filters | `src/filter/deriv_core.*`、`binomial_filter.*`、`gauss_filter.*`、`smooth_image.*`、`edges_sub_pix.*`、`lines_gauss.*`、`zoom_image.*`、`mean_image.*` | `derivate_gauss`、`derivate_vector_field`、`binomial_filter`（正方形掩膜，byte）、`gauss_filter`（Size 3/5/7/9/11，byte）、`smooth_image`（gauss/deriche1/deriche2；deriche2 边界 2px 内近似）、`edges_sub_pix`（8 个 Filter 名；BLOB sobel 链分组未闭环）、`lines_gauss`（脊线+方向/响应/宽度属性；模型表修正未闭环）、`zoom_image_factor`（nearest/bilinear/constant；二进制比例逐像素）、`mean_image`（镜像边界、byte 四舍五入） | `filter/CIPGauss.c`、`CIPBinomial.c`、`IPSmooth.c`、`CIPEdgeSub.c`、`CIPLinesGauss.c`、`IPZoom.c` |
+| Filters | `src/filter/deriv_core.*`、`binomial_filter.*`、`gauss_filter.*`、`smooth_image.*`、`edges_sub_pix.*`、`lines_gauss.*`、`zoom_image.*`、`mean_image.*`、`gray_skeleton.*`、`image_ops.*`、`image_filters2.*` | `derivate_gauss`、`derivate_vector_field`、`binomial_filter`（正方形掩膜，byte）、`gauss_filter`（Size 3/5/7/9/11，byte）、`smooth_image`（gauss/deriche1/deriche2；deriche2 边界 2px 内近似）、`edges_sub_pix`（8 个 Filter 名；BLOB sobel 链分组未闭环）、`lines_gauss`（脊线+方向/响应/宽度属性；模型表修正未闭环）、`zoom_image_factor`（nearest/bilinear/constant；二进制比例逐像素）、`mean_image`（镜像边界、byte 四舍五入）、`gray_skeleton`（byte/uint2 灰度细化，一次局部判定 + 8 项连通性表）、`convert_image_type`（byte/int1/int2/uint2/int4/real；饱和 + round-half-away）、`crop_rectangle1`、`min_max_gray`（Percent 两端裁剪）、`gray_histo`（byte 256/uint2 65536 档）、`median_image`、`laplace`（n_4/n_8）、`diff_of_gauss`（幅度近似）、`edges_image`（幅值/方向近似）、`points_foerstner`（简化） | `filter/CIPGauss.c`、`CIPBinomial.c`、`IPSmooth.c`、`CIPEdgeSub.c`、`CIPLinesGauss.c`、`IPZoom.c`、`CIPGreySkel.c`、`CIPConversion.c`、`CIPThresholding.c` |
 | Morphology | `src/morphology/regionMorphology.*`、`gray_morphology.*` | `erosion_circle`、`dilation_circle`、`opening_circle`、`closing_circle`、`erosion_rectangle1`、`dilation_rectangle1`、`opening_rectangle1`、`closing_rectangle1`、`thinning`（`skeleton` 内部算法）、`gray_erosion/dilation/opening/closing`（任意 SE 图像）、`gray_erosion_rect/gray_opening_rect` | `morphology/CIPGolay.c`、`CIPMorpho.c`、`HRLOpenClose.c`、`HRLMinkowski.c`、`HRLEroDilRect.c`、`CIPSkel.c`、`CIPGreyMorph.c` |
-| Region | `src/region/region_primitives.*`、`region_ops.*`、`fill_up.*`、`boundary.*`、`contour.*`、`contour_skeleton.*`、`skeleton.*`、`threshold.*`、`binary_threshold.*`、`domain_ops.*`、`threshold_sub_pix.*`、`local_extrema.*`、`distance_transform.*`、`dyn_threshold.*`、`region_features.*`、`select_shape.*`、`select_shape_proto.*`、`shape_trans.*` | `region_features`（64 特征）、`select_shape`、`select_shape_proto`（7 个关系特征）、`connection`、`union1`、`union2`、`intersection`、`difference`、`symm_difference`、`complement`、`fill_up`、`fill_up_shape`、`boundary`、`get_region_contour`、`gen_contour_region_xld('center'/'border'/'border_holes')`、`gen_contours_skeleton_xld`、`threshold_sub_pix`、`local_max_sub_pix`/`local_min_sub_pix`、`gen_region_points/line/polygon/polygon_filled`、`clip_region`、`clip_region_rel`、`crop_domain`、`reduce_domain`、`skeleton`、`threshold`、`binary_threshold`（max_separability/smooth_histo）、`distance_transform`（city-block/chessboard/octagonal，输出 int4）、`dyn_threshold`（light/dark/equal/not_equal）、`smallest_circle`、`inner_circle`、`smallest_rectangle1/2`、`inner_rectangle1`、`elliptic_axis`、`convex`、`shape_trans`、`gen_circle/gen_rectangle1/gen_rectangle2/gen_ellipse` | `region/CIPSelectReg.c`、`HRLClip.c`、`HRLConvex.c`、`CIPSet.c`、`CIPFillUp.c`、`HRLFillUp.c`、`CIPMorpho.c`、`HRLContour.c`、`HRLToCont.c`、`HRLSpire.c`、`HRLGen.c`、`CIPPolygon.c`、`CIPSkel.c`、`CIPThresh.c`、`CIPDistTrans.c`、`CIPZCSubPix.c`、`CIPLocMax.c`、`HRLMorphShape.c`、`HRLDistance.c`、`HRLHull.c`、`HRLShape.c`、`CIPTransRegs.c` |
+| Region | `src/region/region_primitives.*`、`region_ops.*`、`fill_up.*`、`boundary.*`、`contour.*`、`contour_skeleton.*`、`skeleton.*`、`skeleton_ops.*`、`fit_xld.*`、`region_morph_ops.*`、`threshold_ops2.*`、`threshold.*`、`binary_threshold.*`、`domain_ops.*`、`threshold_sub_pix.*`、`local_extrema.*`、`distance_transform.*`、`dyn_threshold.*`、`region_features.*`、`select_shape.*`、`select_shape_proto.*`、`shape_trans.*` | `region_features`（64 特征）、`select_shape`、`select_shape_proto`（7 个关系特征）、`connection`、`union1`、`union2`、`intersection`、`difference`、`symm_difference`、`complement`、`fill_up`、`fill_up_shape`、`boundary`、`get_region_contour`、`gen_contour_region_xld('center'/'border'/'border_holes')`、`gen_contours_skeleton_xld`、`junctions_skeleton`、`split_skeleton_lines`、`split_skeleton_region`、`fit_line_contour_xld`、`fit_circle_contour_xld`、`fit_ellipse_contour_xld`、`fit_rectangle2_contour_xld`、`area_center_xld`、`length_xld`、`orientation_xld`、`smallest_rectangle2_xld`、`select_shape_xld`、`erosion1`、`dilation1`、`opening`、`closing`、`hit_or_miss`、`fast_threshold`、`hysteresis_threshold`、`auto_threshold`、`threshold_sub_pix`、`local_max_sub_pix`/`local_min_sub_pix`、`gen_region_points/line/polygon/polygon_filled`、`region_to_bin`、`clip_region`、`clip_region_rel`、`crop_domain`、`reduce_domain`、`skeleton`、`threshold`、`binary_threshold`（max_separability/smooth_histo）、`distance_transform`（city-block/chessboard/octagonal，输出 int4）、`dyn_threshold`（light/dark/equal/not_equal）、`smallest_circle`、`inner_circle`、`smallest_rectangle1/2`、`inner_rectangle1`、`elliptic_axis`、`convex`、`shape_trans`、`gen_circle/gen_rectangle1/gen_rectangle2/gen_ellipse` | `region/CIPSelectReg.c`、`HRLClip.c`、`HRLConvex.c`、`CIPSet.c`、`CIPFillUp.c`、`HRLFillUp.c`、`CIPMorpho.c`、`HRLContour.c`、`HRLToCont.c`、`HRLSpire.c`、`HRLGen.c`、`CIPPolygon.c`、`CIPSkel.c`、`CIPLabel.c`、`CIPThresh.c`、`CIPDistTrans.c`、`CIPZCSubPix.c`、`CIPLocMax.c`、`HRLMorphShape.c`、`HRLDistance.c`、`HRLHull.c`、`HRLShape.c`、`CIPTransRegs.c` |
 | Matching | `src/matching/templateMask.*`、`shapeMatch.*`、`nccMatch.*`、`planarDeformMatch.*`（`vision_matching` 库） | `create_shape_model`/`find_shape_model`（含 `*_shape_model` 的 scale/aniso 变体）、`create_ncc_model`/`find_ncc_model`、`create_planar_(un)calib_deformable_model`/`find_planar_(un)calib_deformable_model` | 算法文档见 `doc/matching/`；核心链：`filter/CIPEdgeSub.c`（边缘提取）、`region/CIPSkel.c`（IPThinning）、`matching/CIPMatch*.c` |
 | 2D Metrology | `src/metrology/metrology.*` | `create_metrology_model`、`set_metrology_model_image_size`、`add_metrology_object_{circle,ellipse,line,rectangle2}_measure`、`add_metrology_object_generic`、`apply_metrology_model`、`get_metrology_object_result`、`get_metrology_object_result_contour`；1D 测量 `gen_measure_rectangle2`、`measure_pos`、`measure_pairs`、`close_measure`、`set_fuzzy_measure*`、`reset_fuzzy_measure`、`fuzzy_measure_pos/pairs/pairing`；测量区域/1D 边缘/鲁棒拟合见 [doc/METROLOGY.md](doc/METROLOGY.md) | `2d_metrology/IPMetrology.c`、`1d_measuring/CIPMeasure.c`（算法框架；数值用 HALCON 探针对拍） |
 
@@ -254,7 +254,7 @@ vision_tests <command> [options]
 | `deriv` | Filters | `derivate_gauss`、`derivate_vector_field` |
 | `morph` | Morphology | 8 个形态学算子 + `thinning` |
 | `types` | 基础类型 | `hv::Region / Image / XldCont / ImageTuple` 自检 |
-| `region` | Region | `region_features`（64 特征 ×37 区域全部 1e-6 内对拍）+ `select_shape`（38 区域 ×226 组参数）+ `inner_circle`（260 区域）+ `convex`（260 区域）+ `gen_rectangle2`（408 组参数）+ `select_shape_proto`（18 形状 ×7 pattern ×7 特征 = 882 值 / 210 组筛选）+ `connection`/`union1`/`union2`（36/7/3 组逐 run）+ `contlength`（18 形状）+ 2000 区域随机 fuzz（CONT/COUT/DIST）+ 300 区域 ×6926 组 `intersection`/`difference`/`symm_difference`/`complement`/`fill_up`/`fill_up_shape`/`boundary`/`skeleton`/`threshold` 真值 + 300 区域 `get_region_contour`/`gen_contour_region_xld('center'/'border'/'border_holes')` 逐点 + 2110 组生成/裁剪 golden + `distance_transform`（3 metric × 2 `Foreground`，24×16 区域 2304 个值 + 9×9 单种子表）+ `shape_trans` 与各几何原语 |
+| `region` | Region | `region_features`（64 特征 ×37 区域全部 1e-6 内对拍）+ `select_shape`（38 区域 ×226 组参数）+ `inner_circle`（260 区域）+ `convex`（260 区域）+ `gen_rectangle2`（408 组参数）+ `select_shape_proto`（18 形状 ×7 pattern ×7 特征 = 882 值 / 210 组筛选）+ `connection`/`union1`/`union2`（36/7/3 组逐 run）+ `contlength`（18 形状）+ 2000 区域随机 fuzz（CONT/COUT/DIST）+ 300 区域 ×6926 组 `intersection`/`difference`/`symm_difference`/`complement`/`fill_up`/`fill_up_shape`/`boundary`/`skeleton`/`threshold` 真值 + 300 区域 `get_region_contour`/`gen_contour_region_xld('center'/'border'/'border_holes')` 逐点 + 2110 组生成/裁剪 golden + `distance_transform`（3 metric × 2 `Foreground`，24×16 区域 2304 个值 + 9×9 单种子表）+ `shape_trans` 与各几何原语 + `gray_skeleton`（HALCON 探针逐像素）+ `junctions_skeleton`（plus/T/L/X/直线/单点）+ `split_skeleton_lines`/`split_skeleton_region`（直线/L/大阈值）+ `fit_line/circle/ellipse/rectangle2_contour_xld`（HALCON 探针 golden）+ `convert_image_type`/`crop_rectangle1`/`min_max_gray`/`gray_histo`/`region_to_bin`（HALCON 探针 golden）+ `xldFeatureTest`（XLD 特征）+ `morphThresholdTest`（形态/阈值）+ `filterOps2Test`（中值/拉普拉斯/DoG/edges_image/Foerstner） |
 | `selftest` | — | 等价于 `morph --selftest` |
 | `simple` | 全部 | 25 个“简单算子”批次：zoom/crop/reduce、mean_image、灰度形态学、binary_threshold、gen_*、圆形态学、smallest_*、area_center；55 项 HALCON golden 检查（`tests/data/simple_ops_golden.txt`） |
 | `metrology` | 2D Metrology | 4 个形状（circle/rectangle2/ellipse/line）的模型创建、测量、拟合、结果参数与结果轮廓；HALCON golden 见 `tests/data/metrology_golden.txt`，容差 0.05–0.25 px；另含 1D 测量（`gen_measure_rectangle2`/`measure_pos`/`measure_pairs`/`close_measure`）与模糊测量（`fuzzy_measure_pos/pairs/pairing`、模糊函数）与 HALCON 探针真值对拍 |
@@ -464,6 +464,41 @@ convex 与 gen_rectangle2 的 HALCON golden 对拍）、`simple_ops`
   （byte[0.5,254.5]→[0,254]、[100.9,100.1]→[100,100]），real 用
   float 边界，多通道只看第 0 通道；集合运算的第二个输入是元组时
   先整体求并，`complement` 用 RL 头部补集标志参与 ~A∩B、~A\B 等分派。
+- `gray_skeleton` / `junctions_skeleton` / `split_skeleton_lines` /
+  `split_skeleton_region`：证据链与已知差异见
+  [doc/SKELETON_OPS.md](doc/SKELETON_OPS.md)，速度对比见
+  [doc/SKELETON_SPEED.md](doc/SKELETON_SPEED.md)（全图 `gray_skeleton`
+  比 HALCON 快 17.3×，`junctions_skeleton` 快 1.4×，`skeleton` 慢 1.5×；
+  `split_skeleton_*` 在 512²/1024² 持平或更快，单条长分支 region 快 1.9×）。
+  `gray_skeleton` 在 22 张 HALCON 探针图上逐像素 0 差；`junctions_skeleton`
+  的 256 项邻域表在 40 张随机骨架上 543 端点 / 1403 分叉点 0 FP/FN；
+  `split_skeleton_*` 的直线（端点无序）与干净 L 形和 HALCON 一致，
+  阶梯拐点允许 1 px 差异。
+- `fit_line_contour_xld` / `fit_circle_contour_xld` /
+  `fit_ellipse_contour_xld` / `fit_rectangle2_contour_xld`：证据链、
+  算法和已知差异见 [doc/FIT_XLD.md](doc/FIT_XLD.md)。line 的
+  regression/huber/tukey 与 HALCON **逐值一致**（含 MaxNumPoints /
+  ClippingEndPoints）；circle 中心/半径/角度 ≤1e-9；ellipse ≤1e-7；
+  rectangle ≤5e-6（受 XLD float 坐标精度限制）。
+- `convert_image_type` / `crop_rectangle1` / `min_max_gray` / `gray_histo` /
+  `region_to_bin`：HALCON 探针 golden 见 [doc/IMAGE_OPS.md](doc/IMAGE_OPS.md)。
+  `convert_image_type` 整数→整数饱和、real→整数 round-half-away；
+  `min_max_gray` 的 Percent 是两端各裁 `round(area*Percent/100)` 个像素；
+  `gray_histo` byte 256 档、uint2 65536 档。
+- 第二批形态/阈值与滤波/XLD 特征：
+  [doc/MORPH_THRESHOLD_OPS.md](doc/MORPH_THRESHOLD_OPS.md)、
+  [doc/FILTER_OPS2.md](doc/FILTER_OPS2.md)、
+  [doc/XLD_FEATURES.md](doc/XLD_FEATURES.md)。`erosion1/dilation1/opening/
+  closing/hit_or_miss`、三种阈值、`area_center_xld/length_xld/
+  orientation_xld/smallest_rectangle2_xld/select_shape_xld` 有 HALCON
+  探针 golden；`median_image`、`laplace` 逐值对齐；`diff_of_gauss`
+  （幅度约小 1.43×）、`edges_image`、`points_foerstner` 为同族近似。
+  速度对比见 [doc/BATCH2_SPEED.md](doc/BATCH2_SPEED.md)（单核绑定：
+  18 个算子 0.10–3.21×；`median_image` circle 比 HALCON 快约 10×、
+  square 0.80×；`laplace` 0.98×）。`median_image` 全掩膜/半径已对齐
+  （circle r=1 十字、r≥2 `d²<=r²+r`；r=1/2 AVX2、r≥3 滑窗直方图；
+  尺寸小于 `2r+1` 与 HALCON 一样抛异常），内核与掩膜证据见
+  [doc/MEDIAN_AVX2.md](doc/MEDIAN_AVX2.md)。
 - `get_region_contour` / `gen_contour_region_xld('center'/'border'/'border_holes')` /
   `gen_region_points/line/polygon` / `clip_region` / `clip_region_rel`：
   300 区域轮廓**逐点**一致（18 238 个轮廓点；center/border/border_holes

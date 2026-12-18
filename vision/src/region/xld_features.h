@@ -16,6 +16,40 @@ namespace hv {
 /// HALCON `length_xld`：返回每条轮廓的长度（顺序与输入一致）。
 std::vector<double> lengthXld(const std::vector<XldCont>& contours);
 
+struct AreaCenterXldResult
+{
+    double area = 0.0;
+    double row = 0.0;
+    double column = 0.0;
+    std::string pointOrder = "positive";
+};
+
+/// HALCON area_center_xld：闭合轮廓返回面积/质心；开放轮廓返回 0/0/0。
+std::vector<AreaCenterXldResult> areaCenterXld(
+    const std::vector<XldCont>& contours);
+
+/// HALCON orientation_xld：轮廓主轴方向（图像坐标，[-π/2,π/2]）。
+std::vector<double> orientationXld(const std::vector<XldCont>& contours);
+
+struct SmallestRectangle2XldResult
+{
+    double row = 0.0;
+    double column = 0.0;
+    double phi = 0.0;
+    double length1 = 0.0;
+    double length2 = 0.0;
+};
+
+/// HALCON smallest_rectangle2_xld：最小外接旋转矩形（半长）。
+std::vector<SmallestRectangle2XldResult> smallestRectangle2Xld(
+    const std::vector<XldCont>& contours);
+
+/// HALCON select_shape_xld 的常用特征。
+std::vector<XldCont> selectShapeXld(const std::vector<XldCont>& contours,
+                                    const std::string& features,
+                                    const std::string& operation, double minV,
+                                    double maxV);
+
 /// HALCON `smooth_contours_xld(Contours : SmoothedContours : NumRegrPoints)`。
 ///
 /// 语义（反编译 sub_182CE39E0 + 探针逐点验证）：

@@ -24,6 +24,9 @@ add_library(vision_core STATIC
     filter/lines_gauss.cpp
     filter/line_model_tables.cpp
     filter/sobel_amp.cpp
+    filter/gray_skeleton.cpp
+    filter/image_ops.cpp
+    filter/image_filters2.cpp
     morphology/regionMorphology.cpp
     morphology/morph_core.cpp
     morphology/region_bridge.cpp
@@ -37,6 +40,10 @@ add_library(vision_core STATIC
     region/threshold_sub_pix.cpp
     region/local_extrema.cpp
     region/skeleton.cpp
+    region/skeleton_ops.cpp
+    region/fit_xld.cpp
+    region/region_morph_ops.cpp
+    region/threshold_ops2.cpp
     region/threshold.cpp
     region/distance_transform.cpp
     region/dyn_threshold.cpp

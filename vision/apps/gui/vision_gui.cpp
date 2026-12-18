@@ -685,14 +685,16 @@ void startRun()
     const hv::Image image = g.image;
     const hv::Region region = g.currentRegion;
     const bool hasRegion = g.hasRegion;
+    const std::vector<hv::XldCont> contours = g.lastOut.contours;
 
     g.running = true;
     EnableWindow(g.runBtn, FALSE);
     setWindowText(g.status, "运行中...");
     if (g.worker.joinable())
         g.worker.join();
-    g.worker = std::thread([op, params, image, region, hasRegion] {
-        vops::OpOutput out = vops::runOp(op, image, region, hasRegion, params);
+    g.worker = std::thread([op, params, image, region, hasRegion, contours] {
+        vops::OpOutput out =
+            vops::runOp(op, image, region, hasRegion, params, contours);
         {
             std::lock_guard<std::mutex> lock(g.resultMutex);
             g.pendingOut = std::move(out);
@@ -1174,13 +1176,32 @@ int runSelftest(const std::wstring& outDir)
         }
         hv::Region region;
         bool hasRegion = false;
-        if (spec->input != vops::InputKind::Image)
+        if (spec->input == vops::InputKind::Region ||
+            spec->input == vops::InputKind::ImageAndRegion)
         {
             region = hv::threshold(image, 0, 128);
             hasRegion = true;
         }
+        std::vector<hv::XldCont> contours;
+        if (spec->input == vops::InputKind::Contour)
+        {
+            hv::XldCont c;
+            for (int k = 0; k <= 120; ++k)
+            {
+                const double t = 2.0 * 3.141592653589793 * k / 120.0;
+                c.push_back((float)(47.5 + 24.0 * std::cos(t)),
+                            (float)(47.5 + 24.0 * std::sin(t)));
+            }
+            contours.push_back(std::move(c));
+        }
+        auto params = vops::defaultParams(*spec);
+        if (spec->id == "crop_rectangle1")
+        {
+            params["row2"] = std::to_string(image.height() - 1);
+            params["col2"] = std::to_string(image.width() - 1);
+        }
         const vops::OpOutput out = vops::runOp(
-            id, image, region, hasRegion, vops::defaultParams(*spec));
+            id, image, region, hasRegion, params, contours);
         std::printf("%s %-16s %.3f ms regions=%zu contours=%zu\n",
                     out.ok ? "PASS" : "FAIL", id.c_str(), out.ms,
                     out.regionCount, out.contourCount);

@@ -22,6 +22,7 @@
 #include <opencv2/imgcodecs.hpp>
 
 #include <cerrno>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -127,6 +128,65 @@ bool readGray(const std::string& path, cv::Mat& out)
     return true;
 }
 
+// 读取 contours.csv（chain,point,row,col），供 fit_*_contour_xld 使用。
+bool readContoursCsv(const std::string& path, std::vector<hv::XldCont>& out)
+{
+    std::ifstream in(path.c_str());
+    if (!in)
+    {
+        std::fprintf(stderr, "vision_ops: 无法打开轮廓文件 %s\n", path.c_str());
+        return false;
+    }
+    out.clear();
+    std::string line;
+    std::vector<float> xs, ys;
+    int curChain = -1;
+    while (std::getline(in, line))
+    {
+        if (line.empty())
+            continue;
+        std::istringstream ls(line);
+        std::string a, b, c, d;
+        if (!std::getline(ls, a, ',') || !std::getline(ls, b, ',') ||
+            !std::getline(ls, c, ',') || !std::getline(ls, d, ','))
+            continue;
+        int chain = 0;
+        try
+        {
+            if (a == "chain")
+                continue;
+            chain = std::stoi(a);
+        }
+        catch (...)
+        {
+            continue;
+        }
+        if (chain != curChain)
+        {
+            if (!xs.empty())
+            {
+                hv::XldCont c2;
+                for (size_t i = 0; i < xs.size(); ++i)
+                    c2.push_back(xs[i], ys[i]);
+                out.push_back(std::move(c2));
+                xs.clear();
+                ys.clear();
+            }
+            curChain = chain;
+        }
+        xs.push_back((float)std::stod(d)); // col
+        ys.push_back((float)std::stod(c)); // row
+    }
+    if (!xs.empty())
+    {
+        hv::XldCont c2;
+        for (size_t i = 0; i < xs.size(); ++i)
+            c2.push_back(xs[i], ys[i]);
+        out.push_back(std::move(c2));
+    }
+    return true;
+}
+
 void printList(bool asJson)
 {
     const auto& ops = vops::allOps();
@@ -178,6 +238,7 @@ void printList(bool asJson)
 int runScript(int argc, char** argv)
 {
     std::string file, input, mask, outDir = "ops_out";
+    std::string contoursFile;
     for (int i = 2; i < argc; ++i)
     {
         if (!std::strcmp(argv[i], "--file") && i + 1 < argc)
@@ -186,6 +247,8 @@ int runScript(int argc, char** argv)
             input = argv[++i];
         else if (!std::strcmp(argv[i], "--mask") && i + 1 < argc)
             mask = argv[++i];
+        else if (!std::strcmp(argv[i], "--contours") && i + 1 < argc)
+            contoursFile = argv[++i];
         else if (!std::strcmp(argv[i], "--out-dir") && i + 1 < argc)
             outDir = argv[++i];
         else
@@ -219,6 +282,9 @@ int runScript(int argc, char** argv)
         region = hv::Region::fromMask(m);
         hasRegion = !region.empty();
     }
+    std::vector<hv::XldCont> currentContours;
+    if (!contoursFile.empty() && !readContoursCsv(contoursFile, currentContours))
+        return 2;
     if (!ensureDir(outDir))
     {
         std::fprintf(stderr, "vision_ops script: 无法创建输出目录 %s\n",
@@ -268,13 +334,15 @@ int runScript(int argc, char** argv)
             if (params.find(kv.first) == params.end())
                 params[kv.first] = kv.second;
         const vops::OpOutput out =
-            vops::runOp(op, image, region, hasRegion, params);
+            vops::runOp(op, image, region, hasRegion, params, currentContours);
         report << "### " << op << "  (line " << lineNo << ")\n";
         if (!out.ok)
         {
             report << "ERROR: " << out.error << "\n";
             ++failures;
         }
+        if (!out.contours.empty())
+            currentContours = out.contours;
         report << out.text;
         if (!out.text.empty() && out.text.back() != '\n')
             report << "\n";
@@ -306,6 +374,7 @@ int runScript(int argc, char** argv)
 int runOne(int argc, char** argv)
 {
     std::string op, input, mask, outDir = "ops_out";
+    std::string contoursFile;
     std::map<std::string, std::string> params;
     bool asJson = false;
     for (int i = 2; i < argc; ++i)
@@ -316,6 +385,8 @@ int runOne(int argc, char** argv)
             input = argv[++i];
         else if (!std::strcmp(argv[i], "--mask") && i + 1 < argc)
             mask = argv[++i];
+        else if (!std::strcmp(argv[i], "--contours") && i + 1 < argc)
+            contoursFile = argv[++i];
         else if (!std::strcmp(argv[i], "--out-dir") && i + 1 < argc)
             outDir = argv[++i];
         else if (!std::strcmp(argv[i], "--json"))
@@ -372,9 +443,13 @@ int runOne(int argc, char** argv)
         if (!hasRegion)
             std::fprintf(stderr, "vision_ops: 注意 mask 为空\n");
     }
+    std::vector<hv::XldCont> currentContours;
+    if (!contoursFile.empty() &&
+        !readContoursCsv(contoursFile, currentContours))
+        return 2;
 
-    const OpOutput out =
-        vops::runOp(op, image, region, hasRegion, params);
+    const OpOutput out = vops::runOp(op, image, region, hasRegion, params,
+                                     currentContours);
 
     if (!ensureDir(outDir))
     {
@@ -435,15 +510,34 @@ int selftest()
     {
         hv::Region region;
         bool hasRegion = false;
-        if (spec.input != vops::InputKind::Image)
+        if (spec.input == vops::InputKind::Region ||
+            spec.input == vops::InputKind::ImageAndRegion)
         {
             // 区域类算子用阈值结果作为输入区域。
             region = hv::threshold(image, 0, 128);
             hasRegion = true;
         }
-        const auto params = vops::defaultParams(spec);
-        const OpOutput out =
-            vops::runOp(spec.id, image, region, hasRegion, params);
+        std::vector<hv::XldCont> testContours;
+        if (spec.input == vops::InputKind::Contour)
+        {
+            hv::XldCont c;
+            for (int k = 0; k <= 120; ++k)
+            {
+                const double t = 2.0 * 3.141592653589793 * k / 120.0;
+                c.push_back((float)(47.5 + 24.0 * std::cos(t)),
+                            (float)(47.5 + 24.0 * std::sin(t)));
+            }
+            testContours.push_back(std::move(c));
+        }
+        const auto params0 = vops::defaultParams(spec);
+        auto params = params0;
+        if (spec.id == "crop_rectangle1")
+        {
+            params["row2"] = std::to_string(h - 1);
+            params["col2"] = std::to_string(w - 1);
+        }
+        const OpOutput out = vops::runOp(spec.id, image, region, hasRegion,
+                                         params, testContours);
         bool expectOutput = true;
         if (spec.id == "select_shape")
             expectOutput = true; // 默认 area>=100 在合成图上至少有圆
@@ -481,10 +575,10 @@ void usage()
     std::printf(
         "vision_ops <command> [options]\n"
         "  list [--json]                        列出算子与参数\n"
-        "  run --op <id> --input <img> [--mask <m.png>]\n"
+        "  run --op <id> --input <img> [--mask <m.png>] [--contours <csv>]\n"
         "      [--param k=v]... [--out-dir <dir>] [--json]\n"
         "  script --file <script.txt> --input <img> [--mask <m.png>]\n"
-        "      [--out-dir <dir>]            顺序执行（保持模型状态）\n"
+        "      [--contours <csv>] [--out-dir <dir>]  顺序执行（保持模型状态）\n"
         "  selftest                             合成图冒烟测试\n");
 }
 

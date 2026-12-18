@@ -1,6 +1,39 @@
 # vision 项目交接文档（HALCON 20.11 算子复刻）
 
-> 最后更新：2026-12-10（简单算子 + 2D Metrology + 1D 测量三个批次完成；当前状态见文末 §12；逐轮证据链见 doc/todo.md 「接手入口」与 COMPARE_REPORT/FINAL_REPORT）
+> 最后更新：2026-12-13（第二批 18 算子完成；当前状态见文末 §12；逐轮证据链见 doc/todo.md 「接手入口」与 COMPARE_REPORT/FINAL_REPORT）
+> 2026-12-13（第二批）：`median_image`、`laplace`、`diff_of_gauss`、
+> `edges_image`、`points_foerstner`、`erosion1`、`dilation1`、`opening`、
+> `closing`、`hit_or_miss`、`auto_threshold`、`fast_threshold`、
+> `hysteresis_threshold`、`area_center_xld`、`length_xld`、
+> `orientation_xld`、`smallest_rectangle2_xld`、`select_shape_xld`
+> 已接入 `vision_ops`/GUI。算子注册表 76→94。`median_image`/`laplace`
+> 与 HALCON 逐值对齐；DoG/edges_image/Foerstner 为同族近似，差异见
+> doc/FILTER_OPS2.md；形态/阈值见 doc/MORPH_THRESHOLD_OPS.md，XLD 特征见
+> doc/XLD_FEATURES.md；速度对比见 doc/BATCH2_SPEED.md（单核绑定：
+> median circle 比 HALCON 快约 10×、square 0.80×；laplace 0.98×）。
+> median 全掩膜/半径已对齐：circle r=1 十字、r≥2 d²≤r²+r；r=1/2 AVX2、
+> r≥3 滑窗直方图；尺寸 < 2r+1 与 HALCON 同样抛异常；内核与掩膜证据见
+> doc/MEDIAN_AVX2.md。
+> 2026-12-12：XLD 拟合 4 算子（`fit_line_contour_xld` /
+> `fit_circle_contour_xld` / `fit_ellipse_contour_xld` /
+> `fit_rectangle2_contour_xld`）已实现并接入 `vision_ops`/GUI。
+> 新增 `InputKind::Contour`：CLI 用 `--contours contours.csv`，GUI/script
+> 自动使用上一次输出的轮廓。line 与 HALCON 逐值一致（含 MaxNumPoints /
+> ClippingEndPoints）；circle ≤1e-9；ellipse ≤1e-7；rectangle ≤5e-6
+> （XLD float 精度）。算子注册表 67→71；说明见 doc/FIT_XLD.md，测试见
+> `vision_tests region` 的 fitXldTest。
+> 2026-12-11：骨架算子族（`skeleton` / `gray_skeleton` /
+> `junctions_skeleton` / `split_skeleton_lines` / `split_skeleton_region`）
+> 已实现并接入 `vision_ops`/GUI。`skeleton` 复用已验证的 IPThinning；
+> `gray_skeleton` 按“一次局部判定 + 8 项连通性表”复刻，22 张 HALCON
+> 探针图逐像素 0 差；`junctions_skeleton` 用 256 项邻域查表，40 张随机
+> 骨架 543 端点/1403 分叉点 0 FP/FN；`split_skeleton_*` 用 L1 距离递归
+> 切分，直线（端点无序）/干净 L 形与 HALCON 一致（阶梯拐点允许 1 px 差异）。
+> 算子注册表 62→67；说明见 doc/SKELETON_OPS.md，测试见
+> `vision_tests region` 的 skeletonOpsTest；速度见 doc/SKELETON_SPEED.md
+> （9344×3000：gray_skeleton 293 ms vs HALCON 5059 ms，junctions 6.1 vs
+> 8.5 ms，skeleton 251 vs 152 ms；split 单条分支反超 1.2–1.9×，1411 条
+> 小分支逐个调用约慢 3×，已提供批量 API）。
 > 2026-12-10：HALCON 1D 测量 + 模糊测量算子（`gen_measure_rectangle2` /
 > `measure_pos` / `measure_pairs` / `close_measure` / `set_fuzzy_measure*` /
 > `reset_fuzzy_measure` / `fuzzy_measure_pos` / `fuzzy_measure_pairs` /
@@ -1871,7 +1904,7 @@ deriche1 30.7 vs 20.5（1.50×）、lanser2 34.2 vs 38.0（0.90×）。
 `ctest -C Release` 10/10、`vision_tests region` 全部 PASS、
 `vision_tests simple` 55/55、`vision_tests metrology` 0 失败、
 `matchTest --selftest` PASS、`vision_ops`/`vision_gui` selftest 0 失败、
-算子注册表 62 个。
+算子注册表 94 个。
 
 ### 12.2 剩余 DIFF（全部是结构性缺口，证据见 doc/todo.md §G）
 

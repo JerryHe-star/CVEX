@@ -10,6 +10,13 @@
 #include "distance_transform.h"
 #include "dyn_threshold.h"
 #include "contour_skeleton.h"
+#include "fit_xld.h"
+#include "gray_skeleton.h"
+#include "image_ops.h"
+#include "image_filters2.h"
+#include "region_morph_ops.h"
+#include "threshold_ops2.h"
+#include "skeleton_ops.h"
 #include "threshold_sub_pix.h"
 #include "local_extrema.h"
 #include "edges_sub_pix.h"
@@ -2657,6 +2664,1063 @@ static void dumpInternalAmp()
             std::fprintf(f, "\n");
         }
         std::fclose(f);
+    }
+}
+
+/// gray_skeleton / junctions_skeleton / split_skeleton_* 的 HALCON 20.11
+/// 探针 golden（probe_skeleton_ops，见 doc/SKELETON_OPS.md）。
+static hv::Image makeByteImage(int w, int h, const std::vector<int>& v)
+{
+    hv::Image img = hv::Image::create(hv::PixelType::Byte, w, h, false);
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c)
+            img.rowPtr<unsigned char>(r)[c] = (unsigned char)v[size_t(r) * w + c];
+    return img;
+}
+
+static std::vector<std::pair<int, int>> regionPoints(const hv::Region& r)
+{
+    std::vector<std::pair<int, int>> pts;
+    for (const hv::Run& run : r.runs())
+        for (int c = run.cb; c <= run.ce; ++c)
+            pts.emplace_back(run.row, c);
+    std::sort(pts.begin(), pts.end());
+    return pts;
+}
+
+static hv::Region maskRegion(int w, int h, const std::vector<int>& v)
+{
+    std::vector<unsigned char> m((size_t)w * h, 0);
+    for (int i = 0; i < w * h; ++i)
+        m[i] = v[i] ? 1 : 0;
+    return hv::Region::fromMask(m.data(), w, h);
+}
+
+/// HALCON convert_image_type / crop_rectangle1 / min_max_gray / gray_histo /
+/// region_to_bin 的 golden（probe_image_ops）。
+static hv::Image makeTypedImage(hv::PixelType type, int w, int h,
+                                const std::vector<double>& v)
+{
+    hv::Image img = hv::Image::create(type, w, h, false);
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c)
+        {
+            const double x = v[size_t(r) * w + c];
+            switch (type)
+            {
+            case hv::PixelType::Byte:
+                img.rowPtr<unsigned char>(r)[c] = (unsigned char)x;
+                break;
+            case hv::PixelType::Int1:
+                img.rowPtr<int8_t>(r)[c] = (int8_t)x;
+                break;
+            case hv::PixelType::Int2:
+                img.rowPtr<int16_t>(r)[c] = (int16_t)x;
+                break;
+            case hv::PixelType::UInt2:
+                img.rowPtr<uint16_t>(r)[c] = (uint16_t)x;
+                break;
+            case hv::PixelType::Int4:
+                img.rowPtr<int32_t>(r)[c] = (int32_t)x;
+                break;
+            case hv::PixelType::Float:
+                img.rowPtr<float>(r)[c] = (float)x;
+                break;
+            default:
+                break;
+            }
+        }
+    return img;
+}
+
+static double readTyped(const hv::Image& img, int r, int c)
+{
+    switch (img.type())
+    {
+    case hv::PixelType::Byte:
+        return img.rowPtr<unsigned char>(r)[c];
+    case hv::PixelType::Int1:
+        return img.rowPtr<int8_t>(r)[c];
+    case hv::PixelType::Int2:
+        return img.rowPtr<int16_t>(r)[c];
+    case hv::PixelType::UInt2:
+        return img.rowPtr<uint16_t>(r)[c];
+    case hv::PixelType::Int4:
+        return img.rowPtr<int32_t>(r)[c];
+    case hv::PixelType::Float:
+        return img.rowPtr<float>(r)[c];
+    default:
+        return 0.0;
+    }
+}
+
+static void imageOpsTest()
+{
+    // ---- convert_image_type：byte → int1 饱和
+    {
+        const hv::Image src = makeTypedImage(
+            hv::PixelType::Byte, 6, 1, {0, 1, 127, 128, 200, 255});
+        const hv::Image out = hv::convertImageType(src, hv::PixelType::Int1);
+        const int want[6] = {0, 1, 127, 127, 127, 127};
+        bool ok = out.type() == hv::PixelType::Int1;
+        for (int i = 0; i < 6 && ok; ++i)
+            ok = readTyped(out, 0, i) == want[i];
+        check(ok, "img.convert.byte_int1");
+    }
+    // ---- convert_image_type：real → 各类型（取整远离 0 + 饱和）
+    {
+        const std::vector<double> v = {-300.7, -1.5, -0.6, -0.5, 0.4,
+                                       0.5,    1.5,  2.5,  127.5, 300.7};
+        const hv::Image src = makeTypedImage(hv::PixelType::Float, 10, 1, v);
+        const int wantByte[10] = {0, 0, 0, 0, 0, 1, 2, 3, 128, 255};
+        const int wantInt2[10] = {-301, -2, -1, -1, 0, 1, 2, 3, 128, 301};
+        const int wantUInt2[10] = {0, 0, 0, 0, 0, 1, 2, 3, 128, 301};
+        bool ok = true;
+        const hv::Image b = hv::convertImageType(src, hv::PixelType::Byte);
+        for (int i = 0; i < 10; ++i)
+            ok = ok && readTyped(b, 0, i) == wantByte[i];
+        const hv::Image s = hv::convertImageType(src, hv::PixelType::Int2);
+        for (int i = 0; i < 10; ++i)
+            ok = ok && readTyped(s, 0, i) == wantInt2[i];
+        const hv::Image u = hv::convertImageType(src, hv::PixelType::UInt2);
+        for (int i = 0; i < 10; ++i)
+            ok = ok && readTyped(u, 0, i) == wantUInt2[i];
+        check(ok, "img.convert.float");
+    }
+    // ---- convert_image_type：int2 → byte/int1
+    {
+        const hv::Image src = makeTypedImage(hv::PixelType::Int2, 8, 1,
+                                             {-300, -1, 0, 1, 127, 128,
+                                              300, 4000});
+        const int wantByte[8] = {0, 0, 0, 1, 127, 128, 255, 255};
+        const int wantInt1[8] = {-128, -1, 0, 1, 127, 127, 127, 127};
+        const hv::Image b = hv::convertImageType(src, hv::PixelType::Byte);
+        const hv::Image i1 = hv::convertImageType(src, hv::PixelType::Int1);
+        bool ok = true;
+        for (int i = 0; i < 8; ++i)
+            ok = ok && readTyped(b, 0, i) == wantByte[i] &&
+                 readTyped(i1, 0, i) == wantInt1[i];
+        check(ok, "img.convert.int2_saturate");
+    }
+    // ---- crop_rectangle1
+    {
+        std::vector<double> v(20);
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 5; ++c)
+                v[size_t(r) * 5 + c] = r * 10 + c;
+        const hv::Image src = makeTypedImage(hv::PixelType::Byte, 5, 4, v);
+        const hv::Image out = hv::cropRectangle1(src, 1, 2, 2, 3);
+        bool ok = out.width() == 2 && out.height() == 2;
+        const int want[4] = {12, 13, 22, 23};
+        int k = 0;
+        for (int r = 0; r < 2; ++r)
+            for (int c = 0; c < 2; ++c)
+                ok = ok && readTyped(out, r, c) == want[k++];
+        check(ok, "img.crop");
+        bool threw = false;
+        try
+        {
+            hv::cropRectangle1(src, -1, -1, 2, 2);
+        }
+        catch (const std::invalid_argument&)
+        {
+            threw = true;
+        }
+        check(threw, "img.crop.invalid");
+    }
+    // ---- min_max_gray
+    {
+        std::vector<double> v(100);
+        for (int r = 0; r < 10; ++r)
+            for (int c = 0; c < 10; ++c)
+                v[size_t(r) * 10 + c] = r * 10 + c;
+        const hv::Image src = makeTypedImage(hv::PixelType::Byte, 10, 10, v);
+        const hv::Region full = hv::Region::rectangle(0, 0, 9, 9);
+        const hv::Region part = hv::Region::rectangle(2, 3, 7, 8);
+        struct Case
+        {
+            double pct;
+            double fullMin, fullMax;
+            double partMin, partMax;
+        };
+        const Case cases[5] = {
+            {0.0, 0, 99, 23, 78},  {5.0, 5, 94, 25, 76},
+            {10.0, 10, 89, 27, 74}, {20.0, 20, 79, 34, 67},
+            {50.0, 50, 50, 51, 51}};
+        bool ok = true;
+        for (const Case& c : cases)
+        {
+            const hv::MinMaxGrayResult f = hv::minMaxGray(src, full, c.pct);
+            const hv::MinMaxGrayResult p = hv::minMaxGray(src, part, c.pct);
+            ok = ok && f.min == c.fullMin && f.max == c.fullMax &&
+                 p.min == c.partMin && p.max == c.partMax;
+        }
+        check(ok, "img.min_max_gray");
+    }
+    // ---- gray_histo
+    {
+        const hv::Image src = makeTypedImage(hv::PixelType::Byte, 4, 2,
+                                             {0, 0, 1, 1, 1, 2, 3, 3});
+        const hv::Region full = hv::Region::rectangle(0, 0, 1, 3);
+        const hv::Region part = hv::Region::rectangle(0, 1, 1, 2);
+        const hv::GrayHistoResult h = hv::grayHisto(src, full);
+        bool ok = h.absolute.size() == 256 && h.absolute[0] == 2 &&
+                  h.absolute[1] == 3 && h.absolute[2] == 1 &&
+                  h.absolute[3] == 2 && near(h.relative[0], 0.25) &&
+                  near(h.relative[1], 0.375) && near(h.relative[2], 0.125) &&
+                  near(h.relative[3], 0.25);
+        const hv::GrayHistoResult p = hv::grayHisto(src, part);
+        ok = ok && p.absolute[0] == 1 && p.absolute[1] == 1 &&
+             p.absolute[2] == 1 && p.absolute[3] == 1;
+        check(ok, "img.gray_histo");
+    }
+    // ---- region_to_bin
+    {
+        const hv::Region reg = hv::Region::rectangle(1, 2, 2, 3);
+        const hv::Image bin = hv::regionToBin(reg, 200, 10, 6, 5);
+        bool ok = bin.width() == 6 && bin.height() == 5;
+        for (int r = 0; r < 5; ++r)
+            for (int c = 0; c < 6; ++c)
+            {
+                const bool in = (r >= 1 && r <= 2 && c >= 2 && c <= 3);
+                ok = ok && readTyped(bin, r, c) == (in ? 200 : 10);
+            }
+        check(ok, "img.region_to_bin");
+    }
+}
+
+/// HALCON fit_*_contour_xld 的 golden（探针 probe_fit_xld / probe_fit_compare）。
+static void morphThresholdTest()
+{
+    // ---- erosion1 / dilation1 / opening / closing（HALCON 探针值）
+    {
+        const hv::Region in = hv::Region::rectangle(2, 2, 8, 8);
+        const hv::Region se = hv::Region::rectangle(0, 0, 2, 2);
+        const hv::Region er = hv::erosion1(in, se, 1);
+        const hv::Region di = hv::dilation1(in, se, 1);
+        const hv::BBox eb = er.bbox(), db = di.bbox();
+        check(er.area() == 25 && eb.row1 == 3 && eb.col1 == 3 &&
+                  eb.row2 == 7 && eb.col2 == 7,
+              "morph.erosion1");
+        check(di.area() == 81 && db.row1 == 1 && db.col1 == 1 &&
+                  db.row2 == 9 && db.col2 == 9,
+              "morph.dilation1");
+        check(hv::opening(in, se).area() == 49, "morph.opening");
+        check(hv::closing(in, se).area() == 49, "morph.closing");
+    }
+    // ---- hit_or_miss：单点 + 环形背景
+    {
+        const hv::Region dot = hv::Region::rectangle(5, 5, 5, 5);
+        const hv::Region se1 = hv::Region::rectangle(1, 1, 1, 1);
+        const hv::Region ring =
+            hv::difference(hv::Region::rectangle(0, 0, 2, 2),
+                           hv::Region::rectangle(1, 1, 1, 1));
+        const hv::Region hit = hv::hitOrMiss(dot, se1, ring, 0, 0);
+        check(hit.area() == 1 && hit.bbox().row1 == 4 &&
+                  hit.bbox().col1 == 4,
+              "morph.hit_or_miss");
+    }
+    // ---- fast_threshold
+    {
+        std::vector<double> v(64, 10);
+        for (int r = 1; r <= 3; ++r)
+            for (int c = 1; c <= 3; ++c)
+                v[size_t(r) * 8 + c] = 200;
+        v[6 * 8 + 6] = 200;
+        const hv::Image img = makeTypedImage(hv::PixelType::Byte, 8, 8, v);
+        check(hv::fastThreshold(img, 100, 255, 2).area() == 10,
+              "threshold.fast.2");
+        check(hv::fastThreshold(img, 100, 255, 4).area() == 0,
+              "threshold.fast.4");
+    }
+    // ---- hysteresis_threshold
+    {
+        std::vector<double> v(9 * 5, 0);
+        v[2 * 9 + 1] = 200;
+        for (int c = 2; c <= 5; ++c)
+            v[2 * 9 + c] = 100;
+        v[2 * 9 + 6] = 200;
+        const hv::Image img = makeTypedImage(hv::PixelType::Byte, 9, 5, v);
+        check(hv::hysteresisThreshold(img, 100, 150, 1).area() == 4,
+              "threshold.hyst.1");
+        check(hv::hysteresisThreshold(img, 100, 150, 2).area() == 6,
+              "threshold.hyst.2");
+    }
+    // ---- auto_threshold：三峰 + 背景
+    {
+        std::vector<double> v(30 * 10, 0);
+        for (int c = 0; c < 10; ++c)
+            v[2 * 30 + c] = 50;
+        for (int c = 10; c < 20; ++c)
+            v[5 * 30 + c] = 150;
+        for (int c = 20; c < 30; ++c)
+            v[2 * 30 + c] = 250;
+        const hv::Image img = makeTypedImage(hv::PixelType::Byte, 30, 10, v);
+        const std::vector<hv::Region> rs = hv::autoThreshold(img, 2.0);
+        check(rs.size() == 4 && rs[0].area() == 270 && rs[1].area() == 10 &&
+                  rs[2].area() == 10 && rs[3].area() == 10,
+              "threshold.auto");
+    }
+}
+
+static void filterOps2Test()
+{
+    // ---- median_image：3x3 冲激被滤掉
+    {
+        std::vector<double> v(25, 0);
+        v[12] = 200;
+        const hv::Image img = makeTypedImage(hv::PixelType::Byte, 5, 5, v);
+        const hv::Image med = hv::medianImage(img, "circle", 1, "mirrored");
+        bool ok = true;
+        for (int r = 0; r < 5; ++r)
+            for (int c = 0; c < 5; ++c)
+                ok = ok && readTyped(med, r, c) == 0;
+        check(ok, "filter.median");
+        // 随机图：与逐像素参考中值一致（circle/square r=2）
+        std::vector<double> rv(32 * 32);
+        unsigned seed = 12345u;
+        for (double& x : rv)
+        {
+            seed = seed * 1664525u + 1013904223u;
+            x = (seed >> 24) & 255;
+        }
+        const hv::Image rimg =
+            makeTypedImage(hv::PixelType::Byte, 32, 32, rv);
+        auto refMedian = [&](int r, int c, bool square) {
+            std::vector<int> vals;
+            for (int dy = -2; dy <= 2; ++dy)
+                for (int dx = -2; dx <= 2; ++dx)
+                {
+                    if (!square && dx * dx + dy * dy > 6)
+                        continue;
+                    const int rr = std::max(0, std::min(31, r + dy));
+                    const int cc = std::max(0, std::min(31, c + dx));
+                    vals.push_back((int)rv[size_t(rr) * 32 + cc]);
+                }
+            std::sort(vals.begin(), vals.end());
+            return vals[vals.size() / 2];
+        };
+        bool okc = true, oks = true;
+        const hv::Image mc = hv::medianImage(rimg, "circle", 2, "continued");
+        const hv::Image ms = hv::medianImage(rimg, "square", 2, "continued");
+        for (int r = 0; r < 32; ++r)
+            for (int c = 0; c < 32; ++c)
+            {
+                okc = okc && readTyped(mc, r, c) == refMedian(r, c, false);
+                oks = oks && readTyped(ms, r, c) == refMedian(r, c, true);
+            }
+        check(okc, "filter.median.circle.random");
+        check(oks, "filter.median.square.random");
+    }
+    // ---- median_image：byte 各掩膜/半径/尺寸/Margin 逐像素正确
+    //   r=1/2 走 AVX2 块路径（3x3/5x5/5点十字/21点圆盘），r>=3 走滑窗直方图。
+    //   HALCON circle 掩膜：r=1 为十字 d^2<=1；r>=2 为 d^2 <= r^2+r。
+    {
+        const int sizes[][2] = {{3, 3},   {5, 5},   {9, 4},   {17, 7},
+                                {33, 17}, {64, 64}, {130, 5}, {11, 11}};
+        const char* margins[] = {"mirrored", "cyclic", "continued"};
+        auto refIdx = [](int i, int n, int mode) {
+            if (i >= 0 && i < n)
+                return i;
+            if (mode == 0)
+            {
+                if (n == 1)
+                    return 0;
+                while (i < 0 || i >= n)
+                    i = i < 0 ? -i : 2 * n - 2 - i;
+                return i;
+            }
+            if (mode == 1)
+            {
+                i %= n;
+                return i < 0 ? i + n : i;
+            }
+            return i < 0 ? 0 : n - 1;
+        };
+        auto checkRadii = [&](const std::vector<int>& radii, const char* label) {
+            bool allOk = true;
+            int tested = 0;
+            for (const auto& wh : sizes)
+            {
+                const int W = wh[0], H = wh[1];
+                std::vector<double> img((size_t)W * H);
+                unsigned seed = 987654321u + W * 131u + H;
+                for (double& x : img)
+                {
+                    seed = seed * 1664525u + 1013904223u;
+                    x = (seed >> 24) & 255;
+                }
+                const hv::Image im =
+                    makeTypedImage(hv::PixelType::Byte, W, H, img);
+                for (int radius : radii)
+                {
+                    if (W < 2 * radius + 1 || H < 2 * radius + 1)
+                        continue;
+                    for (int sq = 1; sq >= 0 && allOk; --sq)
+                    {
+                        const char* mask = sq ? "square" : "circle";
+                        const int limit =
+                            radius * radius + (radius >= 2 ? radius : 0);
+                        for (int m = 0; m < 3 && allOk; ++m)
+                        {
+                            const hv::Image out =
+                                hv::medianImage(im, mask, radius, margins[m]);
+                            ++tested;
+                            for (int r = 0; r < H && allOk; ++r)
+                                for (int c = 0; c < W; ++c)
+                                {
+                                    std::vector<int> v;
+                                    for (int dy = -radius; dy <= radius; ++dy)
+                                        for (int dx = -radius; dx <= radius; ++dx)
+                                        {
+                                            if (!sq &&
+                                                dx * dx + dy * dy > limit)
+                                                continue;
+                                            v.push_back((int)(unsigned char)img[
+                                                (size_t)refIdx(r + dy, H, m) * W +
+                                                refIdx(c + dx, W, m)]);
+                                        }
+                                    std::sort(v.begin(), v.end());
+                                    if (readTyped(out, r, c) !=
+                                        v[v.size() / 2])
+                                    {
+                                        allOk = false;
+                                        break;
+                                    }
+                                }
+                        }
+                    }
+                }
+            }
+            check(allOk && tested > 0, label);
+        };
+        checkRadii({1, 2}, "filter.median.avx2.small");
+        checkRadii({3, 4, 5}, "filter.median.histogram");
+    }
+    // ---- median_image：尺寸小于掩膜时与 HALCON 一样抛异常
+    {
+        bool threw = true;
+        auto expectThrow = [&](int W, int H, const char* mask, int r) {
+            try
+            {
+                hv::medianImage(
+                    makeTypedImage(hv::PixelType::Byte, W, H,
+                                   std::vector<double>((size_t)W * H, 1)),
+                    mask, r, "mirrored");
+                threw = false;
+            }
+            catch (const std::invalid_argument&)
+            {
+            }
+        };
+        expectThrow(2, 2, "square", 1);
+        expectThrow(4, 5, "square", 2);
+        expectThrow(6, 6, "circle", 3);
+        const hv::Image ok1 = hv::medianImage(
+            makeTypedImage(hv::PixelType::Byte, 3, 3,
+                           std::vector<double>(9, 1)),
+            "square", 1, "mirrored");
+        const hv::Image ok2 = hv::medianImage(
+            makeTypedImage(hv::PixelType::Byte, 5, 5,
+                           std::vector<double>(25, 1)),
+            "circle", 2, "mirrored");
+        check(threw && ok1.width() == 3 && ok2.width() == 5,
+              "filter.median.sizecheck");
+    }
+    // ---- median_image：int2 负数值不被 +0.5 向零截断抬 1；uint2 大值
+    {
+        const int W = 17, H = 13;
+        std::vector<double> iv((size_t)W * H), uv((size_t)W * H);
+        unsigned seed = 42u;
+        for (size_t i = 0; i < iv.size(); ++i)
+        {
+            seed = seed * 1664525u + 1013904223u;
+            iv[i] = double((int)(seed >> 16) % 2000 - 1000);
+            seed = seed * 1664525u + 1013904223u;
+            uv[i] = double(seed >> 16);
+        }
+        const hv::Image iim = makeTypedImage(hv::PixelType::Int2, W, H, iv);
+        const hv::Image uim = makeTypedImage(hv::PixelType::UInt2, W, H, uv);
+        auto refMedian = [&](const std::vector<double>& src, int r, int c,
+                             int radius, bool square) {
+            std::vector<int> v;
+            const int limit = radius * radius + (radius >= 2 ? radius : 0);
+            for (int dy = -radius; dy <= radius; ++dy)
+                for (int dx = -radius; dx <= radius; ++dx)
+                {
+                    if (!square && dx * dx + dy * dy > limit)
+                        continue;
+                    const int rr = std::max(0, std::min(H - 1, r + dy));
+                    const int cc = std::max(0, std::min(W - 1, c + dx));
+                    v.push_back((int)src[(size_t)rr * W + cc]);
+                }
+            std::sort(v.begin(), v.end());
+            return v[v.size() / 2];
+        };
+        bool okI = true, okU = true;
+        for (int radius = 1; radius <= 3; ++radius)
+            for (int sq = 1; sq >= 0; --sq)
+            {
+                const hv::Image oi = hv::medianImage(
+                    iim, sq ? "square" : "circle", radius, "continued");
+                const hv::Image ou = hv::medianImage(
+                    uim, sq ? "square" : "circle", radius, "continued");
+                for (int r = 0; r < H; ++r)
+                    for (int c = 0; c < W; ++c)
+                    {
+                        okI = okI && (int)readTyped(oi, r, c) ==
+                                         refMedian(iv, r, c, radius, sq != 0);
+                        okU = okU && (int)readTyped(ou, r, c) ==
+                                         refMedian(uv, r, c, radius, sq != 0);
+                    }
+            }
+        check(okI, "filter.median.int2.negative");
+        check(okU, "filter.median.uint2");
+    }
+    // ---- laplace：HALCON 探针值
+    {
+        std::vector<double> v(25, 0);
+        v[12] = 100;
+        const hv::Image img = makeTypedImage(hv::PixelType::Byte, 5, 5, v);
+        const hv::Image a4 = hv::laplace(img, "absolute", 3, "n_4");
+        const hv::Image s4 = hv::laplace(img, "signed", 3, "n_4");
+        const hv::Image s8 = hv::laplace(img, "signed", 3, "n_8");
+        check(readTyped(a4, 2, 2) == 255 && readTyped(a4, 1, 2) == 100 &&
+                  readTyped(s4, 2, 2) == -400 &&
+                  readTyped(s8, 2, 2) == -400 && readTyped(s8, 1, 2) == 50,
+              "filter.laplace");
+    }
+    // ---- diff_of_gauss：阶跃两侧约 ±10
+    {
+        std::vector<double> v(27, 0);
+        for (int r = 0; r < 3; ++r)
+            for (int c = 4; c < 9; ++c)
+                v[size_t(r) * 9 + c] = 100;
+        const hv::Image img = makeTypedImage(hv::PixelType::Byte, 9, 3, v);
+        const hv::Image d = hv::diffOfGauss(img, 1.0, 1.6);
+        const double a = readTyped(d, 1, 3), b = readTyped(d, 1, 4);
+        check(std::fabs(a - 7.0) <= 1.0 && std::fabs(b + 7.0) <= 1.0,
+              "filter.diff_of_gauss");
+    }
+    // ---- edges_image：阶跃必须产生非零幅值
+    {
+        std::vector<double> v(45, 0);
+        for (int r = 0; r < 5; ++r)
+            for (int c = 4; c < 9; ++c)
+                v[size_t(r) * 9 + c] = 100;
+        const hv::Image img = makeTypedImage(hv::PixelType::Byte, 9, 5, v);
+        const hv::EdgesImageResult e =
+            hv::edgesImage(img, "canny", 1.0, "none", 20, 40);
+        check(e.amplitude.width() == 9 && readTyped(e.amplitude, 2, 4) > 0,
+              "filter.edges_image");
+    }
+    // ---- points_foerstner：方块四角
+    {
+        std::vector<double> v(400, 0);
+        for (int r = 5; r < 15; ++r)
+            for (int c = 5; c < 15; ++c)
+                v[size_t(r) * 20 + c] = 200;
+        const hv::Image img = makeTypedImage(hv::PixelType::Byte, 20, 20, v);
+        const hv::FoerstnerResult f =
+            hv::pointsFoerstner(img, 1.0, 2.0, 3.0, 200, 0.3, "gauss", false);
+        check(f.junctionRows.size() >= 4, "filter.points_foerstner");
+    }
+}
+
+static void xldFeatureTest()
+{
+    auto make = [](const std::vector<double>& rr,
+                   const std::vector<double>& cc, bool closed) {
+        hv::XldCont c;
+        for (size_t i = 0; i < rr.size(); ++i)
+            c.push_back((float)cc[i], (float)rr[i]);
+        c.setClosed(closed);
+        return c;
+    };
+    // 轴对齐矩形（HALCON rect.cw）
+    const hv::XldCont rect =
+        make({10, 10, 60, 60}, {20, 120, 120, 20}, true);
+    const std::vector<hv::AreaCenterXldResult> ac =
+        hv::areaCenterXld({rect});
+    check(std::fabs(ac[0].area - 5000.0) < 1e-3 &&
+              std::fabs(ac[0].row - 35.0) < 1e-6 &&
+              std::fabs(ac[0].column - 70.0) < 1e-6 &&
+              ac[0].pointOrder == "negative",
+          "xld.area_center");
+    const std::vector<double> len = hv::lengthXld({rect});
+    check(std::fabs(len[0] - 250.0) < 1e-4, "xld.length");
+    const std::vector<double> phi = hv::orientationXld({rect});
+    check(std::fabs(std::sin(phi[0])) < 1e-6, "xld.orientation.axis");
+    const std::vector<hv::SmallestRectangle2XldResult> sr =
+        hv::smallestRectangle2Xld({rect});
+    check(std::fabs(sr[0].row - 35.0) < 1e-5 &&
+              std::fabs(sr[0].column - 70.0) < 1e-5 &&
+              std::fabs(sr[0].phi) < 1e-6 &&
+              std::fabs(sr[0].length1 - 50.0) < 1e-5 &&
+              std::fabs(sr[0].length2 - 25.0) < 1e-5,
+          "xld.smallest_rectangle2.axis");
+
+    // 旋转矩形 phi=0.4（图像坐标长轴 -0.4）
+    std::vector<double> rr, cc;
+    for (int k = 0; k < 4; ++k)
+    {
+        const double u = (k == 0 || k == 3) ? -80.0 : 80.0;
+        const double v = (k < 2) ? -30.0 : 30.0;
+        rr.push_back(100.0 + u * std::sin(0.4) + v * std::cos(0.4));
+        cc.push_back(200.0 + u * std::cos(0.4) - v * std::sin(0.4));
+    }
+    const hv::XldCont rot = make(rr, cc, true);
+    const std::vector<hv::SmallestRectangle2XldResult> sr2 =
+        hv::smallestRectangle2Xld({rot});
+    check(std::fabs(sr2[0].row - 100.0) < 1e-4 &&
+              std::fabs(sr2[0].column - 200.0) < 1e-4 &&
+              std::fabs(sr2[0].phi + 0.4) < 1e-5 &&
+              std::fabs(sr2[0].length1 - 80.0) < 1e-4 &&
+              std::fabs(sr2[0].length2 - 30.0) < 1e-4,
+          "xld.smallest_rectangle2.rot");
+    const std::vector<double> phi2 = hv::orientationXld({rot});
+    check(std::fabs(phi2[0] + 0.4) < 1e-5, "xld.orientation.rot");
+
+    // 开口折线
+    const hv::XldCont open = make({10, 30, 50}, {20, 60, 100}, false);
+    const std::vector<hv::AreaCenterXldResult> ac2 = hv::areaCenterXld({open});
+    check(ac2[0].area == 0.0 && ac2[0].row == 0.0 &&
+              ac2[0].column == 0.0,
+          "xld.area_center.open");
+    const std::vector<double> len2 = hv::lengthXld({open});
+    check(std::fabs(len2[0] - 89.4427191) < 1e-4, "xld.length.open");
+
+    // select_shape_xld
+    const hv::XldCont rect2 =
+        make({200, 200, 230, 230}, {20, 80, 80, 20}, true);
+    check(hv::selectShapeXld({rect, rect2}, "area", "and", 5000, 1e9).size() ==
+              1,
+          "xld.select.area");
+    check(hv::selectShapeXld({rect, rect2}, "width", "and", 50, 100).size() ==
+              2,
+          "xld.select.width");
+}
+
+static void fitXldTest()
+{
+    auto close = [](double a, double b, double tol) {
+        return std::fabs(a - b) <= tol;
+    };
+
+    // ---- 直线：y=10+0.5x，i%17==3 加 2.5 的离群点
+    {
+        std::vector<double> rr, cc;
+        for (int i = 0; i <= 200; ++i)
+        {
+            const double x = 20.0 + i;
+            double y = 10.0 + 0.5 * x;
+            if (i % 17 == 3)
+                y += 2.5;
+            rr.push_back(y);
+            cc.push_back(x);
+        }
+        hv::XldCont c;
+        for (size_t i = 0; i < rr.size(); ++i)
+            c.push_back((float)cc[i], (float)rr[i]);
+
+        const hv::LineFitResult reg = hv::fitLineContourXld(c, "regression");
+        check(close(reg.rowBegin, 20.1284941164, 2e-4) &&
+                  close(reg.colBegin, 19.9357675250, 2e-4) &&
+                  close(reg.rowEnd, 120.1103335356, 2e-4) &&
+                  close(reg.colEnd, 219.9448457543, 2e-4),
+              "fit.line.regression.endpoints");
+        check(close(reg.nr, 0.8944677938, 2e-6) &&
+                  close(reg.nc, -0.4471323808, 2e-6) &&
+                  close(reg.dist, 9.0903625283, 2e-5),
+              "fit.line.regression.params");
+
+        const hv::LineFitResult reg50 =
+            hv::fitLineContourXld(c, "regression", 50);
+        check(close(reg50.rowBegin, 20.2504022424, 2e-4) &&
+                  close(reg50.colBegin, 19.8750811344, 2e-4) &&
+                  close(reg50.rowEnd, 120.0698862576, 2e-4) &&
+                  close(reg50.colEnd, 219.9651356476, 2e-4),
+              "fit.line.max_num_points");
+
+        const hv::LineFitResult tuk = hv::fitLineContourXld(c, "tukey");
+        check(close(tuk.rowBegin, 20.0, 1e-3) &&
+                  close(tuk.colBegin, 20.0, 1e-3) &&
+                  close(tuk.rowEnd, 120.0, 1e-3) &&
+                  close(tuk.colEnd, 220.0, 1e-3),
+              "fit.line.tukey.outliers");
+
+        // ---- 圆：中心 (100.3,150.7)、r=42.5、弧 0.3..2.0
+        {
+            hv::XldCont cc2;
+            const int n = 100;
+            for (int k = 0; k <= n; ++k)
+            {
+                const double t = 0.3 + (2.0 - 0.3) * k / n;
+                cc2.push_back((float)(150.7 + 42.5 * std::cos(t)),
+                              (float)(100.3 - 42.5 * std::sin(t)));
+            }
+            const hv::CircleFitResult f =
+                hv::fitCircleContourXld(cc2, "geometric");
+            check(close(f.row, 100.2999982083, 1e-3) &&
+                      close(f.column, 150.7000003582, 1e-3) &&
+                      close(f.radius, 42.4999983441, 1e-3) &&
+                      close(f.startPhi, 0.2999998669, 1e-3) &&
+                      close(f.endPhi, 1.9999999231, 1e-3) &&
+                      f.pointOrder == "positive",
+                  "fit.circle.arc");
+        }
+
+        // ---- 椭圆：中心 (80.2,-30.5)、phi=0.4、r1=60、r2=25、弧 0.3..2.2
+        {
+            hv::XldCont e;
+            const int n = 120;
+            const double cph = std::cos(0.4), sph = std::sin(0.4);
+            for (int k = 0; k <= n; ++k)
+            {
+                const double t = 0.3 + (2.2 - 0.3) * k / n;
+                const double u = 60.0 * std::cos(t);
+                const double v = 25.0 * std::sin(t);
+                e.push_back((float)(-30.5 + u * cph - v * sph),
+                            (float)(80.2 - (u * sph + v * cph)));
+            }
+            const hv::EllipseFitResult f = hv::fitEllipseContourXld(e);
+            check(close(f.row, 80.2000022578, 1e-3) &&
+                      close(f.column, -30.4999987147, 1e-3) &&
+                      close(f.phi, 0.4000000143, 1e-3) &&
+                      close(f.radius1, 60.0000002994, 1e-2) &&
+                      close(f.radius2, 25.0000025783, 1e-2) &&
+                      close(f.startPhi, 0.3000000765, 1e-3) &&
+                      close(f.endPhi, 2.1999999750, 1e-3) &&
+                      f.pointOrder == "positive",
+                  "fit.ellipse.arc");
+        }
+
+        // ---- 矩形：中心 (100,200)、phi=0.3、L1=80、L2=30
+        {
+            std::vector<double> rr2, cc2;
+            auto add = [&](double u, double v) {
+                rr2.push_back(100.0 + u * std::sin(0.3) +
+                              v * std::cos(0.3));
+                cc2.push_back(200.0 + u * std::cos(0.3) -
+                              v * std::sin(0.3));
+            };
+            for (int i = 0; i <= 100; ++i)
+                add(-80.0 + 160.0 * i / 100.0, -30.0);
+            for (int i = 0; i <= 60; ++i)
+                add(80.0, -30.0 + 60.0 * i / 60.0);
+            for (int i = 0; i <= 100; ++i)
+                add(80.0 - 160.0 * i / 100.0, 30.0);
+            for (int i = 0; i <= 60; ++i)
+                add(-80.0, 30.0 - 60.0 * i / 60.0);
+            hv::XldCont c2;
+            for (size_t i = 0; i < rr2.size(); ++i)
+                c2.push_back((float)cc2[i], (float)rr2[i]);
+            const hv::Rectangle2FitResult f =
+                hv::fitRectangle2ContourXld(c2, "regression");
+            check(close(f.row, 100.0000000793, 1e-3) &&
+                      close(f.column, 200.0000000948, 1e-3) &&
+                      close(f.phi, -0.3000000014, 1e-3) &&
+                      close(f.length1, 79.9999999173, 1e-2) &&
+                      close(f.length2, 29.9999999616, 1e-2) &&
+                      f.pointOrder == "negative",
+                  "fit.rectangle");
+        }
+
+        // ---- 批量 API
+        {
+            std::vector<hv::XldCont> cs;
+            cs.push_back(c);
+            cs.push_back(c);
+            check(hv::fitLineContourXld(cs, "tukey").size() == 2,
+                  "fit.line.batch");
+        }
+    }
+}
+
+static void skeletonOpsTest()
+{
+    // ---- gray_skeleton：斜坡（每次调用只削一层，探针已确认）
+    {
+        std::vector<int> v(81);
+        for (int r = 0; r < 9; ++r)
+            for (int c = 0; c < 9; ++c)
+                v[r * 9 + c] = 20 * c;
+        const hv::Image out = hv::graySkeleton(makeByteImage(9, 9, v));
+        bool ok = out.width() == 9 && out.height() == 9;
+        for (int r = 0; r < 9 && ok; ++r)
+            for (int c = 0; c < 9 && ok; ++c)
+            {
+                const int want = (c <= 1) ? 0 : (c == 8 ? 160 : 20 * (c - 1));
+                ok = out.rowPtr<unsigned char>(r)[c] == want;
+            }
+        check(ok, "gray_skeleton.ramp");
+    }
+    // ---- gray_skeleton：3x3 方块 → 四角 + 中心
+    {
+        std::vector<int> v(49, 0);
+        for (int r = 2; r <= 4; ++r)
+            for (int c = 2; c <= 4; ++c)
+                v[r * 7 + c] = 100;
+        const hv::Image out = hv::graySkeleton(makeByteImage(7, 7, v));
+        bool ok = true;
+        for (int r = 0; r < 7 && ok; ++r)
+            for (int c = 0; c < 7 && ok; ++c)
+            {
+                const bool keep = ((r == 2 || r == 4) && (c == 2 || c == 4)) ||
+                                  (r == 3 && c == 3);
+                ok = out.rowPtr<unsigned char>(r)[c] == (keep ? 100 : 0);
+            }
+        check(ok, "gray_skeleton.block3");
+    }
+    // ---- gray_skeleton：金字塔（HALCON 探针逐像素）
+    {
+        std::vector<int> v(81);
+        for (int r = 0; r < 9; ++r)
+            for (int c = 0; c < 9; ++c)
+                v[r * 9 + c] = 100 - 12 * std::max(std::abs(c - 4),
+                                                   std::abs(r - 4));
+        static const int want[81] = {
+            52, 52, 52, 52, 52, 52, 52, 52, 52,
+            52, 64, 52, 52, 52, 52, 52, 64, 52,
+            52, 52, 76, 64, 64, 64, 76, 52, 52,
+            52, 52, 64, 88, 76, 88, 64, 52, 52,
+            52, 52, 64, 76, 100, 76, 64, 52, 52,
+            52, 52, 64, 88, 76, 88, 64, 52, 52,
+            52, 52, 76, 64, 64, 64, 76, 52, 52,
+            52, 64, 52, 52, 52, 52, 52, 64, 52,
+            52, 52, 52, 52, 52, 52, 52, 52, 52};
+        const hv::Image out = hv::graySkeleton(makeByteImage(9, 9, v));
+        bool ok = true;
+        for (int i = 0; i < 81 && ok; ++i)
+            ok = out.rowPtr<unsigned char>(i / 9)[i % 9] == want[i];
+        check(ok, "gray_skeleton.pyramid");
+    }
+    // ---- gray_skeleton：随机 10x10（HALCON 探针，含边界/鞍部）
+    {
+        static const int in[100] = {
+            58, 34, 67, 72, 61, 75, 59, 56, 56, 67,
+            74, 57, 60, 61, 49, 78, 87, 74, 91, 46,
+            93, 55, 77, 62, 59, 34, 74, 82, 59, 32,
+            73, 36, 86, 81, 88, 80, 61, 61, 76, 85,
+            38, 55, 47, 76, 87, 46, 41, 38, 51, 83,
+            42, 39, 71, 47, 93, 36, 84, 64, 76, 61,
+            90, 87, 83, 91, 41, 50, 70, 40, 39, 90,
+            34, 81, 32, 60, 52, 61, 81, 72, 75, 74,
+            50, 75, 31, 76, 71, 77, 62, 68, 37, 42,
+            58, 34, 69, 48, 84, 59, 74, 62, 39, 72};
+        static const int want[100] = {
+            58, 34, 67, 72, 61, 75, 56, 56, 56, 67,
+            74, 57, 60, 61, 49, 78, 87, 74, 91, 32,
+            93, 55, 77, 59, 59, 34, 74, 82, 32, 32,
+            73, 36, 86, 81, 88, 80, 61, 61, 76, 85,
+            38, 55, 47, 76, 87, 46, 41, 38, 38, 83,
+            42, 39, 71, 47, 93, 36, 84, 64, 76, 61,
+            90, 87, 83, 91, 41, 50, 70, 39, 39, 90,
+            34, 81, 31, 60, 41, 50, 81, 72, 75, 74,
+            50, 75, 31, 76, 71, 77, 62, 68, 37, 42,
+            58, 34, 69, 48, 84, 59, 74, 62, 39, 72};
+        const hv::Image out = hv::graySkeleton(makeByteImage(10, 10, std::vector<int>(in, in + 100)));
+        bool ok = true;
+        for (int i = 0; i < 100 && ok; ++i)
+            ok = out.rowPtr<unsigned char>(i / 10)[i % 10] == want[i];
+        check(ok, "gray_skeleton.random10");
+    }
+    // ---- gray_skeleton：uint2 三像素竖条 → 只保留中间列
+    {
+        std::vector<unsigned short> v(81, 1000);
+        for (int r = 0; r < 9; ++r)
+            for (int c = 3; c <= 5; ++c)
+                v[r * 9 + c] = 2000;
+        hv::Image img = hv::Image::create(hv::PixelType::UInt2, 9, 9, false);
+        for (int r = 0; r < 9; ++r)
+            for (int c = 0; c < 9; ++c)
+                img.rowPtr<unsigned short>(r)[c] = v[r * 9 + c];
+        const hv::Image out = hv::graySkeleton(img);
+        bool ok = out.type() == hv::PixelType::UInt2;
+        for (int r = 0; r < 9 && ok; ++r)
+            for (int c = 0; c < 9 && ok; ++c)
+                ok = out.rowPtr<unsigned short>(r)[c] ==
+                     (c == 4 ? 2000 : 1000);
+        check(ok, "gray_skeleton.uint2_stripe");
+    }
+
+    // ---- junctions_skeleton：plus / T / L / X / 直线 / 单点
+    {
+        std::vector<int> v(121, 0);
+        for (int i = 1; i <= 9; ++i)
+        {
+            v[5 * 11 + i] = 1;
+            v[i * 11 + 5] = 1;
+        }
+        const hv::SkeletonJunctions j = hv::junctionsSkeleton(maskRegion(11, 11, v));
+        const std::vector<std::pair<int, int>> ends = regionPoints(j.endPoints);
+        const std::vector<std::pair<int, int>> juncs = regionPoints(j.junctionPoints);
+        const std::vector<std::pair<int, int>> wantEnds = {
+            {1, 5}, {5, 1}, {5, 9}, {9, 5}};
+        const std::vector<std::pair<int, int>> wantJuncs = {
+            {4, 5}, {5, 4}, {5, 5}, {5, 6}, {6, 5}};
+        check(ends == wantEnds, "junctions.plus.ends");
+        check(juncs == wantJuncs, "junctions.plus.juncs");
+    }
+    {
+        std::vector<int> v(121, 0);
+        for (int i = 2; i <= 8; ++i)
+            v[5 * 11 + i] = 1;
+        for (int i = 2; i <= 5; ++i)
+            v[i * 11 + 5] = 1;
+        const hv::SkeletonJunctions j = hv::junctionsSkeleton(maskRegion(11, 11, v));
+        check(regionPoints(j.endPoints) ==
+                  std::vector<std::pair<int, int>>{{2, 5}, {5, 2}, {5, 8}},
+              "junctions.T.ends");
+        const std::vector<std::pair<int, int>> tj = regionPoints(j.junctionPoints);
+        check(tj == std::vector<std::pair<int, int>>{{4, 5}, {5, 5}},
+              "junctions.T.juncs", "got " + std::to_string(tj.size()));
+    }
+    {
+        std::vector<int> v(121, 0);
+        for (int c = 2; c <= 9; ++c)
+            v[8 * 11 + c] = 1;
+        for (int r = 2; r <= 8; ++r)
+            v[r * 11 + 2] = 1;
+        const hv::SkeletonJunctions j = hv::junctionsSkeleton(maskRegion(11, 11, v));
+        const std::vector<std::pair<int, int>> le = regionPoints(j.endPoints);
+        const std::vector<std::pair<int, int>> lj = regionPoints(j.junctionPoints);
+        check(le.size() == 2 && lj.empty(), "junctions.L",
+              "ends=" + std::to_string(le.size()) +
+                  " juncs=" + std::to_string(lj.size()));
+    }
+    {
+        std::vector<int> v(121, 0);
+        for (int i = 1; i <= 9; ++i)
+        {
+            v[i * 11 + i] = 1;
+            v[i * 11 + (10 - i)] = 1;
+        }
+        const hv::SkeletonJunctions j = hv::junctionsSkeleton(maskRegion(11, 11, v));
+        check(regionPoints(j.endPoints).size() == 4 &&
+                  regionPoints(j.junctionPoints) ==
+                      std::vector<std::pair<int, int>>{{5, 5}},
+              "junctions.X");
+    }
+    {
+        std::vector<int> v(121, 0);
+        v[5 * 11 + 5] = 1;
+        const hv::SkeletonJunctions j = hv::junctionsSkeleton(maskRegion(11, 11, v));
+        check(j.endPoints.empty() && j.junctionPoints.empty(), "junctions.dot");
+    }
+    {
+        std::vector<int> v(121, 0);
+        for (int c = 1; c <= 9; ++c)
+            v[5 * 11 + c] = 1;
+        const hv::SkeletonJunctions j = hv::junctionsSkeleton(maskRegion(11, 11, v));
+        check(regionPoints(j.endPoints) ==
+                  std::vector<std::pair<int, int>>{{5, 1}, {5, 9}},
+              "junctions.straight.ends");
+        check(j.junctionPoints.empty(), "junctions.straight.juncs");
+    }
+
+    // ---- split_skeleton_lines / split_skeleton_region：干净 L
+    {
+        std::vector<int> v(121, 0);
+        for (int r = 2; r <= 8; ++r)
+            v[r * 11 + 2] = 1;
+        for (int c = 3; c <= 9; ++c)
+            v[8 * 11 + c] = 1;
+        const hv::Region reg = maskRegion(11, 11, v);
+
+        const std::vector<hv::SkeletonLine> lines =
+            hv::splitSkeletonLines(reg, 3);
+        check(lines.size() == 2, "split.lines.L.count");
+        if (lines.size() == 2)
+        {
+            using P = std::pair<int, int>;
+            auto seg = [](const hv::SkeletonLine& l) {
+                P a{l.beginRow, l.beginCol}, b{l.endRow, l.endCol};
+                if (b < a)
+                    std::swap(a, b);
+                return std::make_pair(a, b);
+            };
+            const std::pair<P, P> s0 = seg(lines[0]);
+            const std::pair<P, P> s1 = seg(lines[1]);
+            check(s0 == std::make_pair(P{2, 2}, P{7, 2}), "split.lines.L.seg0");
+            check(s1 == std::make_pair(P{7, 2}, P{8, 9}), "split.lines.L.seg1");
+        }
+
+        const std::vector<hv::Region> regs = hv::splitSkeletonRegion(reg, 3);
+        check(regs.size() == 2, "split.region.L.count");
+        if (regs.size() == 2)
+        {
+            std::vector<std::pair<int, int>> a, b;
+            for (int r = 2; r <= 7; ++r)
+                a.emplace_back(r, 2);
+            for (int c = 3; c <= 9; ++c)
+                b.emplace_back(8, c);
+            check(regionPoints(regs[0]) == a, "split.region.L.0");
+            check(regionPoints(regs[1]) == b, "split.region.L.1");
+        }
+    }
+    // ---- 直线：不切分
+    {
+        std::vector<int> v(121, 0);
+        for (int c = 1; c <= 9; ++c)
+            v[5 * 11 + c] = 1;
+        const hv::Region reg = maskRegion(11, 11, v);
+        const std::vector<hv::SkeletonLine> lines =
+            hv::splitSkeletonLines(reg, 1);
+        check(lines.size() == 1, "split.lines.straight.count");
+        if (lines.size() == 1)
+        {
+            using P = std::pair<int, int>;
+            P a{lines[0].beginRow, lines[0].beginCol};
+            P b{lines[0].endRow, lines[0].endCol};
+            if (b < a)
+                std::swap(a, b);
+            check(a == P{5, 1} && b == P{5, 9},
+                  "split.lines.straight.seg");
+        }
+        const std::vector<hv::Region> regs = hv::splitSkeletonRegion(reg, 1);
+        check(regs.size() == 1 && regs[0] == reg, "split.region.straight");
+    }
+    // ---- 大阈值：L 也只剩一段
+    {
+        std::vector<int> v(121, 0);
+        for (int r = 2; r <= 8; ++r)
+            v[r * 11 + 2] = 1;
+        for (int c = 3; c <= 9; ++c)
+            v[8 * 11 + c] = 1;
+        const hv::Region reg = maskRegion(11, 11, v);
+        check(hv::splitSkeletonLines(reg, 100).size() == 1,
+              "split.lines.L.large_max_distance");
+    }
+    // ---- 批量 API：与逐个调用结果一致
+    {
+        std::vector<int> v(121, 0);
+        for (int c = 1; c <= 9; ++c)
+            v[3 * 11 + c] = 1;
+        for (int c = 1; c <= 6; ++c)
+            v[8 * 11 + c] = 1;
+        std::vector<hv::Region> regs;
+        regs.push_back(maskRegion(11, 11, v));
+        v.assign(121, 0);
+        for (int r = 1; r <= 9; ++r)
+            v[r * 11 + 5] = 1;
+        regs.push_back(maskRegion(11, 11, v));
+
+        const std::vector<hv::SkeletonLine> batch =
+            hv::splitSkeletonLines(regs, 3);
+        size_t singleCount = 0;
+        for (const hv::Region& r : regs)
+            singleCount += hv::splitSkeletonLines(r, 3).size();
+        check(batch.size() == singleCount, "split.lines.batch.count",
+              "batch=" + std::to_string(batch.size()) +
+                  " single=" + std::to_string(singleCount));
+
+        const std::vector<hv::Region> batchRegs =
+            hv::splitSkeletonRegion(regs, 3);
+        size_t singleRegCount = 0;
+        for (const hv::Region& r : regs)
+            singleRegCount += hv::splitSkeletonRegion(r, 3).size();
+        check(batchRegs.size() == singleRegCount, "split.region.batch.count");
     }
 }
 
@@ -6352,6 +7416,12 @@ int runRegionCli(int argc, char** argv)
     deriche2AmpSeparableTest();
     dumpInternalAmp();
     skeletonContourGoldenTest();
+    skeletonOpsTest();
+    fitXldTest();
+    imageOpsTest();
+    xldFeatureTest();
+    morphThresholdTest();
+    filterOps2Test();
     thresholdSubPixGoldenTest();
     localExtremaGoldenTest();
     edgesSubPixGoldenTest();

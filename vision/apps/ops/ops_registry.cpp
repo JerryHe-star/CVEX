@@ -3,8 +3,14 @@
 #include "deriv_core.h"
 #include "edges_sub_pix.h"
 #include "fill_up.h"
+#include "fit_xld.h"
 #include "gauss_filter.h"
 #include "gray_morphology.h"
+#include "gray_skeleton.h"
+#include "image_filters2.h"
+#include "image_ops.h"
+#include "region_morph_ops.h"
+#include "threshold_ops2.h"
 #include "intensity.h"
 #include "lines_gauss.h"
 #include "local_extrema.h"
@@ -15,10 +21,13 @@
 #include "region_primitives.h"
 #include "select_shape.h"
 #include "shape_trans.h"
+#include "skeleton.h"
+#include "skeleton_ops.h"
 #include "smooth_image.h"
 #include "sobel_amp.h"
 #include "threshold.h"
 #include "threshold_sub_pix.h"
+#include "xld_features.h"
 #include "zoom_image.h"
 
 #include "binary_threshold.h"
@@ -33,6 +42,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <sstream>
 #include <stdexcept>
@@ -328,6 +338,57 @@ hv::MetrologyTransition parseMeasureTransition(const std::string& name)
     throw std::invalid_argument("invalid transition: " + name);
 }
 
+hv::PixelType parsePixelType(const std::string& name)
+{
+    const std::string s = lower(name);
+    if (s == "byte")
+        return hv::PixelType::Byte;
+    if (s == "int1")
+        return hv::PixelType::Int1;
+    if (s == "int2")
+        return hv::PixelType::Int2;
+    if (s == "uint2")
+        return hv::PixelType::UInt2;
+    if (s == "int4")
+        return hv::PixelType::Int4;
+    if (s == "real" || s == "float")
+        return hv::PixelType::Float;
+    throw std::invalid_argument("invalid image type: " + name);
+}
+
+hv::Region makeStructElement(const std::string& type, int width, int height,
+                             int radius)
+{
+    width = std::max(1, width);
+    height = std::max(1, height);
+    if (type == "square" || type == "rectangle")
+        return hv::Region::rectangle(0, 0, height - 1, width - 1);
+    if (type == "cross")
+    {
+        std::vector<unsigned char> m((size_t)width * height, 0);
+        const int cr = height / 2, cc = width / 2;
+        for (int c = 0; c < width; ++c)
+            m[(size_t)cr * width + c] = 1;
+        for (int r = 0; r < height; ++r)
+            m[(size_t)r * width + cc] = 1;
+        return hv::Region::fromMask(m.data(), width, height);
+    }
+    if (type == "circle")
+    {
+        radius = std::max(1, radius);
+        const int n = 2 * radius + 1;
+        std::vector<unsigned char> m((size_t)n * n, 0);
+        for (int r = 0; r < n; ++r)
+            for (int c = 0; c < n; ++c)
+                if ((r - radius) * (r - radius) +
+                        (c - radius) * (c - radius) <=
+                    radius * radius)
+                    m[(size_t)r * n + c] = 1;
+        return hv::Region::fromMask(m.data(), n, n);
+    }
+    throw std::invalid_argument("invalid struct element: " + type);
+}
+
 void parseFuzzyFunction(const std::map<std::string, std::string>& p,
                         std::vector<double>& x, std::vector<double>& y)
 {
@@ -527,6 +588,119 @@ std::vector<OpSpec> buildOps()
     }
     {
         OpSpec o;
+        o.id = "skeleton";
+        o.category = "区域";
+        o.title = "skeleton 区域细化";
+        o.input = InputKind::Region;
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "gray_skeleton";
+        o.category = "滤波器";
+        o.title = "gray_skeleton 灰度细化";
+        o.input = InputKind::Image;
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "median_image";
+        o.category = "滤波器";
+        o.title = "median_image 中值滤波";
+        o.input = InputKind::Image;
+        o.params = {
+            mk("mask_type", "MaskType", "enum", "circle", "circle,square"),
+            mk("radius", "Radius", "int", "1"),
+            mk("margin", "Margin", "enum", "mirrored",
+               "mirrored,cyclic,continued")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "laplace";
+        o.category = "滤波器";
+        o.title = "laplace 拉普拉斯";
+        o.input = InputKind::Image;
+        o.params = {
+            mk("result_type", "ResultType", "enum", "absolute",
+               "absolute,signed"),
+            mk("mask_size", "MaskSize", "int", "3"),
+            mk("filter_mask", "FilterMask", "enum", "n_4", "n_4,n_8")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "diff_of_gauss";
+        o.category = "滤波器";
+        o.title = "diff_of_gauss 高斯差分";
+        o.input = InputKind::Image;
+        o.params = {
+            mk("sigma", "Sigma", "double", "3.0"),
+            mk("sig_factor", "SigFactor", "double", "1.6")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "edges_image";
+        o.category = "滤波器";
+        o.title = "edges_image 边缘幅值/方向";
+        o.input = InputKind::Image;
+        o.params = {
+            mk("filter", "Filter", "enum", "canny",
+               "canny,deriche1,deriche2,lanser1,lanser2,shen,mshen,"
+               "sobel,sobel_fast"),
+            mk("alpha", "Alpha", "double", "1.0"),
+            mk("nms", "NMS", "enum", "nms", "none,nms,inms,hvnms"),
+            mk("low", "Low", "int", "20"),
+            mk("high", "High", "int", "40")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "points_foerstner";
+        o.category = "滤波器";
+        o.title = "points_foerstner Foerstner 点";
+        o.input = InputKind::Image;
+        o.params = {
+            mk("sigma_grad", "SigmaGrad", "double", "1.0"),
+            mk("sigma_int", "SigmaInt", "double", "2.0"),
+            mk("sigma_points", "SigmaPoints", "double", "3.0"),
+            mk("thresh_inhom", "ThreshInhom", "double", "200"),
+            mk("thresh_shape", "ThreshShape", "double", "0.3"),
+            mk("smoothing", "Smoothing", "enum", "gauss", "gauss,mean"),
+            mk("eliminate_doublets", "EliminateDoublets", "bool", "false")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "junctions_skeleton";
+        o.category = "区域";
+        o.title = "junctions_skeleton 端点/分叉点";
+        o.input = InputKind::Region;
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "split_skeleton_lines";
+        o.category = "区域";
+        o.title = "split_skeleton_lines 骨架分段";
+        o.input = InputKind::Region;
+        o.params = {mk("max_distance", "MaxDistance", "int", "3",
+                       {}, "点到弦的最大 L1 距离")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "split_skeleton_region";
+        o.category = "区域";
+        o.title = "split_skeleton_region 骨架分段区域";
+        o.input = InputKind::Region;
+        o.params = {mk("max_distance", "MaxDistance", "int", "3",
+                       {}, "点到弦的最大 L1 距离")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
         o.id = "distance_transform";
         o.category = "区域";
         o.title = "distance_transform";
@@ -566,8 +740,158 @@ std::vector<OpSpec> buildOps()
                        "area,row,column,width,height,circularity,contlength")};
         ops.push_back(o);
     }
+    {
+        OpSpec o;
+        o.id = "min_max_gray";
+        o.category = "特征";
+        o.title = "min_max_gray 灰度极值";
+        o.input = InputKind::ImageAndRegion;
+        o.params = {mk("percent", "Percent", "double", "0")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "gray_histo";
+        o.category = "特征";
+        o.title = "gray_histo 灰度直方图";
+        o.input = InputKind::ImageAndRegion;
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "fit_line_contour_xld";
+        o.category = "特征";
+        o.title = "fit_line_contour_xld 直线拟合";
+        o.input = InputKind::Contour;
+        o.params = {
+            mk("algorithm", "Algorithm", "enum", "tukey",
+               "regression,huber,tukey"),
+            mk("max_num_points", "MaxNumPoints", "int", "-1"),
+            mk("clipping_end_points", "ClippingEndPoints", "int", "0"),
+            mk("iterations", "Iterations", "int", "5"),
+            mk("clipping_factor", "ClippingFactor", "double", "2.0")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "fit_circle_contour_xld";
+        o.category = "特征";
+        o.title = "fit_circle_contour_xld 圆拟合";
+        o.input = InputKind::Contour;
+        o.params = {
+            mk("algorithm", "Algorithm", "enum", "algebraic",
+               "algebraic,ahuber,atukey,geometric,geohuber,geotukey"),
+            mk("max_num_points", "MaxNumPoints", "int", "-1"),
+            mk("max_closure_dist", "MaxClosureDist", "double", "0.0"),
+            mk("clipping_end_points", "ClippingEndPoints", "int", "0"),
+            mk("iterations", "Iterations", "int", "3"),
+            mk("clipping_factor", "ClippingFactor", "double", "2.0")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "fit_ellipse_contour_xld";
+        o.category = "特征";
+        o.title = "fit_ellipse_contour_xld 椭圆拟合";
+        o.input = InputKind::Contour;
+        o.params = {
+            mk("algorithm", "Algorithm", "enum", "fitzgibbon",
+               "fitzgibbon,fhuber,ftukey,geometric,geohuber,geotukey,voss,"
+               "focpoints"),
+            mk("max_num_points", "MaxNumPoints", "int", "-1"),
+            mk("max_closure_dist", "MaxClosureDist", "double", "0.0"),
+            mk("clipping_end_points", "ClippingEndPoints", "int", "0"),
+            mk("voss_tab_size", "VossTabSize", "int", "200"),
+            mk("iterations", "Iterations", "int", "3"),
+            mk("clipping_factor", "ClippingFactor", "double", "2.0")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "fit_rectangle2_contour_xld";
+        o.category = "特征";
+        o.title = "fit_rectangle2_contour_xld 矩形拟合";
+        o.input = InputKind::Contour;
+        o.params = {
+            mk("algorithm", "Algorithm", "enum", "tukey",
+               "regression,huber,tukey"),
+            mk("max_num_points", "MaxNumPoints", "int", "-1"),
+            mk("max_closure_dist", "MaxClosureDist", "double", "0.0"),
+            mk("clipping_end_points", "ClippingEndPoints", "int", "0"),
+            mk("iterations", "Iterations", "int", "5"),
+            mk("clipping_factor", "ClippingFactor", "double", "2.0")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "area_center_xld";
+        o.category = "特征";
+        o.title = "area_center_xld 轮廓面积/质心";
+        o.input = InputKind::Contour;
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "length_xld";
+        o.category = "特征";
+        o.title = "length_xld 轮廓长度";
+        o.input = InputKind::Contour;
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "orientation_xld";
+        o.category = "特征";
+        o.title = "orientation_xld 轮廓方向";
+        o.input = InputKind::Contour;
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "smallest_rectangle2_xld";
+        o.category = "特征";
+        o.title = "smallest_rectangle2_xld 最小外接矩形";
+        o.input = InputKind::Contour;
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "select_shape_xld";
+        o.category = "特征";
+        o.title = "select_shape_xld 轮廓筛选";
+        o.input = InputKind::Contour;
+        o.params = {
+            mk("features", "Features", "string", "area"),
+            mk("operation", "Operation", "enum", "and", "and,or"),
+            mk("min", "Min", "double", "150"),
+            mk("max", "Max", "double", "99999")};
+        ops.push_back(o);
+    }
 
     // ---------------------------------------------------------------- 图像
+    {
+        OpSpec o;
+        o.id = "convert_image_type";
+        o.category = "图像";
+        o.title = "convert_image_type 图像类型转换";
+        o.input = InputKind::Image;
+        o.params = {mk("type", "Type", "enum", "byte",
+                       "byte,int1,int2,uint2,int4,real")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "crop_rectangle1";
+        o.category = "图像";
+        o.title = "crop_rectangle1 矩形裁剪";
+        o.input = InputKind::Image;
+        o.params = {
+            mk("row1", "Row1", "int", "0"),
+            mk("col1", "Col1", "int", "0"),
+            mk("row2", "Row2", "int", "255"),
+            mk("col2", "Col2", "int", "255")};
+        ops.push_back(o);
+    }
     {
         OpSpec o;
         o.id = "zoom_image_factor";
@@ -668,6 +992,125 @@ std::vector<OpSpec> buildOps()
         o.params = {
             mk("rows", "Rows", "string", "10,20,20,30,30,40,40,10"),
             mk("cols", "Columns", "string", "15,15,45,45,70,70,95,95")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "region_to_bin";
+        o.category = "区域生成";
+        o.title = "region_to_bin 区域转二值图";
+        o.input = InputKind::Region;
+        o.params = {
+            mk("foreground_gray", "ForegroundGray", "int", "255"),
+            mk("background_gray", "BackgroundGray", "int", "0"),
+            mk("width", "Width", "int", "512"),
+            mk("height", "Height", "int", "512")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "erosion1";
+        o.category = "区域";
+        o.title = "erosion1 任意结构元腐蚀";
+        o.input = InputKind::Region;
+        o.params = {
+            mk("struct_element", "StructElement", "enum", "square",
+               "square,rectangle,cross,circle"),
+            mk("width", "Width", "int", "3"),
+            mk("height", "Height", "int", "3"),
+            mk("radius", "Radius", "int", "1"),
+            mk("iterations", "Iterations", "int", "1")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "dilation1";
+        o.category = "区域";
+        o.title = "dilation1 任意结构元膨胀";
+        o.input = InputKind::Region;
+        o.params = {
+            mk("struct_element", "StructElement", "enum", "square",
+               "square,rectangle,cross,circle"),
+            mk("width", "Width", "int", "3"),
+            mk("height", "Height", "int", "3"),
+            mk("radius", "Radius", "int", "1"),
+            mk("iterations", "Iterations", "int", "1")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "opening";
+        o.category = "区域";
+        o.title = "opening 任意结构元开运算";
+        o.input = InputKind::Region;
+        o.params = {
+            mk("struct_element", "StructElement", "enum", "square",
+               "square,rectangle,cross,circle"),
+            mk("width", "Width", "int", "3"),
+            mk("height", "Height", "int", "3"),
+            mk("radius", "Radius", "int", "1")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "closing";
+        o.category = "区域";
+        o.title = "closing 任意结构元闭运算";
+        o.input = InputKind::Region;
+        o.params = {
+            mk("struct_element", "StructElement", "enum", "square",
+               "square,rectangle,cross,circle"),
+            mk("width", "Width", "int", "3"),
+            mk("height", "Height", "int", "3"),
+            mk("radius", "Radius", "int", "1")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "hit_or_miss";
+        o.category = "区域";
+        o.title = "hit_or_miss 击中击不中";
+        o.input = InputKind::Region;
+        o.params = {
+            mk("se1_width", "SE1Width", "int", "1"),
+            mk("se1_height", "SE1Height", "int", "1"),
+            mk("se2_width", "SE2Width", "int", "3"),
+            mk("se2_height", "SE2Height", "int", "3"),
+            mk("row", "Row", "int", "1"),
+            mk("column", "Column", "int", "1")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "fast_threshold";
+        o.category = "区域";
+        o.title = "fast_threshold 快速阈值";
+        o.input = InputKind::Image;
+        o.params = {
+            mk("min_gray", "MinGray", "double", "128"),
+            mk("max_gray", "MaxGray", "double", "255"),
+            mk("min_size", "MinSize", "int", "20")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "hysteresis_threshold";
+        o.category = "区域";
+        o.title = "hysteresis_threshold 滞后阈值";
+        o.input = InputKind::Image;
+        o.params = {
+            mk("low", "Low", "double", "30"),
+            mk("high", "High", "double", "60"),
+            mk("max_length", "MaxLength", "int", "10")};
+        ops.push_back(o);
+    }
+    {
+        OpSpec o;
+        o.id = "auto_threshold";
+        o.category = "区域";
+        o.title = "auto_threshold 自动阈值";
+        o.input = InputKind::Image;
+        o.params = {mk("sigma", "Sigma", "double", "2.0")};
         ops.push_back(o);
     }
 
@@ -1235,7 +1678,8 @@ const std::vector<std::string>& categories()
 
 OpOutput runOp(const std::string& id, const hv::Image& image,
                const hv::Region& currentRegion, bool hasRegion,
-               const std::map<std::string, std::string>& params)
+               const std::map<std::string, std::string>& params,
+               const std::vector<hv::XldCont>& currentContours)
 {
     OpOutput out;
     // (comment)
@@ -1246,7 +1690,8 @@ OpOutput runOp(const std::string& id, const hv::Image& image,
         out.error = "metrology" + id;
         return out;
     }
-    if (image.empty() && spec->input != InputKind::Region)
+    if (image.empty() && spec->input != InputKind::Region &&
+        spec->input != InputKind::Contour)
     {
         out.error = "图像为空";
         return out;
@@ -1443,6 +1888,135 @@ OpOutput runOp(const std::string& id, const hv::Image& image,
             os << "type = " << type << "\n";
             out.text = os.str();
         }
+        else if (op == "skeleton")
+        {
+            out.regions.push_back(hv::skeleton(region));
+            out.text = regionStatsText(out.regions, image);
+        }
+        else if (op == "gray_skeleton")
+        {
+            hv::Image g = hv::graySkeleton(image);
+            out.images.push_back(g.plane0().clone());
+            out.imageNames.push_back("gray_skeleton");
+            out.text = imageStatsText(out.images.back(), "out");
+        }
+        else if (op == "median_image")
+        {
+            hv::Image r = hv::medianImage(
+                image, parseString(params, "mask_type", "circle"),
+                parseInt(params, "radius", 1),
+                parseString(params, "margin", "mirrored"));
+            out.images.push_back(r.plane0().clone());
+            out.imageNames.push_back("median_image");
+            out.text = imageStatsText(out.images.back(), "out");
+        }
+        else if (op == "laplace")
+        {
+            hv::Image r = hv::laplace(
+                image, parseString(params, "result_type", "absolute"),
+                parseInt(params, "mask_size", 3),
+                parseString(params, "filter_mask", "n_4"));
+            out.images.push_back(r.plane0().clone());
+            out.imageNames.push_back("laplace");
+            out.text = imageStatsText(out.images.back(), "out");
+        }
+        else if (op == "diff_of_gauss")
+        {
+            hv::Image r = hv::diffOfGauss(
+                image, parseDouble(params, "sigma", 3.0),
+                parseDouble(params, "sig_factor", 1.6));
+            out.images.push_back(r.plane0().clone());
+            out.imageNames.push_back("diff_of_gauss");
+            out.text = imageStatsText(out.images.back(), "out");
+        }
+        else if (op == "edges_image")
+        {
+            hv::EdgesImageResult r = hv::edgesImage(
+                image, parseString(params, "filter", "canny"),
+                parseDouble(params, "alpha", 1.0),
+                parseString(params, "nms", "nms"),
+                parseInt(params, "low", 20), parseInt(params, "high", 40));
+            out.images.push_back(r.amplitude.plane0().clone());
+            out.imageNames.push_back("edges_image_amp");
+            if (!r.direction.empty())
+            {
+                out.images.push_back(r.direction.plane0().clone());
+                out.imageNames.push_back("edges_image_dir");
+            }
+            out.text = imageStatsText(out.images.front(), "amp");
+        }
+        else if (op == "points_foerstner")
+        {
+            const hv::FoerstnerResult r = hv::pointsFoerstner(
+                image, parseDouble(params, "sigma_grad", 1.0),
+                parseDouble(params, "sigma_int", 2.0),
+                parseDouble(params, "sigma_points", 3.0),
+                parseDouble(params, "thresh_inhom", 200.0),
+                parseDouble(params, "thresh_shape", 0.3),
+                parseString(params, "smoothing", "gauss"),
+                parseString(params, "eliminate_doublets", "false") == "true");
+            std::ostringstream os;
+            os << "junction count = " << r.junctionRows.size() << "\n";
+            os << "area count = " << r.areaRows.size() << "\n";
+            cv::Mat mask(image.height(), image.width(), CV_8U, cv::Scalar(0));
+            for (size_t i = 0; i < r.junctionRows.size(); ++i)
+            {
+                const int rr = (int)std::lround(r.junctionRows[i]);
+                const int cc = (int)std::lround(r.junctionColumns[i]);
+                if (rr >= 0 && cc >= 0 && rr < mask.rows && cc < mask.cols)
+                    mask.at<unsigned char>(rr, cc) = 1;
+                os << "junction[" << i << "] = (" << fmt(r.junctionRows[i])
+                   << ", " << fmt(r.junctionColumns[i]) << ")\n";
+            }
+            if (cv::countNonZero(mask) > 0)
+                out.regions.push_back(hv::Region::fromMask(mask));
+            out.text = os.str();
+        }
+        else if (op == "junctions_skeleton")
+        {
+            const hv::SkeletonJunctions j = hv::junctionsSkeleton(region);
+            out.regions.push_back(j.endPoints);
+            out.regions.push_back(j.junctionPoints);
+            std::ostringstream os;
+            os << "end point count = " << j.endPoints.area() << "\n";
+            os << "junction point count = " << j.junctionPoints.area() << "\n";
+            os << "end points:\n" << regionStatsText({j.endPoints}, image);
+            os << "junction points:\n"
+               << regionStatsText({j.junctionPoints}, image);
+            out.text = os.str();
+        }
+        else if (op == "split_skeleton_lines")
+        {
+            const int md = parseInt(params, "max_distance", 3);
+            const std::vector<hv::SkeletonLine> lines =
+                hv::splitSkeletonLines(region, md);
+            std::ostringstream os;
+            os << "line count = " << lines.size() << "\n";
+            os << "max_distance = " << md << "\n";
+            for (size_t i = 0; i < lines.size(); ++i)
+            {
+                os << "line[" << i << "] begin=(" << lines[i].beginRow << ","
+                   << lines[i].beginCol << ") end=(" << lines[i].endRow << ","
+                   << lines[i].endCol << ")\n";
+                std::vector<float> xs{float(lines[i].beginCol),
+                                      float(lines[i].endCol)};
+                std::vector<float> ys{float(lines[i].beginRow),
+                                      float(lines[i].endRow)};
+                hv::XldCont c(xs, ys, false);
+                out.contours.push_back(std::move(c));
+            }
+            out.text = os.str();
+        }
+        else if (op == "split_skeleton_region")
+        {
+            const int md = parseInt(params, "max_distance", 3);
+            out.regions = hv::splitSkeletonRegion(region, md);
+            std::ostringstream os;
+            os << "line count = " << out.regions.size() << "\n";
+            os << "max_distance = " << md << "\n";
+            os << regionStatsText(out.regions, image);
+            out.text = os.str();
+        }
         else if (op == "distance_transform")
         {
             const std::string metric =
@@ -1475,6 +2049,32 @@ OpOutput runOp(const std::string& id, const hv::Image& image,
                 throw std::runtime_error(
                     "estimate_noise failed (status=" +
                     std::to_string((int)ne.status) + ")");
+        }
+        else if (op == "min_max_gray")
+        {
+            const double pct = parseDouble(params, "percent", 0.0);
+            const hv::MinMaxGrayResult r =
+                hv::minMaxGray(image, region, pct);
+            std::ostringstream os;
+            os << "min = " << fmt(r.min, 10) << "\n";
+            os << "max = " << fmt(r.max, 10) << "\n";
+            os << "range = " << fmt(r.range, 10) << "\n";
+            out.text = os.str();
+        }
+        else if (op == "gray_histo")
+        {
+            const hv::GrayHistoResult r = hv::grayHisto(image, region);
+            std::ostringstream os;
+            os << "bins = " << r.absolute.size() << "\n";
+            os << "absolute =";
+            for (double v : r.absolute)
+                os << " " << (long long)v;
+            os << "\n";
+            os << "relative =";
+            for (double v : r.relative)
+                os << " " << fmt(v, 8);
+            os << "\n";
+            out.text = os.str();
         }
         else if (op == "intensity")
         {
@@ -1518,6 +2118,347 @@ OpOutput runOp(const std::string& id, const hv::Image& image,
             os << "region area = " << region.area() << "\n";
             for (size_t i = 0; i < features.size(); ++i)
                 os << features[i] << " = " << fmt(vals[i], 10) << "\n";
+            out.text = os.str();
+        }
+        else if (op == "fit_line_contour_xld")
+        {
+            if (currentContours.empty())
+                throw std::invalid_argument(
+                    "fit_line_contour_xld: 需要轮廓输入（--contours 或先运行"
+                    " edges_sub_pix）");
+            const std::string algo = parseString(params, "algorithm", "tukey");
+            const int maxNum = parseInt(params, "max_num_points", -1);
+            const int clipEnd = parseInt(params, "clipping_end_points", 0);
+            const int iters = parseInt(params, "iterations", 5);
+            const double cf = parseDouble(params, "clipping_factor", 2.0);
+            std::vector<hv::XldCont> valid;
+            int skipped = 0;
+            for (const hv::XldCont& c : currentContours)
+                if (c.size() >= 2)
+                    valid.push_back(c);
+                else
+                    ++skipped;
+            if (valid.empty())
+                throw std::invalid_argument(
+                    "fit_line_contour_xld: 没有有效轮廓（至少 2 点）");
+            const std::vector<hv::LineFitResult> fits = hv::fitLineContourXld(
+                valid, algo, maxNum, clipEnd, iters, cf);
+            std::ostringstream os;
+            os << "contour count = " << valid.size() << "\n";
+            os << "skipped = " << skipped << "\n";
+            for (size_t i = 0; i < fits.size(); ++i)
+            {
+                const hv::LineFitResult& f = fits[i];
+                os << "fit[" << i << "].row_begin = " << fmt(f.rowBegin, 10)
+                   << "\n";
+                os << "fit[" << i << "].col_begin = " << fmt(f.colBegin, 10)
+                   << "\n";
+                os << "fit[" << i << "].row_end = " << fmt(f.rowEnd, 10)
+                   << "\n";
+                os << "fit[" << i << "].col_end = " << fmt(f.colEnd, 10)
+                   << "\n";
+                os << "fit[" << i << "].nr = " << fmt(f.nr, 10) << "\n";
+                os << "fit[" << i << "].nc = " << fmt(f.nc, 10) << "\n";
+                os << "fit[" << i << "].dist = " << fmt(f.dist, 10) << "\n";
+                std::vector<float> xs{float(f.colBegin), float(f.colEnd)};
+                std::vector<float> ys{float(f.rowBegin), float(f.rowEnd)};
+                hv::XldCont c(xs, ys, false);
+                out.contours.push_back(std::move(c));
+            }
+            out.text = os.str();
+        }
+        else if (op == "fit_circle_contour_xld")
+        {
+            if (currentContours.empty())
+                throw std::invalid_argument(
+                    "fit_circle_contour_xld: 需要轮廓输入");
+            const std::string algo =
+                parseString(params, "algorithm", "algebraic");
+            const int maxNum = parseInt(params, "max_num_points", -1);
+            const double close = parseDouble(params, "max_closure_dist", 0.0);
+            const int clipEnd = parseInt(params, "clipping_end_points", 0);
+            const int iters = parseInt(params, "iterations", 3);
+            const double cf = parseDouble(params, "clipping_factor", 2.0);
+            std::vector<hv::XldCont> valid;
+            int skipped = 0;
+            for (const hv::XldCont& c : currentContours)
+                if (c.size() >= 3)
+                    valid.push_back(c);
+                else
+                    ++skipped;
+            if (valid.empty())
+                throw std::invalid_argument(
+                    "fit_circle_contour_xld: 没有有效轮廓（至少 3 点）");
+            const std::vector<hv::CircleFitResult> fits =
+                hv::fitCircleContourXld(valid, algo, maxNum, close,
+                                        clipEnd, iters, cf);
+            std::ostringstream os;
+            os << "contour count = " << valid.size() << "\n";
+            os << "skipped = " << skipped << "\n";
+            for (size_t i = 0; i < fits.size(); ++i)
+            {
+                const hv::CircleFitResult& f = fits[i];
+                os << "fit[" << i << "].row = " << fmt(f.row, 10) << "\n";
+                os << "fit[" << i << "].column = " << fmt(f.column, 10)
+                   << "\n";
+                os << "fit[" << i << "].radius = " << fmt(f.radius, 10)
+                   << "\n";
+                os << "fit[" << i << "].start_phi = " << fmt(f.startPhi, 10)
+                   << "\n";
+                os << "fit[" << i << "].end_phi = " << fmt(f.endPhi, 10)
+                   << "\n";
+                os << "fit[" << i << "].point_order = " << f.pointOrder
+                   << "\n";
+                std::vector<float> xs, ys;
+                const int n = 72;
+                const bool neg = f.pointOrder == "negative";
+                for (int k = 0; k <= n; ++k)
+                {
+                    double t = f.startPhi + (f.endPhi - f.startPhi) * k / n;
+                    if (neg)
+                        t = f.startPhi - (f.endPhi - f.startPhi) * k / n;
+                    xs.push_back(float(f.column + f.radius * std::cos(t)));
+                    ys.push_back(float(f.row - f.radius * std::sin(t)));
+                }
+                hv::XldCont c(xs, ys, false);
+                out.contours.push_back(std::move(c));
+            }
+            out.text = os.str();
+        }
+        else if (op == "fit_ellipse_contour_xld")
+        {
+            if (currentContours.empty())
+                throw std::invalid_argument(
+                    "fit_ellipse_contour_xld: 需要轮廓输入");
+            const std::string algo =
+                parseString(params, "algorithm", "fitzgibbon");
+            const int maxNum = parseInt(params, "max_num_points", -1);
+            const double close = parseDouble(params, "max_closure_dist", 0.0);
+            const int clipEnd = parseInt(params, "clipping_end_points", 0);
+            const int voss = parseInt(params, "voss_tab_size", 200);
+            const int iters = parseInt(params, "iterations", 3);
+            const double cf = parseDouble(params, "clipping_factor", 2.0);
+            std::vector<hv::XldCont> valid;
+            int skipped = 0;
+            for (const hv::XldCont& c : currentContours)
+                if (c.size() >= 5)
+                    valid.push_back(c);
+                else
+                    ++skipped;
+            if (valid.empty())
+                throw std::invalid_argument(
+                    "fit_ellipse_contour_xld: 没有有效轮廓（至少 5 点）");
+            const std::vector<hv::EllipseFitResult> fits =
+                hv::fitEllipseContourXld(valid, algo, maxNum, close,
+                                         clipEnd, voss, iters, cf);
+            std::ostringstream os;
+            os << "contour count = " << valid.size() << "\n";
+            os << "skipped = " << skipped << "\n";
+            for (size_t i = 0; i < fits.size(); ++i)
+            {
+                const hv::EllipseFitResult& f = fits[i];
+                os << "fit[" << i << "].row = " << fmt(f.row, 10) << "\n";
+                os << "fit[" << i << "].column = " << fmt(f.column, 10)
+                   << "\n";
+                os << "fit[" << i << "].phi = " << fmt(f.phi, 10) << "\n";
+                os << "fit[" << i << "].radius1 = " << fmt(f.radius1, 10)
+                   << "\n";
+                os << "fit[" << i << "].radius2 = " << fmt(f.radius2, 10)
+                   << "\n";
+                os << "fit[" << i << "].start_phi = " << fmt(f.startPhi, 10)
+                   << "\n";
+                os << "fit[" << i << "].end_phi = " << fmt(f.endPhi, 10)
+                   << "\n";
+                os << "fit[" << i << "].point_order = " << f.pointOrder
+                   << "\n";
+                std::vector<float> xs, ys;
+                const int n = 72;
+                const bool neg = f.pointOrder == "negative";
+                const double cph = std::cos(f.phi), sph = std::sin(f.phi);
+                for (int k = 0; k <= n; ++k)
+                {
+                    double t = f.startPhi + (f.endPhi - f.startPhi) * k / n;
+                    if (neg)
+                        t = f.startPhi - (f.endPhi - f.startPhi) * k / n;
+                    const double u = f.radius1 * std::cos(t);
+                    const double v = f.radius2 * std::sin(t);
+                    xs.push_back(float(f.column + u * cph - v * sph));
+                    ys.push_back(float(f.row - (u * sph + v * cph)));
+                }
+                hv::XldCont c(xs, ys, false);
+                out.contours.push_back(std::move(c));
+            }
+            out.text = os.str();
+        }
+        else if (op == "fit_rectangle2_contour_xld")
+        {
+            if (currentContours.empty())
+                throw std::invalid_argument(
+                    "fit_rectangle2_contour_xld: 需要轮廓输入");
+            const std::string algo = parseString(params, "algorithm", "tukey");
+            const int maxNum = parseInt(params, "max_num_points", -1);
+            const double close = parseDouble(params, "max_closure_dist", 0.0);
+            const int clipEnd = parseInt(params, "clipping_end_points", 0);
+            const int iters = parseInt(params, "iterations", 5);
+            const double cf = parseDouble(params, "clipping_factor", 2.0);
+            std::vector<hv::XldCont> valid;
+            int skipped = 0;
+            for (const hv::XldCont& c : currentContours)
+                if (c.size() >= 4)
+                    valid.push_back(c);
+                else
+                    ++skipped;
+            if (valid.empty())
+                throw std::invalid_argument(
+                    "fit_rectangle2_contour_xld: 没有有效轮廓（至少 4 点）");
+            const std::vector<hv::Rectangle2FitResult> fits =
+                hv::fitRectangle2ContourXld(valid, algo, maxNum,
+                                            close, clipEnd, iters, cf);
+            std::ostringstream os;
+            os << "contour count = " << valid.size() << "\n";
+            os << "skipped = " << skipped << "\n";
+            for (size_t i = 0; i < fits.size(); ++i)
+            {
+                const hv::Rectangle2FitResult& f = fits[i];
+                os << "fit[" << i << "].row = " << fmt(f.row, 10) << "\n";
+                os << "fit[" << i << "].column = " << fmt(f.column, 10)
+                   << "\n";
+                os << "fit[" << i << "].phi = " << fmt(f.phi, 10) << "\n";
+                os << "fit[" << i << "].length1 = " << fmt(f.length1, 10)
+                   << "\n";
+                os << "fit[" << i << "].length2 = " << fmt(f.length2, 10)
+                   << "\n";
+                os << "fit[" << i << "].point_order = " << f.pointOrder
+                   << "\n";
+                const double cph = std::cos(f.phi), sph = std::sin(f.phi);
+                std::vector<float> xs, ys;
+                const double us[4] = {f.length1, -f.length1, -f.length1,
+                                      f.length1};
+                const double vs[4] = {f.length2, f.length2, -f.length2,
+                                      -f.length2};
+                for (int k = 0; k <= 4; ++k)
+                {
+                    const double u = us[k % 4], v = vs[k % 4];
+                    xs.push_back(float(f.column + u * cph - v * sph));
+                    ys.push_back(float(f.row - (u * sph + v * cph)));
+                }
+                hv::XldCont c(xs, ys, true);
+                out.contours.push_back(std::move(c));
+            }
+            out.text = os.str();
+        }
+        else if (op == "area_center_xld")
+        {
+            if (currentContours.empty())
+                throw std::invalid_argument("area_center_xld: 需要轮廓输入");
+            const std::vector<hv::AreaCenterXldResult> r =
+                hv::areaCenterXld(currentContours);
+            std::ostringstream os;
+            os << "contour count = " << r.size() << "\n";
+            for (size_t i = 0; i < r.size(); ++i)
+            {
+                os << "contour[" << i << "].area = " << fmt(r[i].area, 10)
+                   << "\n";
+                os << "contour[" << i << "].row = " << fmt(r[i].row, 10)
+                   << "\n";
+                os << "contour[" << i << "].column = " << fmt(r[i].column, 10)
+                   << "\n";
+                os << "contour[" << i << "].point_order = " << r[i].pointOrder
+                   << "\n";
+            }
+            out.text = os.str();
+        }
+        else if (op == "length_xld")
+        {
+            if (currentContours.empty())
+                throw std::invalid_argument("length_xld: 需要轮廓输入");
+            const std::vector<double> r = hv::lengthXld(currentContours);
+            std::ostringstream os;
+            os << "contour count = " << r.size() << "\n";
+            for (size_t i = 0; i < r.size(); ++i)
+                os << "contour[" << i << "].length = " << fmt(r[i], 10)
+                   << "\n";
+            out.text = os.str();
+        }
+        else if (op == "orientation_xld")
+        {
+            if (currentContours.empty())
+                throw std::invalid_argument("orientation_xld: 需要轮廓输入");
+            const std::vector<double> r = hv::orientationXld(currentContours);
+            std::ostringstream os;
+            os << "contour count = " << r.size() << "\n";
+            for (size_t i = 0; i < r.size(); ++i)
+                os << "contour[" << i << "].phi = " << fmt(r[i], 10) << "\n";
+            out.text = os.str();
+        }
+        else if (op == "smallest_rectangle2_xld")
+        {
+            if (currentContours.empty())
+                throw std::invalid_argument(
+                    "smallest_rectangle2_xld: 需要轮廓输入");
+            const std::vector<hv::SmallestRectangle2XldResult> r =
+                hv::smallestRectangle2Xld(currentContours);
+            std::ostringstream os;
+            os << "contour count = " << r.size() << "\n";
+            for (size_t i = 0; i < r.size(); ++i)
+            {
+                os << "contour[" << i << "].row = " << fmt(r[i].row, 10)
+                   << "\n";
+                os << "contour[" << i << "].column = "
+                   << fmt(r[i].column, 10) << "\n";
+                os << "contour[" << i << "].phi = " << fmt(r[i].phi, 10)
+                   << "\n";
+                os << "contour[" << i << "].length1 = "
+                   << fmt(r[i].length1, 10) << "\n";
+                os << "contour[" << i << "].length2 = "
+                   << fmt(r[i].length2, 10) << "\n";
+            }
+            out.text = os.str();
+        }
+        else if (op == "select_shape_xld")
+        {
+            if (currentContours.empty())
+                throw std::invalid_argument("select_shape_xld: 需要轮廓输入");
+            const std::string features =
+                parseString(params, "features", "area");
+            const std::string oper = parseString(params, "operation", "and");
+            const double lo = parseDouble(params, "min", 150.0);
+            const double hi = parseDouble(params, "max", 99999.0);
+            out.contours = hv::selectShapeXld(currentContours, features, oper,
+                                              lo, hi);
+            std::ostringstream os;
+            os << "contour count = " << currentContours.size() << "\n";
+            os << "selected = " << out.contours.size() << "\n";
+            os << "features = " << features << "\n";
+            os << "range = [" << fmt(lo) << ", " << fmt(hi) << "]\n";
+            out.text = os.str();
+        }
+        else if (op == "convert_image_type")
+        {
+            const hv::PixelType ty =
+                parsePixelType(parseString(params, "type", "byte"));
+            hv::Image c = hv::convertImageType(image, ty);
+            out.images.push_back(c.plane0().clone());
+            out.imageNames.push_back("convert_image_type");
+            std::ostringstream os;
+            os << "type = " << parseString(params, "type", "byte") << "\n";
+            os << imageStatsText(out.images.back(), "out");
+            out.text = os.str();
+        }
+        else if (op == "crop_rectangle1")
+        {
+            const int r1 = parseInt(params, "row1", 0);
+            const int c1 = parseInt(params, "col1", 0);
+            const int r2 = parseInt(params, "row2", 255);
+            const int c2 = parseInt(params, "col2", 255);
+            hv::Image c = hv::cropRectangle1(image, r1, c1, r2, c2);
+            out.images.push_back(c.plane0().clone());
+            out.imageNames.push_back("crop_rectangle1");
+            std::ostringstream os;
+            os << "size = " << c.width() << " x " << c.height() << "\n";
+            os << "rectangle = (" << r1 << "," << c1 << ")-(" << r2 << ","
+               << c2 << ")\n";
+            os << imageStatsText(out.images.back(), "out");
             out.text = os.str();
         }
         else if (op == "zoom_image_factor")
@@ -1615,6 +2556,78 @@ OpOutput runOp(const std::string& id, const hv::Image& image,
                 out.regions.push_back(hv::genRegionPolygon(rows, cols));
             else
                 out.regions.push_back(hv::genRegionPolygonFilled(rows, cols));
+            out.text = regionStatsText(out.regions, image);
+        }
+        else if (op == "region_to_bin")
+        {
+            const int fg = parseInt(params, "foreground_gray", 255);
+            const int bg = parseInt(params, "background_gray", 0);
+            const int w = parseInt(params, "width", 512);
+            const int h = parseInt(params, "height", 512);
+            hv::Image bin = hv::regionToBin(region, fg, bg, w, h);
+            out.images.push_back(bin.plane0().clone());
+            out.imageNames.push_back("region_to_bin");
+            std::ostringstream os;
+            os << "size = " << w << " x " << h << "\n";
+            os << "foreground_gray = " << fg << "\n";
+            os << "background_gray = " << bg << "\n";
+            os << imageStatsText(out.images.back(), "out");
+            out.text = os.str();
+        }
+        else if (op == "erosion1" || op == "dilation1" || op == "opening" ||
+                 op == "closing")
+        {
+            const std::string seType =
+                parseString(params, "struct_element", "square");
+            const int seW = parseInt(params, "width", 3);
+            const int seH = parseInt(params, "height", 3);
+            const int seR = parseInt(params, "radius", 1);
+            const hv::Region se = makeStructElement(seType, seW, seH, seR);
+            if (op == "erosion1")
+                out.regions.push_back(hv::erosion1(
+                    region, se, parseInt(params, "iterations", 1)));
+            else if (op == "dilation1")
+                out.regions.push_back(hv::dilation1(
+                    region, se, parseInt(params, "iterations", 1)));
+            else if (op == "opening")
+                out.regions.push_back(hv::opening(region, se));
+            else
+                out.regions.push_back(hv::closing(region, se));
+            out.text = regionStatsText(out.regions, image);
+        }
+        else if (op == "hit_or_miss")
+        {
+            const hv::Region se1 = makeStructElement(
+                "rectangle", parseInt(params, "se1_width", 1),
+                parseInt(params, "se1_height", 1), 1);
+            const hv::Region se2 = makeStructElement(
+                "rectangle", parseInt(params, "se2_width", 3),
+                parseInt(params, "se2_height", 3), 1);
+            out.regions.push_back(hv::hitOrMiss(
+                region, se1, se2, parseInt(params, "row", 1),
+                parseInt(params, "column", 1)));
+            out.text = regionStatsText(out.regions, image);
+        }
+        else if (op == "fast_threshold")
+        {
+            out.regions.push_back(hv::fastThreshold(
+                image, parseDouble(params, "min_gray", 128.0),
+                parseDouble(params, "max_gray", 255.0),
+                parseInt(params, "min_size", 20)));
+            out.text = regionStatsText(out.regions, image);
+        }
+        else if (op == "hysteresis_threshold")
+        {
+            out.regions.push_back(hv::hysteresisThreshold(
+                image, parseDouble(params, "low", 30.0),
+                parseDouble(params, "high", 60.0),
+                parseInt(params, "max_length", 10)));
+            out.text = regionStatsText(out.regions, image);
+        }
+        else if (op == "auto_threshold")
+        {
+            out.regions = hv::autoThreshold(
+                image, parseDouble(params, "sigma", 2.0));
             out.text = regionStatsText(out.regions, image);
         }
         else if (op == "dilation_circle" || op == "opening_circle" ||
