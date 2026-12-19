@@ -1,0 +1,43 @@
+# HALCON 20.11 probe_xld_features2 outputs
+open axis_points 6.52534504 3.79735068 0.732030327
+open ecc_points 1.71839411
+open axis_xld 3.76588449 2.14189175 0.726745311
+open ecc_xld 1.75820486 1.10175885 0.937117773
+open hw 6 7 0.857142857
+open convexity 1
+open orientation_points 0.732030327
+open smallest_circle 5 4.5 4.60977223
+open diameter 8 1 2 8 9.21954446
+open selfintersect 0
+closed axis_points 4.24264069 4.12310563 -1.57079633
+closed ecc_points 1.02899151
+closed axis_xld 2.44554864 2.36111147 -1.45611886
+closed ecc_xld 1.03576162 1.06707206 0.105232285
+closed hw 5 5 1
+closed convexity 1
+closed orientation_points -1.57079633
+closed smallest_circle 3.18181818 3.09090909 3.02195821
+closed diameter 1 1 4 6 5.83095189
+closed selfintersect 0
+circle axis_points 7.0819163 7.06013523 -0.0403000769
+circle ecc_points 1.00308508
+circle axis_xld 4.99588794 4.9958128 -0.0405109246
+circle ecc_xld 1.00001504 1.00000056 1.55971721e-05
+circle hw 9.99749756 9.99594021 1.0001558
+circle convexity 1
+circle orientation_points 3.10129258
+circle smallest_circle 9.9999999 9.9999998 5.00000058
+circle diameter 10.7955246 5.06369162 9.00624466 14.9002504 9.9979704
+circle selfintersect 0
+nonconvex axis_points 7.42666934 6.39097664 -1.01722197
+nonconvex ecc_points 1.16205547
+nonconvex axis_xld 4.79519118 3.73570836 -1.23024495
+nonconvex ecc_xld 1.28360962 1.08224458 0.389179554
+nonconvex hw 8 8 1
+nonconvex convexity 0.928571429
+nonconvex orientation_points 2.12437069
+nonconvex smallest_circle 6 6 5.65685425
+nonconvex diameter 2 2 10 10 11.3137085
+nonconvex selfintersect 0
+bowtie selfintersect_false 0
+bowtie selfintersect_true 1

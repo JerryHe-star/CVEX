@@ -1,0 +1,57 @@
+rect area_holes 0
+rect circularity 0.649352
+rect compactness 1.23804
+rect connect_and_holes 1 0
+rect contlength 220
+rect convexity 1
+rect eccentricity 1.19615 1.04686 0.252194
+rect euler_number 1
+rect height_width_ratio 51 61 0.836066
+rect moments_region_2nd 0 674050 964410 964410 674050
+rect moments_region_2nd_invar 0 0.0696453 0.0996464
+rect moments_region_2nd_rel_invar 0.169292 0.000900064
+rect moments_region_3rd 0 0 0 0
+rect moments_region_3rd_invar 0 0 0 0
+rect moments_region_central 6.50061e+11 0 0 0
+rect moments_region_central_invar 0.00693991 0 0 0
+rect orientation_region -3.14159
+rect rectangularity 1
+rect roundness 31.5061 3.98295 0.873582 3.74855
+recthole area_holes 441
+recthole circularity 0.550039
+recthole compactness 1.47366
+recthole connect_and_holes 1 1
+recthole contlength 200
+recthole convexity 0.83045
+recthole eccentricity 1 1.47432 0.474318
+recthole euler_number 0
+recthole height_width_ratio 51 51 1
+recthole moments_region_2nd 0 547380 547380 547380 547380
+recthole moments_region_2nd_invar 0 0.117323 0.117323
+recthole moments_region_2nd_rel_invar 0.234645 0
+recthole moments_region_3rd 0 0 0 0
+recthole moments_region_3rd_invar 0 0 0 0
+recthole moments_region_central 2.99625e+11 0 0 0
+recthole moments_region_central_invar 0.0137646 0 0 0
+recthole orientation_region -3.14159
+recthole rectangularity 0.715461
+recthole roundness 23.904 7.88683 0.670063 2.3826
+lshape area_holes 0
+lshape circularity 0.357451
+lshape compactness 1.91018
+lshape connect_and_holes 1 0
+lshape contlength 179.414
+lshape convexity 0.786049
+lshape eccentricity 1.6931 1.36724 1.31486
+lshape euler_number 1
+lshape height_width_ratio 51 41 1.2439
+lshape moments_region_2nd -98234.9 267929 178894 331263 115561
+lshape moments_region_2nd_invar -0.0546271 0.148992 0.0994808
+lshape moments_region_2nd_rel_invar 0.248473 0.0143878
+lshape moments_region_3rd -859061 -584355 1.20138e+06 2.35368e+06
+lshape moments_region_3rd_invar -0.000356236 -0.000242321 0.000498189 0.000976026
+lshape moments_region_central 3.82809e+10 -6.20236e+24 -5.17617e+17 1.61926e+29
+lshape moments_region_central_invar 0.0118377 -3.29814e-07 -6.63754e-05 6.42095e-06
+lshape orientation_region -2.14345
+lshape rectangularity 0.561143
+lshape roundness 20.3861 7.61766 0.62633 2.24654

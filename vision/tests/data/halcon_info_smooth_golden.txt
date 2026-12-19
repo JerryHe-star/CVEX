@@ -1,0 +1,17 @@
+# HALCON 20.11 info_smooth probes
+gauss_0.5 3 2 806 109
+gauss_1 5 3 412 250 56
+gauss_2 9 5 210 184 127 68 28
+gauss_5 25 13 84 81 76 69 60 50 40 31 23 17 11 7 5
+deriche1_0.5 19 0 
+deriche1_1 9 0 
+deriche1_2 5 0 
+deriche1_5 1 0 
+deriche2_0.5 9 0 
+deriche2_1 5 0 
+deriche2_2 3 0 
+deriche2_5 1 0 
+shen_0.5 11 0 
+shen_1 5 0 
+shen_2 3 0 
+shen_5 1 0 

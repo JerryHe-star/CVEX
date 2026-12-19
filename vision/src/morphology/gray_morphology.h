@@ -17,6 +17,8 @@
 
 #include "hv_types.h"
 
+#include <string>
+
 namespace hv {
 
 /// 灰度结构元：SE 图像 + 其 domain + 参考点。
@@ -43,5 +45,18 @@ Image grayErosion(const Image& src, const GraySe& se);
 Image grayDilation(const Image& src, const GraySe& se);
 Image grayOpening(const Image& src, const GraySe& se);
 Image grayClosing(const Image& src, const GraySe& se);
+Image grayTophat(const Image& src, const GraySe& se);
+Image grayBothat(const Image& src, const GraySe& se);
+
+// ---- 形状结构元（rectangle/rhombus/octagon，整数尺寸偶数按 +1 处理）
+GraySe makeShapeSe(int maskHeight, int maskWidth, const std::string& shape);
+Image grayErosionShape(const Image& src, int maskHeight, int maskWidth,
+                       const std::string& shape);
+Image grayDilationShape(const Image& src, int maskHeight, int maskWidth,
+                        const std::string& shape);
+Image grayOpeningShape(const Image& src, int maskHeight, int maskWidth,
+                       const std::string& shape);
+Image grayClosingShape(const Image& src, int maskHeight, int maskWidth,
+                       const std::string& shape);
 
 } // namespace hv

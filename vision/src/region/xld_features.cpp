@@ -1,5 +1,7 @@
 #include "xld_features.h"
 
+#include "geometry.h"
+
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -549,6 +551,90 @@ std::vector<XldCont> genPolygonsXld(const std::vector<XldCont>& contours,
                 p.push_back((float)x2[(size_t)i], (float)y2[(size_t)i]);
         out.push_back(p);
     }
+    return out;
+}
+
+namespace {
+
+struct Point2D
+{
+    double r;
+    double c;
+};
+
+bool pointInsideContour(const XldCont& contour, double row, double col)
+{
+    std::vector<Point2D> pts;
+    pts.reserve(contour.size() + 1);
+    for (size_t i = 0; i < contour.size(); ++i)
+        pts.push_back({double(contour.y(i)), double(contour.x(i))});
+    if (pts.size() < 2)
+        return false;
+    if (pts.front().r != pts.back().r || pts.front().c != pts.back().c)
+        pts.push_back(pts.front());
+    if (pts.size() < 4)
+        return false;
+    // HALCON 的 IsInside 实际上采用偶奇射线法，点落在边/顶点上时
+    // 结果取决于边与射线的相对位置（探针：top 边/左上顶点=1，
+    // 左下顶点=0）。因此不对边界做统一的“inside”特判。
+    bool inside = false;
+    for (size_t i = 0; i + 1 < pts.size(); ++i)
+    {
+        const Point2D& a = pts[i];
+        const Point2D& b = pts[i + 1];
+        if ((a.r > row) != (b.r > row))
+        {
+            const double xint =
+                a.c + (row - a.r) * (b.c - a.c) / (b.r - a.r);
+            if (col < xint)
+                inside = !inside;
+        }
+    }
+    return inside;
+}
+
+} // namespace
+
+std::vector<int> testXldPoint(const std::vector<XldCont>& contours,
+                              const std::vector<double>& rows,
+                              const std::vector<double>& cols)
+{
+    if (rows.size() != cols.size())
+        throw std::invalid_argument(
+            "test_xld_point: rows/columns length mismatch");
+    std::vector<int> out;
+    if (contours.empty() || rows.empty())
+        return out;
+    if (contours.size() == 1)
+    {
+        for (size_t i = 0; i < rows.size(); ++i)
+            out.push_back(pointInsideContour(contours[0], rows[i], cols[i])
+                              ? 1
+                              : 0);
+        return out;
+    }
+    if (rows.size() == 1)
+    {
+        for (const XldCont& c : contours)
+            out.push_back(pointInsideContour(c, rows[0], cols[0]) ? 1 : 0);
+        return out;
+    }
+    if (contours.size() != rows.size())
+        throw std::invalid_argument(
+            "test_xld_point: number of points must equal number of contours");
+    for (size_t i = 0; i < contours.size(); ++i)
+        out.push_back(pointInsideContour(contours[i], rows[i], cols[i]) ? 1
+                                                                         : 0);
+    return out;
+}
+
+std::vector<XldCont> selectXldPoint(const std::vector<XldCont>& contours,
+                                    double row, double col)
+{
+    std::vector<XldCont> out;
+    for (const XldCont& c : contours)
+        if (pointInsideContour(c, row, col))
+            out.push_back(c);
     return out;
 }
 

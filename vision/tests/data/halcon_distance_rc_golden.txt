@@ -1,0 +1,17 @@
+distance_pr_inside 0.0 7.07106781187
+distance_pr_outside 10.0 20.6155281281
+distance_pr_far 15.8113883008 29.1547594742
+distance_lr_above 5.0 15.0
+distance_lr_cross 0.0 5.0
+distance_lr_diag 0.0 9.06183139995
+distance_sr_above 5.0 33.5410196625
+distance_sr_cross 0.0 30.4138126515
+distance_sr_inside 0.0 7.81024967591
+distance_pc_center 5.0 7.07106781006
+distance_pc_outside 14.1421356201 28.2842712402
+distance_pc_two_points 5.0 7.07106781006 14.1421356201 28.2842712402
+distance_lc_above 5.0 15.0
+distance_lc_cross 0.0 5.0
+distance_sc_above 5.0 33.5410194397
+distance_sc_cross 0.0 30.4138126373
+distance_sc_inside 4.0 7.81024980545

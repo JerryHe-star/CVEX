@@ -1,0 +1,101 @@
+matrix dir0 count=1
+ obj0 size=4x4 ch=1
+   0 0.166667 0 0
+   0.166667 0 0.166667 0
+   0 0.166667 0 0.166667
+   0 0 0.166667 0
+matrix dir45 count=1
+ obj0 size=4x4 ch=1
+   0 0.166667 0 0
+   0.166667 0 0.166667 0
+   0 0.166667 0 0.166667
+   0 0 0.166667 0
+matrix dir90 count=1
+ obj0 size=4x4 ch=1
+   0.25 0 0 0
+   0 0.25 0 0
+   0 0 0.25 0
+   0 0 0 0.25
+matrix dir135 count=1
+ obj0 size=4x4 ch=1
+   0 0.166667 0 0
+   0.166667 0 0.166667 0
+   0 0.166667 0 0.166667
+   0 0 0.166667 0
+cooc_feature_image dir0 E=1 [0.166666677,0.454545455,0.500000015,1.00000003]
+cooc_feature_image dir45 E=1 [0.166666677,0.454545455,0.500000015,1.00000003]
+cooc_feature_image dir90 E=1 [0.25,1,1,0]
+cooc_feature_image dir135 E=1 [0.166666677,0.454545455,0.500000015,1.00000003]
+cooc_feature_image mean E=1 [0.187500007,0.590909091,0.625000011,0.750000022]
+cooc_feature_matrix dir0 E=1 [0.166666677,0.454545455,0.500000015,1.00000003]
+dir2x2 dir0 count=1
+ obj0 size=4x4 ch=1
+   0 0.25 0 0
+   0.25 0 0 0
+   0 0 0 0.25
+   0 0 0.25 0
+dir2x2 dir45 count=1
+ obj0 size=4x4 ch=1
+   0 0 0 0
+   0 0 0.5 0
+   0 0.5 0 0
+   0 0 0 0
+dir2x2 dir90 count=1
+ obj0 size=4x4 ch=1
+   0 0 0.25 0
+   0 0 0 0.25
+   0.25 0 0 0
+   0 0.25 0 0
+dir2x2 dir135 count=1
+ obj0 size=4x4 ch=1
+   0 0 0 0.5
+   0 0 0 0
+   0 0 0 0
+   0.5 0 0 0
+quant 0,63 count=1
+ obj0 size=4x4 ch=1
+   1 0 0 0
+   0 0 0 0
+   0 0 0 0
+   0 0 0 0
+quant 0,64 count=1
+ obj0 size=4x4 ch=1
+   0 0.5 0 0
+   0.5 0 0 0
+   0 0 0 0
+   0 0 0 0
+quant 0,127 count=1
+ obj0 size=4x4 ch=1
+   0 0.5 0 0
+   0.5 0 0 0
+   0 0 0 0
+   0 0 0 0
+quant 0,128 count=1
+ obj0 size=4x4 ch=1
+   0 0 0.5 0
+   0 0 0 0
+   0.5 0 0 0
+   0 0 0 0
+quant 0,191 count=1
+ obj0 size=4x4 ch=1
+   0 0 0.5 0
+   0 0 0 0
+   0.5 0 0 0
+   0 0 0 0
+quant 0,192 count=1
+ obj0 size=4x4 ch=1
+   0 0 0 0.5
+   0 0 0 0
+   0 0 0 0
+   0.5 0 0 0
+quant 0,255 count=1
+ obj0 size=4x4 ch=1
+   0 0 0 0.5
+   0 0 0 0
+   0 0 0 0
+   0.5 0 0 0
+constant dir0 E=1 [1,0,1,0]
+constant matrix E=1 [1,0,1,0]
+tworeg gen count=2
+tworeg feature E=2 [0.25,0,0.5,1] [0.5,-1,0.5,1]
+tworeg matrix feature E=2 [0.25,0,0.5,1] [0.5,-1,0.5,1]

@@ -1,0 +1,11 @@
+# HALCON 20.11 RectangularityXld probe values
+rect10x5 0.999941290486
+square 0.999941290485
+circleR5 0.805582978423
+triangle 0.601775926466
+Lshape 0.572700618008
+thinL 0.349318851983
+probe_open 0.658071317
+probe_closed 0.824665005
+probe_circle 0.805630707
+probe_nonconvex 0.762250648

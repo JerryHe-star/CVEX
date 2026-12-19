@@ -1,0 +1,9 @@
+# HALCON 20.11 select_region_spatial probes
+empty_left 1 2 3
+empty_right 2 1 2 3 4
+empty_above 0 
+empty_below 3 1 3 1 4 2 4
+singleA_left 0 
+singleA_right 1 1 2
+singleA_above 0 
+singleA_below 0 

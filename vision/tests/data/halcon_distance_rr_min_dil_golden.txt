@@ -1,0 +1,12 @@
+# HALCON 20.11 distance_rr_min_dil probes
+same -1
+side1 1
+side2 1
+side1b 1
+diag1 1
+diag2 1
+rects 1
+d3 3
+d4 3
+d5 5
+d6 5

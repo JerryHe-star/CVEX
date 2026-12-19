@@ -1,0 +1,81 @@
+angle_lx_horizontal -0
+angle_lx_down -1.5708
+angle_lx_up 1.5708
+angle_lx_diag -0.785398
+angle_ll_0to90 -0.785398
+angle_ll_90to45 0.785398
+line_orientation_horizontal -0
+line_orientation_vertical 1.5708
+line_orientation_diag -0.785398
+line_position_diag 15 25 14.1421 -0.785398
+distance_pp 36.0555
+distance_pl 0
+distance_pl_origin_xaxis 0
+distance_ps_origin_xseg 0 10
+distance_ps_outside 22.3607 28.2843
+distance_ps_between 5 7.07107
+distance_ss_parallel 5 11.1803
+distance_ss_cross 0 7.07107
+distance_ss_overlap 0 15
+distance_sl_parallel 5 5
+distance_sl_cross 0 5
+projection_pl 20 0
+intersection_lines_cross 5 5 0
+intersection_segments_cross 5 5 0
+intersection_segment_line_cross 5 0 0
+points_ellipse_0[0] 10 25
+points_ellipse_0[1] 7 20
+points_ellipse_0[2] 10 15
+points_ellipse_rot[0] 7.60287 24.3879
+points_ellipse_rot[1] 7.36725 18.5617
+points_ellipse_rot[2] 12.3971 15.6121
+lines_cross.n 1
+lines_cross.ov 0
+lines_cross.row 5
+lines_cross.col 5
+lines_identical.n 0
+lines_identical.ov 1
+lines_identical.row 
+lines_identical.col 
+lines_parallel.n 0
+lines_parallel.ov 0
+lines_parallel.row 
+lines_parallel.col 
+segs_cross.n 1
+segs_cross.ov 0
+segs_cross.row 5
+segs_cross.col 5
+segs_overlap.n 2
+segs_overlap.ov 1
+segs_overlap.row 5 10
+segs_overlap.col 0 0
+segs_touch.n 1
+segs_touch.ov 0
+segs_touch.row 10
+segs_touch.col 0
+segs_disjoint.n 0
+segs_disjoint.ov 0
+segs_disjoint.row 
+segs_disjoint.col 
+segs_parallel.n 0
+segs_parallel.ov 0
+segs_parallel.row 
+segs_parallel.col 
+segl_cross.n 1
+segl_cross.ov 0
+segl_cross.row 5
+segl_cross.col 0
+segl_overlap.n 2
+segl_overlap.ov 1
+segl_overlap.row 0 10
+segl_overlap.col 0 0
+segl_cross2.n 1
+segl_cross2.ov 0
+segl_cross2.row 5
+segl_cross2.col 0
+segl_parallel.n 0
+segl_parallel.ov 0
+segl_parallel.row 
+segl_parallel.col 
+dist_ss_disjoint_collinear 5 20
+dist_ss_touch 0 20

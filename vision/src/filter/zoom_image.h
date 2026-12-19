@@ -22,4 +22,8 @@ namespace hv {
 Image zoomImageFactor(const Image& src, double scaleWidth, double scaleHeight,
                       const std::string& interpolation);
 
+/// HALCON zoom_image_size：目标尺寸缩放。
+Image zoomImageSize(const Image& src, int width, int height,
+                    const std::string& interpolation);
+
 } // namespace hv

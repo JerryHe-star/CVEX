@@ -82,4 +82,12 @@ std::vector<XldCont> smoothContoursXld(const std::vector<XldCont>& contours,
 std::vector<XldCont> genPolygonsXld(const std::vector<XldCont>& contours,
                                     double alpha);
 
+/// HALCON test_xld_point / select_xld_point。
+/// 开放轮廓按首尾直线虚拟闭合；边界点按偶奇射线法判定。
+std::vector<int> testXldPoint(const std::vector<XldCont>& contours,
+                              const std::vector<double>& rows,
+                              const std::vector<double>& cols);
+std::vector<XldCont> selectXldPoint(const std::vector<XldCont>& contours,
+                                    double row, double col);
+
 } // namespace hv

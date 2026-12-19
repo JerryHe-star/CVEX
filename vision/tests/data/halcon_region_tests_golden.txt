@@ -1,0 +1,11 @@
+# HALCON 20.11 test_equal_region / test_subset_region probe results
+equal A_A = 1
+equal A_C = 0
+equal E_E = 1
+equal E_A = 0
+subset A_A = 1
+subset D_A = 1
+subset A_D = 0
+subset E_A = 1
+subset A_E = 0
+subset E_E = 1

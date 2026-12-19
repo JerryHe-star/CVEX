@@ -1,0 +1,5 @@
+# HALCON 20.11 histo_to_thresh probes
+histA_s0 0 2 0 100 2 99 255
+histA_s2 2 2 0 100 2 99 255
+histB_s0 0 3 0 65 150 3 64 149 255
+histB_s2 2 3 0 65 150 3 64 149 255

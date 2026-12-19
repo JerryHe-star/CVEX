@@ -1,0 +1,39 @@
+line_circle_full_row0 2 0 10 0 -10
+line_circle_full_row-5 2 -5 8.66025404 -5 -8.66025404
+line_circle_arc_pos 1 -5 8.66025404
+line_circle_arc_neg 1 -5 8.66025404
+line_circle_miss 0
+line_circle_full_neg 1 0 10
+line_circle_arc_neg2 1 -5 8.66025404
+line_circle_arc_neg_upper 2 -5 8.66025404 -5 -8.66025404
+line_circle_arc_neg_lower 2 5 8.66025404 5 -8.66025404
+segment_circle_full 2 -10 0 10 0
+segment_circle_full2 2 0 -10 0 10
+segment_circle_half 1 0 10
+segment_circle_arc 1 -5 8.66025404
+circles_two 2 -8 6 8 6
+circles_two.overlap 0
+circles_same 2 0 10 2.4492936e-15 10
+circles_same.overlap 1
+circles_same_arc 2 0 10 -10 6.123234e-16
+circles_same_arc.overlap 1
+circles_two_arc 0
+circles_two_arc.overlap 0
+circles_two_row12 2 6 8 6 -8
+circles_two_row12.overlap 0
+circles_overlap_partial 2 -1.2246468e-15 -10 -10 6.123234e-16
+circles_overlap_partial.overlap 1
+circles_overlap_none 0
+circles_overlap_none.overlap 0
+circles_overlap_partial2 2 -7.07106781 -7.07106781 -10 6.123234e-16
+circles_overlap_partial2.overlap 1
+circles_overlap_inside 2 -7.07106781 7.07106781 -7.07106781 -7.07106781
+circles_overlap_inside.overlap 1
+circles_two_neg 2 -8 6 8 6
+circles_two_neg.overlap 0
+area_same 200
+area_shift_row5 100
+area_shift_col5 150
+area_rot90 100
+area_rot45 136.396103
+area_disjoint 0

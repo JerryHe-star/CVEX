@@ -66,4 +66,11 @@ std::vector<Region> symmDifference(const std::vector<Region>& region1,
 /// HALCON complement：翻转 RL 补集标志（runs 不变）。
 Region complement(const Region& region);
 
+/// HALCON get_region_index：返回包含测试像素的区域下标（1-based）。
+std::vector<int> getRegionIndex(const std::vector<Region>& regions, int row,
+                                int column);
+/// HALCON select_region_point：返回所有包含测试像素的区域。
+std::vector<Region> selectRegionPoint(const std::vector<Region>& regions,
+                                      int row, int column);
+
 } // namespace hv

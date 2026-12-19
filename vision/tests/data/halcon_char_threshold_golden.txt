@@ -1,0 +1,9 @@
+# HALCON 20.11 char_threshold probes
+ramp_s0_p50 127 25 0 0 4 4
+ramp_s0_p95 127 25 0 0 4 4
+ramp_s2_p50 127 25 0 0 4 4
+ramp_s2_p95 127 25 0 0 4 4
+dark_s0_p50 199 9 2 2 4 4
+dark_s0_p95 199 9 2 2 4 4
+dark_s2_p50 197 9 2 2 4 4
+dark_s2_p95 195 9 2 2 4 4

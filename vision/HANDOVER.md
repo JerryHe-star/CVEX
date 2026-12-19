@@ -1,6 +1,128 @@
 # vision 项目交接文档（HALCON 20.11 算子复刻）
 
-> 最后更新：2026-12-13（第二批 18 算子完成；当前状态见文末 §12；逐轮证据链见 doc/todo.md 「接手入口」与 COMPARE_REPORT/FINAL_REPORT）
+> 最后更新：2026-12-19（库内已有算子注册 54/54 完成 + 2D 核心迭代至第 86 批；当前状态见文末 §12；逐轮证据链见 doc/todo.md 「接手入口」与 COMPARE_REPORT/FINAL_REPORT）
+> 2026-12-18：`vision_ops`/GUI 注册 94→148，分五批把库内已有但未注册的
+> 54 个算子全部接入。第 1 批 27 个：灰度/区域形态学、区域裁剪/分区/秩、
+> 区域特征与轮廓、XLD 生成/筛选/平滑/多边形；第 2 批 4 个：`union1`、
+> `sort_region`、`expand_region`、`interjacent`，新增 `InputKind::Regions`，
+> CLI script 与 GUI 均保留区域数组并供下一步使用；第 3 批 9 个匹配算子：
+> `create/find_shape_model`、`create/find_scaled_shape_model`、
+> `create/find_aniso_shape_model`、`create/find_ncc_model`、
+> `adapt_shape_model_high_noise`；第 4 批 4 个平面可变形匹配算子：
+> `create/find_planar_uncalib_deformable_model`、
+> `create/find_planar_calib_deformable_model`；第 5 批 10 个：
+> `union2`/`intersection`/`difference`/`symm_difference`/`complement`、
+> `select_shape_proto`、`depth_from_focus`、`select_grayvalues_from_channels`、
+> `photometric_stereo`、`derivate_vector_field`。
+> 匹配/平面模型均使用进程内 store（handle），支持 `template_file`（模板图/
+> 搜索图可分离；CLI `run` 单次进程无状态，需用 `script` 模式 create→find，
+> GUI 跨点击保持 store）；二元区域算子通过 `second_file`、Pattern 通过
+> `pattern_file` 提供第二区域（空 = 输入图像全图）；3D/多图算子通过逗号分隔
+> 的 `images` 文件列表输入（空 = 当前输入图，photometric 会复制 3 份）。
+> 另修正 `gray_opening/gray_closing` 包装的平坦圆盘 SE domain（圆外 0 值偏移
+> 必须保留，与 HALCON 探针 `flatse5.png` 一致），`gray_erosion`/`gray_dilation`
+> 新包装同口径，与 HALCON probe7 逐像素 0 差异。全量缺口见
+> doc/HALCON_OPS_GAP.md（当前 454 注册 / 454 有实现 / 1762 未实现）。
+> 2026-12-18（2D 核心第 1 批）：新增 Filters/Bit 的 8 个算子
+> （`bit_and`、`bit_or`、`bit_xor`、`bit_not`、`bit_lshift`、`bit_rshift`、
+> `bit_mask`、`bit_slice`），实现见 `doc/BIT_OPS.md`；`vision_tests bitwise`
+> 对 HALCON probe_bit_ops 的 164 条 golden（byte/int1/int2/uint2/int4）全部
+> 通过，171 checks 0 failure。
+> 2026-12-18（2D 核心第 2/3 批）：Filters/Arithmetic 全部 22 个算子接入。
+> 第 1 组 15 个：abs/invert/sqrt/min/max/exp/log/pow/sin/cos/tan/asin/acos/
+> atan/atan2；第 2 组 7 个：add/sub/mult/div/abs_diff/scale/gamma。
+> 实现见 `doc/ARITH_OPS.md`；`vision_tests arithmetic` 覆盖 148 条 ops golden
+> + 8 条 AddImage 混合类型 golden，全部通过（148 ops rows / 8 mix rows /
+> 169 checks / 0 failure）；byte 输出精确，非 byte 整数舍入最多 ±1，
+> real 输出 1e-5 相对容差。
+> 2026-12-19（2D 核心第 4 批）：新增 Filters/Enhancement 4 个
+> （scale_image_max/equ_histo_image/emphasize/illuminate）、mirror_image、
+> 固定核边缘 3 个（prewitt_amp/kirsch_amp/roberts）；实现见
+> `doc/FILTER_ENHANCE_EDGE.md`；`vision_tests enhance` 43 条 golden
+> （enhance 28 + edge 15），57 checks，0 failure。
+> 2026-12-19（2D 核心第 5 批）：新增 Image/Creation、Access、Format 11 个
+> （copy_image/get_image_size/get_image_type/gen_image_const/gen_image_proto/
+> gen_image_gray_ramp/change_format/crop_part/get_grayval/set_grayval/
+> region_to_label）；实现见 `doc/IMAGE_ACCESS_OPS.md`；`vision_tests imageops`
+> 43 checks，0 failure。
+> 2026-12-19（2D 核心第 6 批）：新增 Regions/Creation + Access 7 个算子
+> （gen_empty_region/gen_checker_region/gen_grid_region/gen_region_runs/
+> label_to_region/get_region_points/get_region_runs）；实现见
+> `doc/REGION_CREATE_OPS.md`；`vision_tests regioncreate` 21 checks，0 failure。
+> 2026-12-19（2D 核心第 7 批）：新增 XLD Access/点云特征 7 个
+> （get_contour_xld/contour_point_num_xld/test_closed_xld/
+> smallest_rectangle1_xld/area_center_points_xld/circularity_xld/
+> compactness_xld）；实现见 `doc/XLD_ACCESS_OPS.md`；`vision_tests xldaccess`
+> 20 checks，0 failure。
+> 2026-12-19（2D 核心第 8 批）：新增 XLD Creation 3 个
+> （gen_contour_polygon_xld/gen_cross_contour_xld/gen_rectangle2_contour_xld）
+> 与属性访问 4 个（query_contour_attribs_xld/
+> query_contour_global_attribs_xld/get_contour_attrib_xld/
+> get_contour_global_attrib_xld）；实现见 `doc/XLD_CREATION_OPS.md`；
+> `vision_tests xldcreate` 16 checks，0 failure。
+> 2026-12-19（2D 核心第 9 批）：新增 Matching 模型管理层 11 个算子
+> （shape/NCC 的 get/set origin 与 get params、clear，
+> deformable 的 get/set origin 与 clear）；origin 按 HALCON 语义相对模板
+> domain 质心（本库按整图模板中心记录）；`clear` 后句柄失效；详见
+> `doc/MATCH_MODEL_MANAGE_OPS.md`；新增 `vision_ops_model_test`
+> （`ops_model_manage`）29 checks，0 failure。
+> 2026-12-19（2D 核心第 10 批）：新增 XLD 形状特征 10 个
+> （elliptic_axis_points_xld/orientation_points_xld/
+> eccentricity_points_xld/elliptic_axis_xld/eccentricity_xld/
+> height_width_ratio_xld/convexity_xld/smallest_circle_xld/diameter_xld/
+> test_self_intersection_xld）；实现见 `doc/XLD_SHAPE_OPS.md`；
+> `vision_tests xldshape` 42 checks，0 failure；近圆 diameter 端点存在等价
+> 2026-12-19（2D 核心第 11 批）：新增 6 个算子：gen_circle_contour_xld、
+> gen_region_contour_xld/gen_region_polygon_xld、get_region_convex、
+> paint_region/overpaint_region。圆轮廓采样按弦长步长与方向跨度；
+> XLD 多边形转 region 使用亚像素边采样后按行填充；paint 的 margin 用
+> inner 边界、Grayval 四舍五入。详见 doc/XLD_REGION_PAINT_OPS.md；
+> `vision_tests xldregion` 17 checks，0 failure。
+> 2026-12-19（2D 核心第 12 批）：新增 19 个独立区域特征算子
+> （area_holes/circularity/compactness/connect_and_holes/contlength/
+> convexity/eccentricity/euler_number/height_width_ratio/
+> moments_region_2nd*、orientation_region/rectangularity/roundness）。
+> region_features 新增 regionFeatureOperator 输出序列；详见
+> doc/REGION_FEATURE_OPS.md；`vision_tests regionfeature` 57 checks，
+> 2026-12-19（2D 核心第 13 批）：新增 18 个 Transformations/2D
+> hom_mat2d 算子（identity/translate/rotate/scale/slant/reflect
+> 的 global+local、compose/invert/transpose/determinant/
+> to_affine_par、affine_trans_point_2d/pixel）；矩阵按
+> [a,b,Tx,c,d,Ty] 存储，transpose 与 HALCON 一样返回 9 元组；
+> 详见 doc/HOM_MAT2D_OPS.md；`vision_tests transforms` 40 checks，0 failure。
+> 2026-12-19（2D 核心第 14 批）：新增 14 个 Tools/Geometry 算子
+> （angle_lx/angle_ll、line_orientation/line_position、
+> distance_pp/pl/ps/ss/sl、projection_pl、intersection_lines/
+> segments/segment_line、get_points_ellipse）；详见
+> doc/GEOMETRY_OPS.md；`vision_tests geometryops` 43 checks，0 failure。
+> 2026-12-19（2D 核心第 15 批）：新增 11 个 Image/Features +
+> Image/Creation 算子（gray_histo_abs/month_range、gray_projections、
+> area_center_gray、elliptic_axis_gray、entropy_gray、
+> moments_gray_plane、plane_deviation、gen_image_surface_first/
+> second_order、region_to_mean）；详见 doc/IMAGE_FEATURE_OPS.md；
+> `vision_tests imagefeatures` 24 checks，0 failure。
+> 2026-12-19（2D 核心第 16 批）：新增 5 个 Filters/Smoothing
+> 矩形核算子（median_rect、rank_rect、sigma_image、mean_sp、
+> eliminate_sp）；探针确认镜像边界、sigma 样本标准差，以及
+> eliminate_sp 替换值为 floor(mean)+1 的 HALCON 数值怪癖；
+> 详见 doc/SMOOTHING_OPS.md；`vision_tests smoothing` 11 checks，0 failure。
+> 2026-12-19（2D 核心第 17 批）：新增 6 个 Region/Contour 几何距离
+> 算子（distance_pr/lr/sr、distance_pc/lc/sc）；探针确认到区域
+> 像素距离、到线段/轮廓最小最大距离及多测试点输出顺序；详见
+> doc/REGION_CONTOUR_DISTANCE_OPS.md；`vision_tests distancerc`
+> 17 checks，0 failure。
+> 0 failure；区域探针为矩形/带孔矩形/L 形（57 行 golden）。
+> 多解，测试对 circle 仅比较 Diameter 值。
+> 注意：HALCON 的 `thinning` 是独立 Golay 算子，不是 `skeleton` 的内部
+> IPThinning；此前把 `thinning` 计为已实现是误记，现仍列缺口。
+> 本轮验证：ctest 99/99、`vision_ops selftest` 全 PASS（454 算子）、
+> `vision_tests simple` 55/55、region 全 PASS；script `threshold→connection→
+> sort_region→union1` 冒烟通过（分组 45 个，并集后 1 个）；匹配 script
+> 分离模板/搜索图测试通过（shape score 0.99894；scaled 在 truth 210,190,
+> 0.90,30° 的图上找到 209.82,189.40,0.8996,0.52346 rad，score 0.99645）；
+> planar uncalib script 在 truth 210,190,0.90,0.90,30° 的图上得到 homography
+> 原点 (209.60,190.26)，score 0.99354；第 5 批 mask 文件/多图/向量场文件
+> 输入脚本均 0 failure（complement 补集渲染已按图像范围取反）。
 > 2026-12-13（第二批）：`median_image`、`laplace`、`diff_of_gauss`、
 > `edges_image`、`points_foerstner`、`erosion1`、`dilation1`、`opening`、
 > `closing`、`hit_or_miss`、`auto_threshold`、`fast_threshold`、
@@ -311,11 +433,12 @@ copy region_contour_golden.txt D:\Repos\ThirdParty\shape_based_matching\vision\t
 
 | 分类 | 已实现算子 | 状态 |
 |---|---|---|
-| Morphology | `erosion_circle`、`dilation_circle`、`opening_circle`、`closing_circle`、`erosion_rectangle1`、`dilation_rectangle1`、`opening_rectangle1`、`closing_rectangle1`、`thinning` | `morphology_selftest` 通过 |
+| Morphology | `erosion_circle`、`dilation_circle`、`opening_circle`、`closing_circle`、`erosion_rectangle1`、`dilation_rectangle1`、`opening_rectangle1`、`closing_rectangle1`（HALCON `thinning` 是独立 Golay 算子，仍未实现） | `morphology_selftest` 通过 |
 | Filters | `derivate_gauss`、`derivate_vector_field` | 既有分析文档 + 示例 |
 | 3D Reconstruction | `photometric_stereo`；`depth_from_focus`、`select_grayvalues_from_channels` | 既有分析文档 + 示例 |
 
-**尚未实现**（不要误认为已完成）：`region_features` 的 `neighborhood=4` 口径；
+**尚未实现**（不要误认为已完成）：HALCON `thinning`（独立 Golay 算子，与
+`skeleton` 内部 IPThinning 不同）；`region_features` 的 `neighborhood=4` 口径；
 `sort_region` 的并列键顺序（`'character'` 已实现，见 §11.7）；
 `select_shape_std` 的 `'rectangle2'`；`select_contours_xld` 的
 `maximum_extent`；XLD 侧 `split_contours_xld`；`zoom_image_factor` 非二进制
@@ -1901,10 +2024,436 @@ deriche1 30.7 vs 20.5（1.50×）、lanser2 34.2 vs 38.0（0.90×）。
 | blister 512² | **42/50** | 8 项 |
 | focus_conf 640×480 | **43/50** | 7 项 |
 
-`ctest -C Release` 10/10、`vision_tests region` 全部 PASS、
-`vision_tests simple` 55/55、`vision_tests metrology` 0 失败、
-`matchTest --selftest` PASS、`vision_ops`/`vision_gui` selftest 0 失败、
-算子注册表 94 个。
+`ctest -C Release` 30/30、`vision_tests region` 全部 PASS、
+`vision_tests simple` 55/55、`vision_tests bitwise` 171 checks 0 失败、
+`vision_tests arithmetic` 148 ops rows + 8 mix rows / 169 checks 0 失败、
+`vision_tests enhance` 43 golden rows / 57 checks 0 失败、
+`vision_tests imageops` 43 checks 0 失败、
+`vision_tests regioncreate` 21 checks 0 失败、
+`vision_tests xldaccess` 20 checks 0 失败、
+`vision_tests xldcreate` 16 checks 0 失败、
+`ops_model_manage` 29 checks 0 失败、
+`vision_tests xldshape` 42 checks 0 失败、
+`vision_tests xldregion` 17 checks 0 失败、
+`vision_tests regionfeature` 57 checks 0 失败、
+`vision_tests transforms` 40 checks 0 失败、
+`vision_tests geometryops` 43 checks 0 失败、
+`vision_tests imagefeatures` 24 checks 0 失败、
+`vision_tests smoothing` 11 checks 0 失败、
+`vision_tests distancerc` 17 checks 0 失败、
+> 2026-12-19（2D 核心第 18 批）：新增 4 个 XLD 点/矩特征算子
+> （moments_xld、moments_points_xld、test_xld_point、
+> select_xld_point）；探针确认面积/点云矩缩放、偶奇射线法及
+> 边界点/多轮廓多点输出规则；详见 doc/XLD_POINT_MOMENT_OPS.md；
+> `vision_tests xldpoint` 22 checks，0 failure。
+> 2026-12-19（2D 核心第 19 批）：新增 5 个 Regions 相关算子
+> （get_region_index、select_region_point、runlength_distribution、
+> runlength_features、diameter_region）；探针确认 1-based 索引、
+> 游程直方图、Bytes=6*NumRuns+288 与直径端点规范化；详见
+> doc/REGION_MISC_OPS.md；`vision_tests regionmisc` 35 checks，0 failure。
+> 2026-12-19（2D 核心第 20 批）：新增 7 个 Segmentation/Thresholding
+> 局部极值算子（local_max/local_min、plateaus(_center)、
+> lowlands(_center)、zero_crossing）；探针确认完整 8 邻域边界排除、
+> 8 邻域连通分组、质心 half-away 单像素及零交叉符号规则；详见
+> doc/SEGMENTATION_LOCAL_EXTREMA_OPS.md；`vision_tests segmentation`
+> 31 checks，0 failure。
+`vision_tests xldpoint` 22 checks 0 失败、
+`vision_tests regionmisc` 35 checks 0 失败、
+`vision_tests segmentation` 31 checks 0 失败、
+> 2026-12-19（2D 核心第 21 批）：新增 5 个 XLD 几何变换/闭合/
+> 端点裁剪算子（affine_trans_contour/polygon_xld、
+> projective_trans_contour_xld、close_contours_xld、
+> clip_end_points_contours_xld）；探针确认仿射/投影的 ±0.5 像素
+> 坐标规则、close 追加首点、clip 的长度/点数边界；详见
+> doc/XLD_TRANSFORM_OPS.md；`vision_tests xldtransform` 15 checks，0 failure。
+> 2026-12-19（2D 核心第 22 批）：新增 4 个 Matching 多模型查找算子
+> （find_shape_models/find_scaled_shape_models/
+> find_aniso_shape_models/find_ncc_models）；探针确认 NumMatches
+> 为全局合计、Model 为 ModelIDs 下标；基本/尺度/各向异性/NCC
+> 各建两个模型验证全局截断与 model_index；详见
+> doc/MATCHING_PLURAL_OPS.md；`ops_model_manage` 49 checks，0 failure。
+`vision_tests xldtransform` 15 checks 0 失败、
+`vision_ops_model_test` 49 checks 0 失败、
+> 2026-12-19（2D 核心第 23 批）：新增 4 个 Filters 算子
+> （highpass_image、deviation_image、entropy_image、lut_trans）；
+> 探针确认 highpass 的 original-mean+128、deviation 的总体标准差/
+> 四舍五入与偶数窗口扩展、entropy 的 round(H*32)-1、lut 的
+> 索引/越界规则；新增“纹理”分类；详见
+> doc/IMAGE_STAT_FILTER_OPS.md；`vision_tests imagestat` 15 checks，
+> 2026-12-19（2D 核心第 24 批）：新增 4 个 Tools/Geometry 交集算子
+> （intersection_line_circle/segment_circle/circles、
+> area_intersection_rectangle2）；探针确认线/线段交点顺序、圆弧
+> 正负向与端点过滤、圆-圆共同弧 IsOverlapping 以及矩形多边形
+> 交集面积；详见 doc/GEOMETRY_INTERSECTION_OPS.md；
+> `vision_tests geomintersect` 29 checks，0 failure。
+> 2026-12-19（2D 核心第 25 批）：新增 2 个亚像素灰度访问算子
+> （get_grayval_interpolated、get_grayval_contour_xld）；探针确认
+> 4/16 邻域插值、clamp 边界、Keys a=-0.5 bicubic、clipped 类型
+> 范围裁剪以及轮廓逐点取值；详见
+> doc/GRAYVAL_INTERPOLATION_OPS.md；`vision_tests grayval` 57 checks，
+> 2026-12-19（2D 核心第 26 批）：新增 var_threshold、prewitt_dir；
+> var_threshold 探针确认局部总体标准差、镜像边界与 light/dark/
+> equal/not_equal 条件；prewitt_dir 幅度复用 prewitt_amp、方向为
+> atan2(B,A) 的 HALCON 量化（含 0.3 度经验偏置）；同时修正
+> highpass_image uint2 偏移为 32767（edgeprobe 对拍）。详见
+> doc/VAR_THRESHOLD_PREWITT_DIR_OPS.md；varthreshold 8 checks、
+> prewittdir 8 checks，均 0 failure。
+> 0 failure。
+> 0 failure。
+`vision_tests imagestat` 15 checks 0 失败、
+`vision_tests geomintersect` 29 checks 0 失败、
+`vision_tests grayval` 57 checks 0 失败、
+`vision_tests varthreshold` 8 checks 0 失败、
+`vision_tests prewittdir` 8 checks 0 失败、
+> 2026-12-19（2D 核心第 27 批）：新增 fit_surface_first_order/
+> second_order；探针确认一阶 alpha/beta/gamma、二阶 alpha/beta/
+> gamma/delta/epsilon/zeta 参数顺序及 regression/huber/tukey
+> 的 MAD 重加权；干净/离群 12 组探针对拍；详见
+> doc/FIT_SURFACE_OPS.md；`vision_tests fitsurface` 12 checks，0 failure。
+> 2026-12-19（2D 核心第 28 批）：新增 3 个 XLD 轮廓求交算子
+> （intersection_line/segment/circle_contour_xld）；探针确认
+> 按 Column/Row 升序输出、共线重叠 IsOverlapping 端点以及圆弧
+> 过滤；详见 doc/CONTOUR_INTERSECTION_OPS.md；
+> `vision_tests contourint` 12 checks，0 failure。
+> 2026-12-19（2D 核心第 29 批）：新增 gray_features、select_gray；
+> 探针确认 18 个灰度特征、区域优先/特征次之的输出顺序、select 的
+> and/or 与 limits 等长约束及包含边界语义；并修正 min_max_gray 在
+> Percent=50 奇数像素时的中心秩（n-trim）；详见
+> doc/GRAY_FEATURES_OPS.md；`vision_tests grayfeatures` 32 checks，
+> 2026-12-19（2D 核心第 30 批）：新增 gen_cooc_matrix、
+> cooc_feature_image、cooc_feature_matrix；探针确认 LdGray 为位深
+> （矩阵 2^LdGray）、灰度取高 LdGray 位、方向 0/45/90/135 的
+> (row,col) 偏移、邻居可跨出区域但须在图像内、矩阵对称归一化及
+> 四特征公式；详见 doc/COOC_OPS.md；vision_tests cooc 31 checks，
+> 2026-12-19（2D 核心第 31 批）：新增 get_contour_angle_xld、
+> get_regress_params_xld、dist_rectangle2_contour_points_xld；
+> 探针确认切线角窗口/解缠平均/回归、回归线法向/投影/样本标准差、
+> 旋转矩形边界距离与端点裁剪；详见 doc/XLD_MORE_FEATURES_OPS.md；
+> `vision_tests xldmore` 22 checks，0 failure。
+> 2026-12-19（2D 核心第 32 批）：新增 moments_any_xld、
+> moments_any_points_xld；探针确认 P=行指数/Q=列指数、点云排除
+> 重复末点、四种 Mode 的归一化/中心化规则与 Green 定理面积矩；
+> 详见 doc/XLD_MOMENTS_ANY_OPS.md；`vision_tests xldmoments`
+> 14 checks，0 failure。
+> 0 failure。
+> 0 failure。
+`vision_tests fitsurface` 12 checks 0 失败、
+`vision_tests contourint` 12 checks 0 失败、
+`vision_tests grayfeatures` 32 checks 0 失败、
+`vision_tests cooc` 31 checks 0 失败、
+`vision_tests xldmore` 22 checks 0 失败、
+`vision_tests xldmoments` 14 checks 0 失败、
+> 2026-12-19（2D 核心第 33 批）：新增 vector_angle_to_rigid、
+> vector_to_rigid、vector_to_similarity、vector_to_hom_mat2d；
+> 探针确认 HomMat2D 6 元组约定、角度差/平移、刚体与相似 Procrustes
+> 拟合、仿射最小二乘及超定 5 点结果；详见
+> doc/VECTOR_TRANSFORMS_OPS.md；`vision_tests vectortrans` 11 checks，
+> 2026-12-19（2D 核心第 34 批）：新增 vector_to_proj_hom_mat2d、
+> projective_trans_point_2d、projective_trans_pixel；探针确认 9 元
+> 组投影矩阵、dlt/normalized_dlt 的归一化与 h8 符号规则、齐次点
+> 乘法以及像素 +0.5/-0.5 约定；详见
+> doc/PROJECTIVE_TRANSFORMS_OPS.md；`vision_tests projective`
+> 15 checks，0 failure。
+> 0 failure。
+`vision_tests vectortrans` 11 checks 0 失败、
+`vision_tests projective` 15 checks 0 失败、
+> 2026-12-19（2D 核心第 35 批）：新增 fill_interlace、
+> bandpass_image；探针确认 fill_interlace 五种 Mode 的行插值/
+> 删除/交换规则与向下取整、bandpass_image 的 5×5 lines 核与
+> reflect-101 边界；eliminate_min_max 因 Mode=3 探针行为未完全
+> 复刻，暂不注册；详见 doc/FILL_BANDPASS_OPS.md；
+> `vision_tests simplefilters` 14 checks，0 failure。
+> 2026-12-19（2D 核心第 36 批）：新增 zoom_image_size、
+> rotate_image；zoom 复用 zoom_image_factor（已知非二进制比例
+> ±1），rotate 支持 90° 倍数精确重排及一般角度最近邻/双线性，
+> 输出域为旋转矩形交集；45° nearest 在边界 tie 上有已知差异；
+> 详见 doc/IMAGE_ZOOM_ROTATE_OPS.md；`vision_tests imgtransforms`
+> 9 checks，0 failure。
+`vision_tests simplefilters` 14 checks 0 失败、
+`vision_tests imgtransforms` 9 checks 0 失败、
+> 2026-12-19（2D 核心第 37 批）：新增 affine_trans_image、
+> affine_trans_image_size；探针确认 6 元组 HomMat2D、像素中心
+> 逆映射、半开源域、nearest/bilinear 插值、AdaptImageSize 与显式
+> 尺寸语义；25 组用例逐值对齐。详见 doc/AFFINE_TRANS_IMAGE_OPS.md；
+> `vision_tests affineimage` 25 checks，0 failure。
+> 2026-12-19（2D 核心第 38 批）：新增 rectangularity_xld、
+> dist_ellipse_contour_points_xld；矩形度采用 HALCON 实际
+> 0.866 等效矩形系数与近圆方向搜索，椭圆点距离实现几何距离
+> unsigned/signed 与端点裁剪；详见 doc/XLD_RECT_ELLIPSE_OPS.md；
+> `vision_tests rectxld` 10 checks、`ellipsedist` 6 checks，
+> 0 failure。
+`vision_tests affineimage` 25 checks 0 失败、
+`vision_tests rectxld` 10 checks 0 失败、
+`vision_tests ellipsedist` 6 checks 0 失败、
+> 2026-12-19（2D 核心第 39 批）：新增 dist_ellipse_contour_xld；
+> 实现 geometric/algebraic/focpoints/bisec 四种距离、裁剪后均匀
+> MaxNumPoints 采样和样本标准差统计；详见
+> doc/DIST_ELLIPSE_CONTOUR_OPS.md；
+> `vision_tests ellipsecontourdist` 14 checks，0 failure。
+> 2026-12-19（2D 核心第 40 批）：新增 sort_contours_xld、
+> clip_contours_xld；四角排序位置与 row/column/order 探针对拍，
+> character 模式未实现；clip_contours_xld 保留矩形内点、按连续
+> 内点分段、不插值。另补充既有 zero_crossing/clip_region 探针
+> 回归（13/14 checks）。详见 doc/XLD_SORT_CLIP_OPS.md；
+> `vision_tests sortcontours` 20 checks、`clipcontours` 6 checks，
+> 0 failure。
+`vision_tests ellipsecontourdist` 14 checks 0 失败、
+`vision_tests sortcontours` 20 checks 0 失败、
+`vision_tests clipcontours` 6 checks 0 失败、
+> 2026-12-19（2D 核心第 41 批）：新增 projective_trans_image、
+> projective_trans_image_size；探针确认 9 元组同源矩阵逆映射、
+> nearest 半开域/向下半值取整、bilinear 像素中心闭域/向下半值
+> 取整、AdaptImageSize 正向域角公式及显式尺寸版本；
+> TransformDomain=true 暂不支持。详见 doc/PROJECTIVE_TRANS_IMAGE_OPS.md；
+> `vision_tests projectiveimage` 32 checks，0 failure。
+> 2026-12-19（2D 核心第 42 批）：新增 polar_trans_image_ext、
+> polar_trans_image_inv；探针确认极坐标半径/角度端点映射、
+> nearest 半开域/半值向上、bilinear 上界开区间、反变换极坐标
+> 索引域与完整圆最后一列回绕；8 组用例逐值一致。详见
+> doc/POLAR_TRANS_IMAGE_OPS.md；`vision_tests polarimage` 8 checks，
+> 2026-12-19（2D 核心第 43 批）：新增 crop_contours_xld；探针
+> 确认连续矩形精确求交、交点插入、切点单点轮廓、闭合输入首尾
+> 段循环合并与 CloseContours 矩形边界闭合（含包围矩形返回
+> 矩形边界）；19 组用例逐值一致。详见 doc/CROP_CONTOURS_OPS.md；
+> `vision_tests cropcontours` 19 checks，0 failure。
+> 2026-12-19（2D 核心第 44 批）：新增 mirror_region、
+> move_region、transpose_region；探针确认镜像轴公式、平移后
+> 按当前图像格式裁剪、transpose 绕点反射与负坐标丢弃；27 组
+> 用例逐值一致。详见 doc/REGION_TRANSFORM_OPS.md；
+> `vision_tests regiontransforms` 27 checks，0 failure。
+> 2026-12-19（2D 核心第 45 批）：新增 zoom_region、
+> remove_noise_region、test_region_point；探针确认反向 floor
+> 缩放映射且不按图像裁剪、n_4/n_8/n_48 邻居保留规则、点测试
+> 内部取整；17 组用例逐值一致。详见 doc/REGION_MORE_OPS.md；
+> `vision_tests regionmore` 17 checks，0 failure。
+> 2026-12-19（2D 核心第 46 批）：新增 eliminate_runs、
+> affine_trans_region；探针确认按 run 长度过滤边界，以及
+> nearest_neighbor 反向像素中心映射/取整、负输出丢弃；
+> constant 插值当前抛错。详见 doc/ELIMINATE_AFFINE_REGION_OPS.md；
+> `vision_tests regionmore2` 10 checks，0 failure。
+> 2026-12-19（2D 核心第 47 批）：新增 test_equal_region、
+> test_subset_region；探针确认相等/子集/空集语义；Ops 层
+> 通过 second_file 指定第二操作数，当前仅支持单区域比较。
+> 详见 doc/REGION_TEST_OPS.md；`vision_tests regiontests`
+> 10 checks，0 failure。
+> 0 failure。
+`vision_tests projectiveimage` 32 checks 0 失败、
+`vision_tests polarimage` 8 checks 0 失败、
+`vision_tests cropcontours` 19 checks 0 失败、
+`vision_tests regiontransforms` 27 checks 0 失败、
+`vision_tests regionmore` 17 checks 0 失败、
+`vision_tests regionmore2` 10 checks 0 失败、
+`vision_tests regiontests` 10 checks 0 失败、
+> 2026-12-19（2D 核心第 48 批）：新增 hamming_distance、
+> hamming_distance_norm；探针确认对称差距离、
+> similarity=1-d/(area1+area2) 与中心归一化取整规则；
+> 详见 doc/HAMMING_DISTANCE_OPS.md；
+> `vision_tests hammingdistance` 12 checks，0 failure。
+> 2026-12-19（2D 核心第 49 批）：新增 get_polygon_xld、
+> get_lines_xld；探针确认逐点长度与 [0,π) 方向角归一化、
+> 闭合重复端点线段计数；详见 doc/XLD_ACCESS_OPS.md；
+> `vision_tests getpolygonxld` 20 checks，0 failure。
+> 2026-12-19（2D 核心第 50 批）：新增 local_threshold；探针确认
+> Sauvola 自适应阈值、reflect-101 边界、总体标准差、dark/light
+> 反转语义；详见 doc/LOCAL_THRESHOLD_OPS.md；
+> `vision_tests localthreshold` 8 checks，0 failure。
+> 2026-12-19（2D 核心第 51 批）：新增 hom_mat3d_project；探针
+> 确认 3x4 仿射矩阵经内参 K/T 投影并交换行列得到 9 元组
+> HomMat2D，结果不归一化；详见 doc/HOM_MAT3D_PROJECT.md；
+> `vision_tests hommat3dproject` 8 checks，0 failure。
+> 2026-12-19（2D 核心第 52 批）：新增 dual_threshold；探针确认
+> 正/负阈值包含边界、8 邻域连通分量、area>MinSize 与
+> maxAbsGray>=MinGray 过滤、正前负后且各分量独立输出；
+> 详见 doc/DUAL_THRESHOLD_OPS.md；`vision_tests dualthreshold`
+> 12 checks，0 failure。
+`vision_tests hammingdistance` 12 checks 0 失败、
+`vision_tests getpolygonxld` 20 checks 0 失败、
+`vision_tests localthreshold` 8 checks 0 失败、
+`vision_tests hommat3dproject` 8 checks 0 失败、
+`vision_tests dualthreshold` 12 checks 0 失败、
+> 2026-12-19（2D 核心第 53 批）：新增 check_difference；探针
+> 确认 Pattern 平移、GrayOffset、闭区间内/外选择以及域交集；
+> 详见 doc/CHECK_DIFFERENCE_OPS.md；
+> `vision_tests checkdifference` 5 checks，0 failure。
+> 2026-12-19（2D 核心第 54 批）：新增 convol_image；探针确认
+> 相关不翻转核、非零权重中心参考点、reflect-101/continued/
+> cyclic/常量边界、内置 sobel/laplace4/lowpas_3_3 核及半值
+> 舍入裁剪；详见 doc/CONVOL_IMAGE_OPS.md；
+> `vision_tests convolimage` 14 checks，0 failure。
+> 2026-12-19（2D 核心第 55 批）：新增 gen_region_hline；探针确认
+> Hesse 直线与最大矩形求交、端点取整并复用 gen_region_line
+> Bresenham 光栅化；详见 doc/GEN_REGION_HLINE_OPS.md；
+> `vision_tests genregionhline` 13 checks，0 failure。
+> 2026-12-19（2D 核心第 56 批）：新增 get_region_polygon；探针
+> 确认 regionContour 边界链 + RDP（闭合首点最远点切分）简化；
+> 矩形/圆 6 组逐值一致；椭圆输入域因既有 genEllipse 栅格差异
+> 未纳入。详见 doc/GET_REGION_POLYGON_OPS.md；
+> `vision_tests getregionpolygon` 6 checks，0 failure。
+> 2026-12-19（2D 核心第 57 批）：新增 gray_range_rect；探针确认
+> 局部 max-min、偶数掩膜降为较小奇数、1x1 输出0、mirrored
+> 边界；详见 doc/GRAY_RANGE_RECT_OPS.md；
+> `vision_tests grayrangerect` 5 checks，0 failure。
+> 2026-12-19（2D 核心第 58 批）：新增 find_neighbors；探针确认
+> 棋盘距离、1-based 索引、空/单区域/同数量三种模式；Ops 层
+> 暴露 Regions1 为空的全排列模式；详见 doc/FIND_NEIGHBORS_OPS.md；
+> `vision_tests findneighbors` 4 checks，0 failure。
+> 2026-12-19（2D 核心第 59 批）：新增 spatial_relation；探针确认
+> 外接矩形边界外面积百分比、左右/上下并列取 right/below、
+> Relation1 实际为垂直、Relation2 实际为水平；详见
+> doc/SPATIAL_RELATION_OPS.md；`vision_tests spatialrelation`
+> 5 checks，0 failure。
+`vision_tests checkdifference` 5 checks 0 失败、
+`vision_tests convolimage` 14 checks 0 失败、
+`vision_tests genregionhline` 13 checks 0 失败、
+`vision_tests getregionpolygon` 6 checks 0 失败、
+`vision_tests grayrangerect` 5 checks 0 失败、
+`vision_tests findneighbors` 4 checks 0 失败、
+`vision_tests spatialrelation` 5 checks 0 失败、
+> 2026-12-19（2D 核心第 60 批）：新增 select_region_spatial；
+> 探针确认按面积中心角度与 ±45° 半开扇区（45°→below、
+> 135°→left 等），1-based 索引，空/单区域/同数量三模式；
+> 详见 doc/SELECT_REGION_SPATIAL_OPS.md；
+> `vision_tests selectregionspatial` 8 checks，0 failure。
+> 2026-12-19（2D 核心第 61 批）：新增 top_hat/bottom_hat；探针
+> 确认 Region\opening 与 closing\Region、3x3 矩形 SE 下的
+> 突起/孔洞结果；详见 doc/REGION_MORPH_HAT_OPS.md；
+> `vision_tests topbottomhat` 4 checks，0 failure。
+> 2026-12-19（2D 核心第 62 批）：新增 gen_circle_sector；探针
+> 确认半径 0.5 量化、偶数直径圆心 .5 自适应、圆盘用自适应
+> 圆心而角度用原始圆心、Start==End 空、反向角跨越 2π；详见
+> doc/GEN_CIRCLE_SECTOR_OPS.md；`vision_tests gencirclesector`
+> 6 checks，0 failure。
+`vision_tests selectregionspatial` 8 checks 0 失败、
+`vision_tests topbottomhat` 4 checks 0 失败、
+`vision_tests gencirclesector` 6 checks 0 失败、
+> 2026-12-19（2D 核心第 63 批）：新增 midrange_image；探针确认
+> 以当前 Region 为掩膜取 min/max 平均、镜像/延续/循环/常量
+> 边界、整数向零截断；详见 doc/MIDRANGE_IMAGE_OPS.md；
+> `vision_tests midrangeimage` 4 checks，0 failure。
+> 2026-12-19（2D 核心第 64 批）：新增 trimmed_mean；探针确认
+> 当前 Region 掩膜内排序取中间 Number 个值平均、4 种边界、
+> 整数结果 round；详见 doc/TRIMMED_MEAN_OPS.md；
+> `vision_tests trimmedmean` 4 checks，0 failure。
+> 2026-12-19（2D 核心第 65 批）：新增 eliminate_min_max；探针
+> 确认极值判定、Mode1/2/3，Mode2/3 使用 reflect-101 镜像
+> 边界；Mode1 实测与文档不符已按探针实现；详见
+> doc/ELIMINATE_MIN_MAX_OPS.md；
+> `vision_tests eliminateminmax` 6 checks，0 failure。
+> 2026-12-19（2D 核心第 66 批）：新增 gray_tophat/gray_bothat；
+> 探针确认白/黑帽公式与 3x3 全0平 SE 结果；SE 经 second_file
+> 加载（空=默认 3x3 零 SE）；详见 doc/GRAY_HAT_OPS.md；
+> `vision_tests grayhat` 2 checks，0 failure。
+> 2026-12-19（2D 核心第 67 批）：新增 median_separate；探针
+> 确认水平/竖直中值两种顺序的平均、4 种边界、整数截断；
+> 详见 doc/MEDIAN_SEPARATE_OPS.md；
+> `vision_tests medianseparate` 4 checks，0 failure。
+> 2026-12-19（2D 核心第 68 批）：新增 rank_image；探针确认
+> 当前 Region 掩膜、Rank 1-based 升序（1=min, F=max）、
+> mirrored/continued/cyclic 边界；详见 doc/RANK_IMAGE_OPS.md；
+> `vision_tests rankimage` 9 checks，0 failure。
+> 2026-12-19（2D 核心第 69 批）：新增 get_region_chain；探针
+> 确认最上最右起点、顺时针8方向链码、矩形/圆/空区域；
+> 详见 doc/GET_REGION_CHAIN_OPS.md；
+> `vision_tests getregionchain` 3 checks，0 failure。
+> 2026-12-19（2D 核心第 70 批）：新增 erosion2/dilation2；探针
+> 确认任意 SE 参考点 Row/Column 的平移、膨胀时的反射规则与
+> 9 参考点×2 算子输出；详见 doc/EROSION2_DILATION2_OPS.md；
+> `vision_tests erosion2` 18 checks，0 failure。
+> 2026-12-19（2D 核心第 71 批）：新增 minkowski_add1/sub1/
+> add2/sub2；探针确认重心参考点、加法不镜像、减法反射与
+> 4组掩膜；详见 doc/MINKOWSKI_OPS.md；
+> `vision_tests minkowski` 4 checks，0 failure。
+> 2026-12-19（2D 核心第 72 批）：新增 char_threshold；探针确认
+> HistoRegion 直方图、Sigma 高斯平滑、Percent 阈值搜索、
+> 并列最大/回退127与暗区域输出；详见
+> doc/CHAR_THRESHOLD_OPS.md；`vision_tests charthreshold`
+> 8 checks，0 failure。
+`vision_tests midrangeimage` 4 checks 0 失败、
+`vision_tests trimmedmean` 4 checks 0 失败、
+`vision_tests eliminateminmax` 6 checks 0 失败、
+`vision_tests grayhat` 2 checks 0 失败、
+`vision_tests medianseparate` 4 checks 0 失败、
+`vision_tests rankimage` 9 checks 0 失败、
+`vision_tests getregionchain` 3 checks 0 失败、
+`vision_tests erosion2` 18 checks 0 失败、
+`vision_tests minkowski` 4 checks 0 失败、
+`vision_tests charthreshold` 8 checks 0 失败、
+> 2026-12-19（2D 核心第 73 批）：新增 histo_to_thresh；探针
+> 确认256值直方图、Sigma平滑、极小值抽取及 Min/MaxThresh
+> 区间数组；详见 doc/HISTO_TO_THRESH_OPS.md；
+> `vision_tests histotothresh` 4 checks，0 failure。
+> 2026-12-19（2D 核心第 74 批）：新增 distance_rr_min；探针
+> 确认轮廓像素欧氏距离、坐标对与并列先到规则；详见
+> doc/DISTANCE_RR_MIN_OPS.md；`vision_tests distancerrmin`
+> 3 checks，0 failure。
+`vision_tests histotothresh` 4 checks 0 失败、
+`vision_tests distancerrmin` 3 checks 0 失败、
+> 2026-12-19（2D 核心第 75 批）：新增 distance_rr_min_dil；探针
+> 确认棋盘最小距离 D 到 2*ceil(D/2)-1 的映射与重叠 -1；
+> 详见 doc/DISTANCE_RR_MIN_DIL_OPS.md；
+> `vision_tests distancerrrmindil` 11 checks，0 failure。
+> 2026-12-19（2D 核心第 76 批）：新增 info_smooth；探针确认
+> deriche1/deriche2/gauss/shen 的 Size 与 gauss 半核 Coefficients，
+> 4滤波器×4 alpha 共16组；详见 doc/INFO_SMOOTH_OPS.md；
+> `vision_tests infosmooth` 16 checks，0 failure。
+> 2026-12-19（2D 核心第 77 批）：新增 bin_threshold；探针确认
+> 三个合成图像上与 binary_threshold(smooth_histo,dark) 区域
+> 完全相同；详见 doc/BIN_THRESHOLD_OPS.md；
+> `vision_tests binthreshold` 3 checks，0 failure。
+> 2026-12-19（2D 核心第 78 批）：新增 gray_erosion_shape/
+> gray_dilation_shape/gray_opening_shape/gray_closing_shape；
+> 探针确认 rectangle/rhombus/octagon 平坦SE 与12组49像素输出；
+> 详见 doc/GRAY_SHAPE_OPS.md；`vision_tests grayshapeops`
+> 12 checks，0 failure。
+`vision_tests distancerrrmindil` 11 checks 0 失败、
+`vision_tests infosmooth` 16 checks 0 失败、
+`vision_tests binthreshold` 3 checks 0 失败、
+`vision_tests grayshapeops` 12 checks 0 失败、
+> 2026-12-19（2D 核心第 79 批）：新增 dual_rank；探针确认
+> ModePercent 到 rank_image 两次秩的映射及 square 7x7 输出；
+> 详见 doc/DUAL_RANK_OPS.md；`vision_tests dualrank` 3 checks，
+> 2026-12-19（2D 核心第 80 批）：新增 histo_2dim；探针确认
+> ImageCol→行/ImageRow→列、256×256 int4 输出与9个非零bin；
+> 详见 doc/HISTO_2DIM_OPS.md；`vision_tests histo2dim` 1 check，
+> 2026-12-19（2D 核心第 81 批）：新增 expand_domain_gray；探针
+> 确认竖直后水平扩张 domain 边界灰度、矩形 range1/2 与 L形
+> range1 的 area/bbox/49像素值；详见
+> doc/EXPAND_DOMAIN_GRAY_OPS.md；`vision_tests expanddomaingray`
+> 3 checks，0 failure。
+> 0 failure。
+> 0 failure；circle mask 暂未实现。
+`vision_tests dualrank` 3 checks 0 失败、
+`vision_tests histo2dim` 1 check 0 失败、
+`vision_tests expanddomaingray` 3 checks 0 失败、
+> 2026-12-19（2D 核心第 82 批）：新增 monotony；探针确认内部8邻域
+> 严格较小计数与输出同类型；HALCON边界输出未初始化/未定义，
+> 本实现边界置0且测试仅对内部；详见 doc/MONOTONY_OPS.md；
+> `vision_tests monotony` 1 check，0 failure。
+> 2026-12-19（2D 核心第 83 批）：新增 read_gray_se；探针确认
+> .gse 文件格式、chord domain、5x5/area9/1..25 像素值；
+> 详见 doc/READ_GRAY_SE_OPS.md；`vision_tests readgrayse`
+> 1 check，0 failure。
+`vision_tests monotony` 1 check 0 失败、
+`vision_tests readgrayse` 1 check 0 失败、
+> 2026-12-19（2D 核心第 84 批）：新增 polar_trans_contour_xld；
+> 探针确认极坐标逐点映射公式与两点轮廓输出；详见
+> doc/POLAR_TRANS_CONTOUR_XLD_OPS.md；`vision_tests polarcontour`
+> 1 check，0 failure；未实现裁剪/切分/逆变换。
+`vision_tests polarcontour` 1 check 0 失败、
+> 2026-12-19（2D 核心第 85 批）：新增 polar_trans_contour_xld_inv；
+> 探针确认极坐标→笛卡尔逆映射公式与两点输出；详见
+> doc/POLAR_TRANS_CONTOUR_XLD_INV_OPS.md；
+> `vision_tests polarcontourinv` 1 check，0 failure。
+> 2026-12-19（2D 核心第 86 批）：新增 paint_gray/overpaint_gray；
+> 探针确认按 source domain 复制灰度、两个算子的5×5结果一致；
+> 详见 doc/PAINT_GRAY_OPS.md；`vision_tests paintgray` 2 checks，
+> 0 failure。
+`vision_tests polarcontourinv` 1 check 0 失败、
+`vision_tests paintgray` 2 checks 0 失败、
+`vision_tests zerocrossing` 13 checks 0 失败、
+`vision_tests clipregion` 14 checks 0 失败、
+`vision_tests metrology` 0 失败、`matchTest --selftest` PASS、
+`vision_ops`/`vision_gui` selftest 0 失败、算子注册表 454 个。
 
 ### 12.2 剩余 DIFF（全部是结构性缺口，证据见 doc/todo.md §G）
 

@@ -1,0 +1,13 @@
+# HALCON 20.11 hamming_distance / hamming_distance_norm probes
+hamming A_A distance=0 similarity=1
+hamming A_C distance=4 similarity=0.666666666667
+hamming A_D distance=4 similarity=0.5
+hamming A_E distance=6 similarity=0
+hamming E_E distance=0 similarity=0
+hamming_norm A_A norm=center distance=0 similarity=1
+hamming_norm A_C norm=center distance=0 similarity=1
+hamming_norm A_A2 norm=center distance=0 similarity=1
+hamming_norm A_E norm=center distance=6 similarity=0
+hamming_norm E_E norm=center distance=0 similarity=0
+hamming_norm A_B norm=center distance=2 similarity=0.8
+hamming_norm A_B2 norm=center distance=4 similarity=0.666666666667

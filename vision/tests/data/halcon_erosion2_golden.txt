@@ -1,0 +1,19 @@
+# HALCON 20.11 erosion2/dilation2 probes
+e00_erosion 9 2 2 4 4
+e00_dilation 49 0 0 6 6
+e01_erosion 9 2 3 4 5
+e01_dilation 49 0 1 6 7
+e02_erosion 9 2 4 4 6
+e02_dilation 49 0 2 6 8
+e10_erosion 9 3 2 5 4
+e10_dilation 49 1 0 7 6
+e11_erosion 9 3 3 5 5
+e11_dilation 49 1 1 7 7
+e12_erosion 9 3 4 5 6
+e12_dilation 49 1 2 7 8
+e20_erosion 9 4 2 6 4
+e20_dilation 49 2 0 8 6
+e21_erosion 9 4 3 6 5
+e21_dilation 49 2 1 8 7
+e22_erosion 9 4 4 6 6
+e22_dilation 49 2 2 8 8

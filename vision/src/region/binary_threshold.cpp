@@ -256,4 +256,83 @@ BinaryThresholdResult binaryThreshold(const Image& image,
     return result;
 }
 
+
+CharThresholdResult charThreshold(const Image& image,
+                                  const Region& histoRegion, double sigma,
+                                  double percent)
+{
+    if (image.empty())
+        throw std::invalid_argument("char_threshold: empty image");
+    if (image.type() != PixelType::Byte)
+        throw std::invalid_argument(
+            "char_threshold: only byte images are supported");
+    if (histoRegion.empty())
+        throw std::invalid_argument("char_threshold: empty histogram region");
+    if (sigma < 0.0)
+        throw std::invalid_argument("char_threshold: Sigma must be >= 0");
+    if (percent < 0.0 || percent > 100.0)
+        throw std::invalid_argument(
+            "char_threshold: Percent must be in [0,100]");
+    std::vector<int64_t> hist(256, 0);
+    const int W = image.width(), H = image.height();
+    const uint8_t* in = image.plane0().ptr<uint8_t>(0);
+    for (const Run& run : histoRegion.runs())
+    {
+        if (run.row < 0 || run.row >= H)
+            continue;
+        const int cb = std::max(0, run.cb);
+        const int ce = std::min(W - 1, run.ce);
+        for (int c = cb; c <= ce; ++c)
+            ++hist[in[size_t(run.row) * size_t(W) + size_t(c)]];
+    }
+    const std::vector<int32_t> smoothed = gaussSmoothAbsHisto(hist, sigma);
+    int maxIdx = 0;
+    for (int i = 1; i < 256; ++i)
+        if (smoothed[i] > smoothed[maxIdx])
+            maxIdx = i;
+    int threshold = 127;
+    for (int i = maxIdx - 1; i >= 0; --i)
+    {
+        if (double(smoothed[i]) * 100.0 <
+            double(smoothed[maxIdx]) * (100.0 - percent))
+        {
+            threshold = i;
+            break;
+        }
+    }
+    CharThresholdResult result;
+    result.threshold = threshold;
+    result.region = thresholdRegion(image, threshold, false);
+    return result;
+}
+
+
+Region binThreshold(const Image& image)
+{
+    return binaryThreshold(image, "smooth_histo", "dark").region;
+}
+
+HistoToThreshResult histoToThresh(const std::vector<double>& histogram,
+                                  double sigma)
+{
+    if (histogram.size() != 256)
+        throw std::invalid_argument(
+            "histo_to_thresh: histogram must have 256 values");
+    if (sigma < 0.0)
+        throw std::invalid_argument("histo_to_thresh: Sigma must be >= 0");
+    std::vector<int64_t> hist(256, 0);
+    for (int i = 0; i < 256; ++i)
+        hist[i] = int64_t(std::llround(histogram[size_t(i)]));
+    const std::vector<int32_t> smoothed = gaussSmoothAbsHisto(hist, sigma);
+    const std::vector<int> mins = minimaOfHistogram(smoothed);
+    HistoToThreshResult result;
+    result.minThresholds.push_back(0);
+    for (int m : mins)
+        result.minThresholds.push_back(m);
+    for (int m : mins)
+        result.maxThresholds.push_back(m - 1);
+    result.maxThresholds.push_back(255);
+    return result;
+}
+
 } // namespace hv

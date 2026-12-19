@@ -1,0 +1,45 @@
+area n=2 198 594
+row n=2 2.30303030303 6.10101010101
+column n=2 2.0303030303 6.0101010101
+ra n=2 1.63299316186 1.63299316186
+rb n=2 1.51515151515 1.62032292554
+phi n=2 0.0996686524912 0.0996686524912
+min n=2 11 55
+max n=2 33 77
+median n=2 22 66
+mean n=2 22 66
+deviation n=2 8.20568908339 8.20568908339
+plane_deviation n=2 1.0255800994e-15 0
+anisotropy n=2 -0.555555555556 -0.555555555556
+entropy n=2 3.16992500144 3.16992500144
+moments_row n=2 0.740740740741 0.740740740741
+moments_column n=2 0.0740740740741 0.0740740740741
+alpha n=2 10 10
+beta n=2 1 1
+multi mean,max,min n=6 22 33 11 66 77 55
+minmax50 region1 22 22 0
+minmax0 region1 11 33 22
+median4 gf=17 minmax50=(17,17)
+median4 multi n=2 16.5 17
+select_mean_50_60 count=0
+select_mean_20_60 count=1
+  reg0 n=3 (1,1-3) (2,1-3) (3,1-3)
+select_mean_20_70 count=2
+  reg0 n=3 (1,1-3) (2,1-3) (3,1-3)
+  reg1 n=3 (5,5-7) (6,5-7) (7,5-7)
+select_mean_22_22 count=1
+  reg0 n=3 (1,1-3) (2,1-3) (3,1-3)
+select_mean_22_23 count=1
+  reg0 n=3 (1,1-3) (2,1-3) (3,1-3)
+select_or_simple count=0
+select_multi_or count=2
+  reg0 n=3 (1,1-3) (2,1-3) (3,1-3)
+  reg1 n=3 (5,5-7) (6,5-7) (7,5-7)
+select_multi_and count=0
+select_multi_and2 count=0
+select_multi_or2 count=2
+  reg0 n=3 (1,1-3) (2,1-3) (3,1-3)
+  reg1 n=3 (5,5-7) (6,5-7) (7,5-7)
+select_minmax_strings count=2
+  reg0 n=3 (1,1-3) (2,1-3) (3,1-3)
+  reg1 n=3 (5,5-7) (6,5-7) (7,5-7)

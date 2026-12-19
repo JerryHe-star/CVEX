@@ -1,0 +1,11 @@
+# HALCON 20.11 zero_crossing probe masks
+zc_initial_int2 5 5 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+zc_initial_real 5 5 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+zc_center0_pos 3 3 0 0 0 0 1 0 0 0 0
+zc_center_neg_pos 3 3 0 1 0 1 1 1 0 1 0
+zc_zero_corner_pos 3 3 1 0 0 0 0 0 0 0 0
+zc_zero_edge_pos 3 3 0 0 0 1 0 0 0 0 0
+zc_two_zero_adjacent_pos 3 3 0 1 0 0 1 0 0 0 0
+zc_neg_adj_zero 3 3 0 1 0 1 1 1 0 1 0
+zc_all_positive 3 3 0 0 0 0 0 0 0 0 0
+zc_checker 3 3 1 1 1 1 1 1 1 1 1

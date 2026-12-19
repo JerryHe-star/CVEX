@@ -3,6 +3,7 @@
 #include "region_primitives.h"
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -401,6 +402,199 @@ std::vector<double> regionFeatures(const Region& region,
     out.reserve(features.size());
     for (const std::string& f : features)
         out.push_back(ctx.get(f));
+    return out;
+}
+
+namespace {
+
+struct FeatureOperatorDef
+{
+    const char* op;
+    std::vector<const char*> features;
+};
+
+const std::vector<FeatureOperatorDef>& featureOperatorDefs()
+{
+    static const std::vector<FeatureOperatorDef> defs = {
+        {"area_holes", {"area_holes"}},
+        {"circularity", {"circularity"}},
+        {"compactness", {"compactness"}},
+        {"connect_and_holes", {"connect_num", "holes_num"}},
+        {"contlength", {"contlength"}},
+        {"convexity", {"convexity"}},
+        {"eccentricity", {"anisometry", "bulkiness", "struct_factor"}},
+        {"euler_number", {"euler_number"}},
+        {"height_width_ratio", {"height", "width", "ratio"}},
+        {"moments_region_2nd",
+         {"moments_m11", "moments_m20", "moments_m02", "moments_ia",
+          "moments_ib"}},
+        {"moments_region_2nd_invar",
+         {"moments_m11_invar", "moments_m20_invar", "moments_m02_invar"}},
+        {"moments_region_2nd_rel_invar", {"moments_phi1", "moments_phi2"}},
+        {"moments_region_3rd",
+         {"moments_m21", "moments_m12", "moments_m03", "moments_m30"}},
+        {"moments_region_3rd_invar",
+         {"moments_m21_invar", "moments_m12_invar", "moments_m03_invar",
+          "moments_m30_invar"}},
+        {"moments_region_central",
+         {"moments_i1", "moments_i2", "moments_i3", "moments_i4"}},
+        {"moments_region_central_invar",
+         {"moments_psi1", "moments_psi2", "moments_psi3", "moments_psi4"}},
+        {"orientation_region", {"orientation"}},
+        {"rectangularity", {"rectangularity"}},
+        {"roundness",
+         {"dist_mean", "dist_deviation", "roundness", "num_sides"}}};
+    return defs;
+}
+
+} // namespace
+
+bool isRegionFeatureOperator(const std::string& op)
+{
+    for (const FeatureOperatorDef& d : featureOperatorDefs())
+        if (op == d.op)
+            return true;
+    return false;
+}
+
+std::vector<double> regionFeatureOperator(const Region& region,
+                                          const std::string& op)
+{
+    for (const FeatureOperatorDef& d : featureOperatorDefs())
+    {
+        if (op != d.op)
+            continue;
+        std::vector<std::string> features;
+        features.reserve(d.features.size());
+        for (const char* f : d.features)
+            features.emplace_back(f);
+        return regionFeatures(region, features);
+    }
+    throw std::invalid_argument("region_feature_operator: unknown op '" + op +
+                                "'");
+}
+
+RunlengthDistributionResult runlengthDistribution(const Region& region)
+{
+    RunlengthDistributionResult out;
+    const std::vector<Run>& runs = region.runs();
+    if (runs.empty())
+        return out;
+    std::vector<int> fgCount;
+    std::vector<int> bgCount;
+    auto addCount = [](std::vector<int>& counts, int length) {
+        if (length <= 0)
+            return;
+        if (counts.size() <= size_t(length))
+            counts.resize(size_t(length) + 1, 0);
+        ++counts[size_t(length)];
+    };
+    for (const Run& r : runs)
+        addCount(fgCount, r.length());
+    // Background = gaps between consecutive foreground runs in the same row.
+    for (size_t i = 0; i + 1 < runs.size(); ++i)
+    {
+        if (runs[i].row != runs[i + 1].row)
+            continue;
+        const int gap = runs[i + 1].cb - runs[i].ce - 1;
+        if (gap > 0)
+            addCount(bgCount, gap);
+    }
+    if (!fgCount.empty())
+    {
+        fgCount[0] = 0;
+        out.foreground = fgCount;
+    }
+    if (bgCount.empty())
+        out.background = {0};
+    else
+    {
+        bgCount[0] = 0;
+        out.background = bgCount;
+    }
+    return out;
+}
+
+RunlengthFeaturesResult runlengthFeatures(const Region& region)
+{
+    RunlengthFeaturesResult out;
+    const std::vector<Run>& runs = region.runs();
+    out.numRuns = (long long)runs.size();
+    long long area = 0;
+    int occupiedRows = 0;
+    for (size_t i = 0; i < runs.size(); ++i)
+    {
+        area += runs[i].length();
+        if (i == 0 || runs[i].row != runs[i - 1].row)
+            ++occupiedRows;
+    }
+    if (area > 0)
+        out.kFactor = double(out.numRuns) / std::sqrt(double(area));
+    if (occupiedRows > 0)
+        out.lFactor = double(out.numRuns) / double(occupiedRows);
+    if (out.numRuns > 0)
+        out.meanLength = double(area) / double(out.numRuns);
+    out.bytes = 6 * out.numRuns + 288;
+    return out;
+}
+
+DiameterRegionResult diameterRegion(const Region& region)
+{
+    DiameterRegionResult out;
+    const std::vector<cv::Point2d> hull = convexHullPoints(region);
+    if (hull.size() < 2)
+        return out;
+    double bestD2 = -1.0;
+    int bestR1 = 0, bestC1 = 0, bestR2 = 0, bestC2 = 0;
+    for (size_t i = 0; i < hull.size(); ++i)
+    {
+        for (size_t j = i + 1; j < hull.size(); ++j)
+        {
+            const int r1 = int(std::lround(hull[i].y));
+            const int c1 = int(std::lround(hull[i].x));
+            const int r2 = int(std::lround(hull[j].y));
+            const int c2 = int(std::lround(hull[j].x));
+            int ar = r1, ac = c1, br = r2, bc = c2;
+            // HALCON probe: endpoints are ordered by increasing column, then
+            // increasing row. For equal distances the lexicographically
+            // smallest endpoint pair is chosen.
+            if (bc < ac || (bc == ac && br < ar))
+            {
+                std::swap(ar, br);
+                std::swap(ac, bc);
+            }
+            const double dr = double(br) - ar;
+            const double dc = double(bc) - ac;
+            const double d2 = dr * dr + dc * dc;
+            bool take = false;
+            if (d2 > bestD2 + 1e-12)
+                take = true;
+            else if (std::fabs(d2 - bestD2) <= 1e-12)
+            {
+                if (ac < bestC1 || (ac == bestC1 && ar < bestR1) ||
+                    (ac == bestC1 && ar == bestR1 &&
+                     (bc < bestC2 || (bc == bestC2 && br < bestR2))))
+                    take = true;
+                if (bestD2 < 0.0)
+                    take = true;
+            }
+            if (take)
+            {
+                bestD2 = d2;
+                bestR1 = ar;
+                bestC1 = ac;
+                bestR2 = br;
+                bestC2 = bc;
+            }
+        }
+    }
+    if (bestD2 < 0.0)
+        return out;
+    out.row1 = bestR1;
+    out.column1 = bestC1;
+    out.row2 = bestR2;
+    out.column2 = bestC2;
+    out.diameter = std::sqrt(bestD2);
     return out;
 }
 

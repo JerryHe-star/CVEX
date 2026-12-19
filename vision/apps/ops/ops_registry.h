@@ -23,7 +23,8 @@ enum class InputKind
     Image,          // 只用图像
     Region,         // 只用区域（GUI 的“当前区域”；CLI 用 --mask）
     ImageAndRegion, // 图像 + 可选区域（无区域时用整幅图）
-    Contour         // 只用 XLD 轮廓（CLI 用 --contours，GUI 用上次输出）
+    Contour,        // 只用 XLD 轮廓（CLI 用 --contours，GUI 用上次输出）
+    Regions         // 区域数组（GUI 用上次输出的多个 region；CLI 单 mask 退化为 1 个）
 };
 
 struct ParamSpec
@@ -74,10 +75,12 @@ std::map<std::string, std::string> defaultParams(const OpSpec& spec);
 /// 执行算子。currentRegion 仅在 spec.input 需要区域时使用；
 /// hasRegion=false 表示“无当前区域”（区域类算子在 ImageAndRegion 下用整幅图，
 /// Region 输入则返回错误）。currentContours 仅 Contour 输入使用。
+/// currentRegions 用于 InputKind::Regions（可为空，此时退化为 [currentRegion]）。
 OpOutput runOp(const std::string& id, const hv::Image& image,
                const hv::Region& currentRegion, bool hasRegion,
                const std::map<std::string, std::string>& params,
-               const std::vector<hv::XldCont>& currentContours = {});
+               const std::vector<hv::XldCont>& currentContours = {},
+               const std::vector<hv::Region>& currentRegions = {});
 
 // ---- 值解析（无效值时抛 std::invalid_argument，错误信息含参数名）
 

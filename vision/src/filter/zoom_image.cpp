@@ -138,4 +138,20 @@ Image zoomImageFactor(const Image& src, double scaleWidth, double scaleHeight,
     }
 }
 
+Image zoomImageSize(const Image& src, int width, int height,
+                    const std::string& interpolation)
+{
+    if (src.empty())
+        throw std::invalid_argument("zoom_image_size: empty image");
+    if (width < 1 || height < 1)
+        throw std::invalid_argument("zoom_image_size: invalid target size");
+    const Image out =
+        zoomImageFactor(src, double(width) / double(src.width()),
+                        double(height) / double(src.height()), interpolation);
+    if (out.width() != width || out.height() != height)
+        throw std::runtime_error(
+            "zoom_image_size: zoom_image_factor produced unexpected size");
+    return out;
+}
+
 } // namespace hv

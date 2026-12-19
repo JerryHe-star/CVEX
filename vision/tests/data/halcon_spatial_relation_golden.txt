@@ -1,0 +1,6 @@
+# HALCON 20.11 spatial_relation probes
+empty_pct50 3 1 2 - right | 1 3 below - | 2 3 below left
+empty_pct0 3 1 2 below right | 1 3 below right | 2 3 below left
+empty_pct100 3 1 2 - right | 1 3 below - | 2 3 below left
+singleA_pct50 1 1 2 - right
+singleB_pct50 1 1 1 - left

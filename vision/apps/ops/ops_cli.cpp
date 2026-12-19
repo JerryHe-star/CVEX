@@ -17,6 +17,7 @@
 #include "ops_render.h"
 
 #include "threshold.h"
+#include "region_ops.h"
 #include "vision_io.h"
 
 #include <opencv2/imgcodecs.hpp>
@@ -285,6 +286,9 @@ int runScript(int argc, char** argv)
     std::vector<hv::XldCont> currentContours;
     if (!contoursFile.empty() && !readContoursCsv(contoursFile, currentContours))
         return 2;
+    std::vector<hv::Region> currentRegions;
+    if (hasRegion)
+        currentRegions.push_back(region);
     if (!ensureDir(outDir))
     {
         std::fprintf(stderr, "vision_ops script: 无法创建输出目录 %s\n",
@@ -334,12 +338,21 @@ int runScript(int argc, char** argv)
             if (params.find(kv.first) == params.end())
                 params[kv.first] = kv.second;
         const vops::OpOutput out =
-            vops::runOp(op, image, region, hasRegion, params, currentContours);
+            vops::runOp(op, image, region, hasRegion, params, currentContours,
+                        currentRegions);
         report << "### " << op << "  (line " << lineNo << ")\n";
         if (!out.ok)
         {
             report << "ERROR: " << out.error << "\n";
             ++failures;
+        }
+        if (!out.regions.empty())
+        {
+            currentRegions = out.regions;
+            // 与 GUI 一致：区域输出的并集成为下一步的单区域输入；数组则供
+            // InputKind::Regions 使用。
+            region = hv::union1(out.regions);
+            hasRegion = true;
         }
         if (!out.contours.empty())
             currentContours = out.contours;
@@ -448,8 +461,11 @@ int runOne(int argc, char** argv)
         !readContoursCsv(contoursFile, currentContours))
         return 2;
 
-    const OpOutput out = vops::runOp(op, image, region, hasRegion, params,
-                                     currentContours);
+    std::vector<hv::Region> inputRegions;
+    if (hasRegion)
+        inputRegions.push_back(region);
+    const OpOutput out = vops::runOp(
+        op, image, region, hasRegion, params, currentContours, inputRegions);
 
     if (!ensureDir(outDir))
     {
@@ -527,17 +543,39 @@ int selftest()
                 c.push_back((float)(47.5 + 24.0 * std::cos(t)),
                             (float)(47.5 + 24.0 * std::sin(t)));
             }
+            c.setPointAttrib("angle",
+                             std::vector<float>(c.size(), 0.0f));
+            c.setGlobalAttrib("regr_norm_row", {0.0});
             testContours.push_back(std::move(c));
         }
-        const auto params0 = vops::defaultParams(spec);
+        std::vector<hv::Region> testRegions;
+        if (spec.input == vops::InputKind::Regions)
+        {
+            testRegions.push_back(hv::Region::rectangle(10, 10, 30, 30));
+            testRegions.push_back(hv::Region::rectangle(20, 20, 50, 50));
+        }
+        auto params0 = vops::defaultParams(spec);
         auto params = params0;
         if (spec.id == "crop_rectangle1")
         {
             params["row2"] = std::to_string(h - 1);
             params["col2"] = std::to_string(w - 1);
         }
-        const OpOutput out = vops::runOp(spec.id, image, region, hasRegion,
-                                         params, testContours);
+        bool needsReal = false;
+        for (const char* id : {"sin_image", "cos_image", "tan_image",
+                               "asin_image", "acos_image", "atan_image",
+                               "atan2_image"})
+            if (spec.id == id)
+                needsReal = true;
+        hv::Image runImage = image;
+        if (needsReal)
+        {
+            cv::Mat f;
+            gray.convertTo(f, CV_32F);
+            runImage = hv::Image::fromMat(f);
+        }
+        const OpOutput out = vops::runOp(spec.id, runImage, region, hasRegion,
+                                         params, testContours, testRegions);
         bool expectOutput = true;
         if (spec.id == "select_shape")
             expectOutput = true; // 默认 area>=100 在合成图上至少有圆

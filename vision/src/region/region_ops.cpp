@@ -83,4 +83,24 @@ Region complement(const Region& region)
     return complementRegion(region);
 }
 
+std::vector<int> getRegionIndex(const std::vector<Region>& regions, int row,
+                                int column)
+{
+    std::vector<int> out;
+    for (size_t i = 0; i < regions.size(); ++i)
+        if (regions[i].contains(row, column))
+            out.push_back(int(i) + 1);
+    return out;
+}
+
+std::vector<Region> selectRegionPoint(const std::vector<Region>& regions,
+                                      int row, int column)
+{
+    std::vector<Region> out;
+    for (const Region& r : regions)
+        if (r.contains(row, column))
+            out.push_back(r);
+    return out;
+}
+
 } // namespace hv

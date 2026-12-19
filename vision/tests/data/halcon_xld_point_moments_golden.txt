@@ -1,0 +1,21 @@
+moments_xld_m11 -0
+moments_xld_m20 833.333333333
+moments_xld_m02 833.333333333
+moments_points_xld_m11 0
+moments_points_xld_m20 100
+moments_points_xld_m02 100
+moments_wide_m11 -0
+moments_wide_m20 1666.66666667
+moments_wide_m02 6666.66666667
+moments_points_wide_m11 0
+moments_points_wide_m20 100
+moments_points_wide_m02 400
+test_xld_point_rect_multi 1 0 1 1 0
+test_xld_point_inside 1
+test_xld_point_outside 0
+test_xld_point_edge 1
+test_xld_point_vertex 1
+test_xld_point_inside2 1
+test_xld_point_two_contours_one_point 1 0
+test_xld_point_two_contours_two_points 1 1
+select_xld_point_count 1

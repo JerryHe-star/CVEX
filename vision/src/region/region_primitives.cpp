@@ -443,6 +443,28 @@ std::vector<std::pair<int32_t, int32_t>> convexHullVertices(const Region& region
 
 } // namespace
 
+std::vector<std::pair<int32_t, int32_t>> regionConvexHullVertices(
+    const Region& region)
+{
+    std::vector<std::pair<int32_t, int32_t>> v = convexHullVertices(region);
+    // HALCON get_region_convex returns the hull in the opposite traversal
+    // direction, starting at the rightmost vertex of the topmost row.
+    std::reverse(v.begin(), v.end());
+    if (!v.empty())
+    {
+        size_t best = 0;
+        for (size_t i = 1; i < v.size(); ++i)
+        {
+            if (v[i].first < v[best].first ||
+                (v[i].first == v[best].first &&
+                 v[i].second > v[best].second))
+                best = i;
+        }
+        std::rotate(v.begin(), v.begin() + best, v.end());
+    }
+    return v;
+}
+
 Region convexHullRegion(const Region& region)
 {
     // HRLConvex（RVA 0x27FB5C0）的快速路径：单个游程，或带“凸原始
@@ -3208,6 +3230,60 @@ Region genRegionLine(double row1, double col1, double row2, double col2)
     }
     out.normalize();
     return out;
+}
+
+
+Region genRegionHline(double orientation, double distance, int width,
+                      int height)
+{
+    if (width <= 0 || height <= 0)
+        return Region();
+    const double cs = std::cos(orientation);
+    const double sn = std::sin(orientation);
+    const double eps = 1e-9;
+    struct P { double r; double c; };
+    std::vector<P> cand;
+    auto add = [&](double r, double c) {
+        if (r < -eps || r > double(height - 1) + eps ||
+            c < -eps || c > double(width - 1) + eps)
+            return;
+        for (const P& p : cand)
+            if (std::fabs(p.r - r) <= 1e-8 && std::fabs(p.c - c) <= 1e-8)
+                return;
+        cand.push_back({std::max(0.0, std::min(double(height - 1), r)),
+                        std::max(0.0, std::min(double(width - 1), c))});
+    };
+    if (std::fabs(cs) > 1e-12)
+    {
+        add(0.0, (distance - 0.0 * sn) / cs);
+        add(double(height - 1), (distance - double(height - 1) * sn) / cs);
+    }
+    if (std::fabs(sn) > 1e-12)
+    {
+        add((distance - 0.0 * cs) / sn, 0.0);
+        add((distance - double(width - 1) * cs) / sn, double(width - 1));
+    }
+    if (cand.empty())
+        return Region();
+    size_t ia = 0, ib = cand.size() > 1 ? 1 : 0;
+    if (cand.size() > 2)
+    {
+        double best = -1.0;
+        for (size_t i = 0; i < cand.size(); ++i)
+            for (size_t j = i + 1; j < cand.size(); ++j)
+            {
+                const double dr = cand[i].r - cand[j].r;
+                const double dc = cand[i].c - cand[j].c;
+                const double d2 = dr * dr + dc * dc;
+                if (d2 > best)
+                {
+                    best = d2;
+                    ia = i;
+                    ib = j;
+                }
+            }
+    }
+    return genRegionLine(cand[ia].r, cand[ia].c, cand[ib].r, cand[ib].c);
 }
 
 Region genRegionPolygon(const std::vector<double>& rows,

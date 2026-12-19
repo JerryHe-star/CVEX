@@ -1,0 +1,33 @@
+# HALCON 20.11 projective_trans_image probe outputs
+proj_id_nearest_neighbor_a0 4 4 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+proj_id_nearest_neighbor_a1 4 4 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+proj_id_bilinear_a0 4 4 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+proj_id_bilinear_a1 4 4 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+proj_row1_nearest_neighbor_a0 4 4 0 0 0 0 0 1 2 3 4 5 6 7 8 9 10 11
+proj_row1_nearest_neighbor_a1 4 5 0 0 0 0 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+proj_row1_bilinear_a0 4 4 0 0 0 0 0 1 2 3 4 5 6 7 8 9 10 11
+proj_row1_bilinear_a1 4 5 0 0 0 0 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+proj_col1_nearest_neighbor_a0 4 4 0 0 1 2 0 4 5 6 0 8 9 10 0 12 13 14
+proj_col1_nearest_neighbor_a1 5 4 0 0 1 2 3 0 4 5 6 7 0 8 9 10 11 0 12 13 14 15
+proj_col1_bilinear_a0 4 4 0 0 1 2 0 4 5 6 0 8 9 10 0 12 13 14
+proj_col1_bilinear_a1 5 4 0 0 1 2 3 0 4 5 6 7 0 8 9 10 11 0 12 13 14 15
+proj_scale2_nearest_neighbor_a0 4 4 0 0 1 1 0 0 1 1 4 4 5 5 4 4 5 5
+proj_scale2_nearest_neighbor_a1 8 8 0 0 1 1 2 2 3 3 0 0 1 1 2 2 3 3 4 4 5 5 6 6 7 7 4 4 5 5 6 6 7 7 8 8 9 9 10 10 11 11 8 8 9 9 10 10 11 11 12 12 13 13 14 14 15 15 12 12 13 13 14 14 15 15
+proj_scale2_bilinear_a0 4 4 0 0 0 0 0 1 2 2 0 3 4 4 0 5 6 6
+proj_scale2_bilinear_a1 8 8 0 0 0 0 0 0 0 0 0 1 2 2 3 3 4 0 0 3 4 4 5 5 6 0 0 5 6 6 7 7 8 0 0 7 8 8 9 9 10 0 0 9 10 10 11 11 12 0 0 11 12 12 13 13 14 0 0 0 0 0 0 0 0 0
+proj_warp_row_nearest_neighbor_a0 4 4 0 1 2 3 4 5 6 0 12 13 15 0 0 0 0 0
+proj_warp_row_nearest_neighbor_a1 4 3 0 1 2 3 4 5 6 0 12 13 15 0
+proj_warp_row_bilinear_a0 4 4 0 1 2 0 5 6 7 0 12 13 14 0 0 0 0 0
+proj_warp_row_bilinear_a1 4 3 0 1 2 0 5 6 7 0 12 13 14 0
+proj_warp_off_nearest_neighbor_a0 4 4 0 1 2 0 4 5 6 0 8 9 10 0 12 13 14 0
+proj_warp_off_nearest_neighbor_a1 3 4 0 1 2 4 5 6 8 9 10 12 13 14
+proj_warp_off_bilinear_a0 4 4 0 0 0 0 4 5 6 0 8 9 11 0 0 0 0 0
+proj_warp_off_bilinear_a1 3 4 0 0 0 4 5 6 8 9 11 0 0 0
+proj_size_id_5x4_nearest_neighbor 5 4 0 1 2 3 0 4 5 6 7 0 8 9 10 11 0 12 13 14 15 0
+proj_size_id_5x4_bilinear 5 4 0 1 2 3 0 4 5 6 7 0 8 9 10 11 0 12 13 14 15 0
+proj_size_row1_5x4_nearest_neighbor 5 4 0 0 0 0 0 0 1 2 3 0 4 5 6 7 0 8 9 10 11 0
+proj_size_row1_5x4_bilinear 5 4 0 0 0 0 0 0 1 2 3 0 4 5 6 7 0 8 9 10 11 0
+proj_size_scale2_8x8_nearest_neighbor 8 8 0 0 1 1 2 2 3 3 0 0 1 1 2 2 3 3 4 4 5 5 6 6 7 7 4 4 5 5 6 6 7 7 8 8 9 9 10 10 11 11 8 8 9 9 10 10 11 11 12 12 13 13 14 14 15 15 12 12 13 13 14 14 15 15
+proj_size_scale2_8x8_bilinear 8 8 0 0 0 0 0 0 0 0 0 1 2 2 3 3 4 0 0 3 4 4 5 5 6 0 0 5 6 6 7 7 8 0 0 7 8 8 9 9 10 0 0 9 10 10 11 11 12 0 0 11 12 12 13 13 14 0 0 0 0 0 0 0 0 0
+proj_size_scale2_6x6_nearest_neighbor 6 6 0 0 1 1 2 2 0 0 1 1 2 2 4 4 5 5 6 6 4 4 5 5 6 6 8 8 9 9 10 10 8 8 9 9 10 10
+proj_size_scale2_6x6_bilinear 6 6 0 0 0 0 0 0 0 1 2 2 3 3 0 3 4 4 5 5 0 5 6 6 7 7 0 7 8 8 9 9 0 9 10 10 11 11

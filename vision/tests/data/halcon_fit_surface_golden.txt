@@ -1,0 +1,12 @@
+first_clean_regression 2 3 10
+first_clean_huber 2 3 10
+first_clean_tukey 2 3 10
+first_outlier_regression 2 3 409.6
+first_outlier_huber 2 3 10.011982232
+first_outlier_tukey 2 3 10
+second_clean_regression 2 5 4 7 11 13
+second_clean_huber 2 5 4 7 11 13
+second_clean_tukey 2 5 4 7 11 13
+second_outlier_regression -283.342857143 -280.342857143 4 7 11 1553.85142857
+second_outlier_huber 1.5957064771 4.5957064771 4 7 11 15.1831850236
+second_outlier_tukey 1.99999994368 4.99999980788 3.9999997752 6.99999968904 10.9999996092 13.0000001182

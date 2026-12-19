@@ -1,0 +1,15 @@
+square_points_normalized 1 5 50 5 25 250
+square_any_unnormalized 100 500 3333.33333333 500 2500 16666.6666667
+square_any_unnormalized_central 100 -0 833.333333333 -0 -0 -0
+square_any_normalized 1 5 33.3333333333 5 25 166.666666667
+square_any_central 1 -0 8.33333333333 -0 -0 -0
+square_points_unnormalized 4 20 200 20 100 1000
+square_points_unnormalized_central 4 0 100 0 0 0
+square_points_normalized 1 5 50 5 25 250
+square_points_central 1 0 25 0 0 0
+rect_any_unnormalized 80 200
+rect_any_central_1_2 40 120
+rect_any_normalized 2 5
+rect_points_unnormalized 8 20
+rect_points_central_1_2 4 12
+rect_points_normalized 2 5

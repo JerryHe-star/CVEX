@@ -1,0 +1,4 @@
+# HALCON 20.11 bin_threshold probes (region areas/bboxes)
+darkblock 9 2 2 4 4
+ramp 25 0 0 4 4
+gradient 64 0 0 6 9

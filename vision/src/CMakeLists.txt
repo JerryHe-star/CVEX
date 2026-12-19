@@ -10,6 +10,10 @@ add_library(vision_core STATIC
     core/hv_types.cpp
     core/buffer_pool.cpp
     common/vision_io.cpp
+    common/hom_mat2d.cpp
+    common/geometry.cpp
+    common/vector_transforms.cpp
+    common/projective_transforms.cpp
     3d_reconstruction/ps_core.cpp
     3d_reconstruction/dff_core.cpp
     filter/deriv_core.cpp
@@ -26,12 +30,31 @@ add_library(vision_core STATIC
     filter/sobel_amp.cpp
     filter/gray_skeleton.cpp
     filter/image_ops.cpp
+    filter/image_stat_filters.cpp
+    filter/image_interpolation.cpp
+    filter/fit_surface.cpp
+    filter/gray_region_features.cpp
+    filter/cooc.cpp
+    filter/simple_filter_ops.cpp
+    filter/image_rotate.cpp
+    filter/affine_image.cpp
+    filter/projective_image.cpp
+    filter/polar_image.cpp
+    filter/image_bitwise.cpp
+    filter/image_arithmetic.cpp
+    filter/image_enhancement.cpp
+    filter/fixed_edge_filters.cpp
     filter/image_filters2.cpp
+    filter/smoothing_ops.cpp
     morphology/regionMorphology.cpp
     morphology/morph_core.cpp
     morphology/region_bridge.cpp
     morphology/gray_morphology.cpp
     region/region_primitives.cpp
+    region/region_creation.cpp
+    region/xld_access.cpp
+    region/xld_creation.cpp
+    region/xld_shape_features.cpp
     region/region_ops.cpp
     region/fill_up.cpp
     region/boundary.cpp
@@ -60,6 +83,39 @@ add_library(vision_core STATIC
     region/select_contours_xld.cpp
     region/xld_features.cpp
     region/region_features.cpp
+    region/region_contour_distance.cpp
+    region/segmentation_ops.cpp
+    region/var_threshold.cpp
+    region/contour_intersections.cpp
+    region/xld_more_features.cpp
+    region/xld_moments_any.cpp
+    region/xld_transform_ops.cpp
+    region/xld_crop.cpp
+    region/xld_access.cpp
+    region/region_transforms_ops.cpp
+    region/region_more_ops.cpp
+    region/region_polygon.cpp
+    region/region_neighbors.cpp
+    region/region_spatial.cpp
+    region/region_sector.cpp
+    region/region_chain.cpp
+    region/region_distance.cpp
+    region/histo_2dim.cpp
+    region/polar_contour.cpp
+    common/hom_mat3d_project.cpp
+    filter/convol_image.cpp
+    filter/gray_range.cpp
+    filter/midrange_image.cpp
+    filter/trimmed_mean.cpp
+    filter/eliminate_min_max.cpp
+    filter/median_separate.cpp
+    filter/rank_image.cpp
+    filter/info_smooth.cpp
+    filter/dual_rank.cpp
+    filter/monotony.cpp
+    filter/image_paint.cpp
+    filter/frequency_filters.cpp
+    morphology/gray_se_io.cpp
     region/select_shape.cpp
     region/select_shape_proto.cpp
     metrology/metrology.cpp)

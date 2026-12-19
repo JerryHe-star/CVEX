@@ -26,4 +26,9 @@ Image reduceDomain(const Image& src, const Region& region,
                    Region* outDomain = nullptr);
 Image cropDomain(const Image& src, Region* outDomain = nullptr);
 
+/// expand_domain_gray：把 domain 边界灰度沿行/列向外复制 ExpansionRange 像素，
+/// 同时把 domain 扩大到相同范围；输出 domain 外像素置 0。
+Image expandDomainGray(const Image& src, const Region& domain, int expansionRange,
+                       Region* outDomain = nullptr);
+
 } // namespace hv

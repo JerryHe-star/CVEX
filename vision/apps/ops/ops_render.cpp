@@ -32,6 +32,18 @@ void drawRegions(cv::Mat& rgb, cv::Mat& mask,
     {
         const Rgb c = paletteColor(i);
         const cv::Scalar color(c.b, c.g, c.r);
+        if (regions[i].isComplement())
+        {
+            // Region 补集在 HALCON 中是一个标志（runs 仍是正向像素）；
+            // 显示时在图像范围内取反，避免把补集画成原区域。
+            const cv::Mat inside = regions[i].toMask(rgb.cols, rgb.rows, 255);
+            cv::Mat outside;
+            cv::bitwise_not(inside, outside);
+            rgb.setTo(color, outside);
+            if (!opaque)
+                mask.setTo(255, outside);
+            continue;
+        }
         for (const hv::Run& run : regions[i].runs())
         {
             cv::rectangle(rgb, cv::Point(run.cb, run.row),

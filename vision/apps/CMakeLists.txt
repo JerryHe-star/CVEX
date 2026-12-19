@@ -15,6 +15,13 @@ vision_apply_options(vision_ops)
 vision_copy_runtime_dlls(vision_ops)
 add_test(NAME ops_selftest COMMAND vision_ops selftest)
 
+# 匹配模型管理（handle store）语义回归：直接复用 vision_ops_core 的 runOp。
+add_executable(vision_ops_model_test ../tests/ops_model_manage_test.cpp)
+target_link_libraries(vision_ops_model_test PRIVATE vision_ops_core)
+vision_apply_options(vision_ops_model_test)
+vision_copy_runtime_dlls(vision_ops_model_test)
+add_test(NAME ops_model_manage COMMAND vision_ops_model_test)
+
 if(MSVC AND WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/gui/vision_gui.cpp")
     add_executable(vision_gui WIN32 gui/vision_gui.cpp)
     target_link_libraries(vision_gui PRIVATE vision_ops_core)

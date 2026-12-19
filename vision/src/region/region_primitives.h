@@ -18,6 +18,7 @@
 #include "hv_types.h"
 
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace hv {
@@ -106,6 +107,9 @@ BBox border(const Region& region);
 
 // 区域像素中心的凸包（按逆时针/顺时针顺序，首尾不重复）。
 std::vector<cv::Point2d> convexHullPoints(const Region& region);
+/// 凸包多边形顶点（按 HALCON HConvexHull 顺序，不含首点重复）。
+std::vector<std::pair<int32_t, int32_t>> regionConvexHullVertices(
+    const Region& region);
 // 凸包填充后的 region（HRLConvex）。
 Region convexHullRegion(const Region& region);
 
@@ -159,6 +163,8 @@ Region genRegionPoints(const std::vector<double>& rows,
                        const std::vector<double>& cols);
 /// 端点 round-half-away 后按 HRLInterpol 生成 1–2 像素宽的线。
 Region genRegionLine(double row1, double col1, double row2, double col2);
+Region genRegionHline(double orientation, double distance, int width,
+                      int height);
 /// 多边形轮廓：逐边 genRegionLine 后求并（首尾不自动闭合）。
 Region genRegionPolygon(const std::vector<double>& rows,
                         const std::vector<double>& cols);

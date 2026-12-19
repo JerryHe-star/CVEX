@@ -1,0 +1,19 @@
+# HALCON 20.11 probe_xld_access outputs
+open num 4
+open closed 0
+open rect1 2 1 8 8
+open points 4 4.5 4
+open circularity 0.33001219
+open compactness 1.60751215
+closed num 5
+closed closed 1
+closed rect1 1 1 6 6
+closed points 4 3 3.5
+closed circularity 0.522020185
+closed compactness 1.31072421
+circle num 64
+circle closed 1
+circle rect1 5.00223064 5.00405979 14.9997282 15
+circle points 63 10.0006217 10.0154179
+circle circularity 0.99832534
+circle compactness 1.0008311

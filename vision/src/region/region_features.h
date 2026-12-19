@@ -11,6 +11,7 @@
 
 #include <string>
 #include <vector>
+#include <cstdint>
 
 namespace hv {
 
@@ -94,5 +95,39 @@ const std::vector<std::string>& regionFeatureNames();
 /// 把名称（含别名）规范化为 64 个 canonical 名之一；未知名称返回空串。
 /// 与 HALCON 的 3101 "unknown feature" 判定一致（裸名 m11 非法）。
 std::string canonicalFeatureName(const std::string& name);
+
+/// HALCON 独立区域特征算子（circularity/compactness/moments_region_* 等）
+/// 的精确输出序列。返回顺序与 HALCON 算子输出参数顺序一致。
+bool isRegionFeatureOperator(const std::string& op);
+std::vector<double> regionFeatureOperator(const Region& region,
+                                          const std::string& op);
+
+/// HALCON runlength_distribution。
+struct RunlengthDistributionResult
+{
+    std::vector<int> foreground;
+    std::vector<int> background;
+};
+RunlengthDistributionResult runlengthDistribution(const Region& region);
+/// HALCON runlength_features。
+struct RunlengthFeaturesResult
+{
+    long long numRuns = 0;
+    double kFactor = 0.0;
+    double lFactor = 0.0;
+    double meanLength = 0.0;
+    long long bytes = 0;
+};
+RunlengthFeaturesResult runlengthFeatures(const Region& region);
+/// HALCON diameter_region：边界点最大距离及端点。
+struct DiameterRegionResult
+{
+    int row1 = 0;
+    int column1 = 0;
+    int row2 = 0;
+    int column2 = 0;
+    double diameter = 0.0;
+};
+DiameterRegionResult diameterRegion(const Region& region);
 
 } // namespace hv

@@ -1,0 +1,4 @@
+# HALCON 20.11 get_region_chain probes
+rect 2 7 66644442220000
+circle 5 11 7067666564544434232221201000
+empty 0 0 

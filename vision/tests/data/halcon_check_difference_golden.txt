@@ -1,0 +1,6 @@
+# HALCON 20.11 check_difference probes
+trans_1_2_inside 5 5 0 0 0 0 0 0 0 1 1 1 0 0 1 1 1 0 0 1 1 1 0 0 0 0 0
+diff_bounds_inside 3 3 0 1 1 1 0 0 0 0 0
+diff_bounds_outside 3 3 1 0 0 0 1 1 1 1 1
+offset_inside 3 3 0 0 0 0 0 0 0 0 0
+trans_n1_0 5 5 1 1 1 0 0 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0

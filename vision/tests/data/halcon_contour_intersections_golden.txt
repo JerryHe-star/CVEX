@@ -1,0 +1,23 @@
+line_poly_row5 1 5 10
+line_poly_row5.overlap 0
+line_poly_overlap 2 0 0 0 10
+line_poly_overlap.overlap 1
+line_poly_degenerate 4 0 0 10 0 0 10 10 10
+line_poly_degenerate.overlap 1
+line_poly_miss 0
+line_poly_miss.overlap 0
+line_closed_row5 2 5 0 5 10
+line_closed_row5.overlap 0
+line_closed_row15 0
+line_closed_row15.overlap 0
+line_poly_col5 2 0 5 10 5
+line_poly_col5.overlap 0
+seg_poly_row5 0
+seg_poly_row5.overlap 0
+seg_poly_overlap 2 0 2 0 8
+seg_poly_overlap.overlap 1
+seg_poly_degenerate 0
+seg_poly_degenerate.overlap 0
+circle_poly 1 0 5
+circle_poly_arc 1 0 5
+circle_closed 2 5 0 0 5

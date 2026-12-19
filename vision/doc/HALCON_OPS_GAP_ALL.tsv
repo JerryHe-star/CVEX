@@ -1,0 +1,1763 @@
+top_category	category	operator
+1D Measuring	1D Measuring	deserialize_measure
+1D Measuring	1D Measuring	gen_measure_arc
+1D Measuring	1D Measuring	measure_projection
+1D Measuring	1D Measuring	measure_thresh
+1D Measuring	1D Measuring	read_measure
+1D Measuring	1D Measuring	serialize_measure
+1D Measuring	1D Measuring	translate_measure
+1D Measuring	1D Measuring	write_measure
+2D Metrology	2D Metrology	align_metrology_model
+2D Metrology	2D Metrology	clear_metrology_model
+2D Metrology	2D Metrology	clear_metrology_object
+2D Metrology	2D Metrology	copy_metrology_model
+2D Metrology	2D Metrology	deserialize_metrology_model
+2D Metrology	2D Metrology	get_metrology_model_param
+2D Metrology	2D Metrology	get_metrology_object_fuzzy_param
+2D Metrology	2D Metrology	get_metrology_object_indices
+2D Metrology	2D Metrology	get_metrology_object_measures
+2D Metrology	2D Metrology	get_metrology_object_model_contour
+2D Metrology	2D Metrology	get_metrology_object_num_instances
+2D Metrology	2D Metrology	get_metrology_object_param
+2D Metrology	2D Metrology	read_metrology_model
+2D Metrology	2D Metrology	reset_metrology_object_fuzzy_param
+2D Metrology	2D Metrology	reset_metrology_object_param
+2D Metrology	2D Metrology	serialize_metrology_model
+2D Metrology	2D Metrology	set_metrology_model_param
+2D Metrology	2D Metrology	set_metrology_object_fuzzy_param
+2D Metrology	2D Metrology	set_metrology_object_param
+2D Metrology	2D Metrology	write_metrology_model
+3D Matching	3D Matching / 3D Box	find_box_3d
+3D Matching	3D Matching / Deformable Surface-Based	add_deformable_surface_model_reference_point
+3D Matching	3D Matching / Deformable Surface-Based	add_deformable_surface_model_sample
+3D Matching	3D Matching / Deformable Surface-Based	clear_deformable_surface_matching_result
+3D Matching	3D Matching / Deformable Surface-Based	clear_deformable_surface_model
+3D Matching	3D Matching / Deformable Surface-Based	create_deformable_surface_model
+3D Matching	3D Matching / Deformable Surface-Based	deserialize_deformable_surface_model
+3D Matching	3D Matching / Deformable Surface-Based	find_deformable_surface_model
+3D Matching	3D Matching / Deformable Surface-Based	get_deformable_surface_matching_result
+3D Matching	3D Matching / Deformable Surface-Based	get_deformable_surface_model_param
+3D Matching	3D Matching / Deformable Surface-Based	read_deformable_surface_model
+3D Matching	3D Matching / Deformable Surface-Based	refine_deformable_surface_model
+3D Matching	3D Matching / Deformable Surface-Based	serialize_deformable_surface_model
+3D Matching	3D Matching / Deformable Surface-Based	write_deformable_surface_model
+3D Matching	3D Matching / Shape-Based	clear_shape_model_3d
+3D Matching	3D Matching / Shape-Based	create_cam_pose_look_at_point
+3D Matching	3D Matching / Shape-Based	create_shape_model_3d
+3D Matching	3D Matching / Shape-Based	deserialize_shape_model_3d
+3D Matching	3D Matching / Shape-Based	find_shape_model_3d
+3D Matching	3D Matching / Shape-Based	get_shape_model_3d_contours
+3D Matching	3D Matching / Shape-Based	get_shape_model_3d_params
+3D Matching	3D Matching / Shape-Based	project_shape_model_3d
+3D Matching	3D Matching / Shape-Based	read_shape_model_3d
+3D Matching	3D Matching / Shape-Based	serialize_shape_model_3d
+3D Matching	3D Matching / Shape-Based	trans_pose_shape_model_3d
+3D Matching	3D Matching / Shape-Based	write_shape_model_3d
+3D Matching	3D Matching / Surface-Based	clear_surface_matching_result
+3D Matching	3D Matching / Surface-Based	clear_surface_model
+3D Matching	3D Matching / Surface-Based	create_surface_model
+3D Matching	3D Matching / Surface-Based	deserialize_surface_model
+3D Matching	3D Matching / Surface-Based	find_surface_model
+3D Matching	3D Matching / Surface-Based	find_surface_model_image
+3D Matching	3D Matching / Surface-Based	get_surface_matching_result
+3D Matching	3D Matching / Surface-Based	get_surface_model_param
+3D Matching	3D Matching / Surface-Based	read_surface_model
+3D Matching	3D Matching / Surface-Based	refine_surface_model_pose
+3D Matching	3D Matching / Surface-Based	refine_surface_model_pose_image
+3D Matching	3D Matching / Surface-Based	serialize_surface_model
+3D Matching	3D Matching / Surface-Based	set_surface_model_param
+3D Matching	3D Matching / Surface-Based	write_surface_model
+3D Object Model	3D Object Model / Creation	clear_object_model_3d
+3D Object Model	3D Object Model / Creation	copy_object_model_3d
+3D Object Model	3D Object Model / Creation	deserialize_object_model_3d
+3D Object Model	3D Object Model / Creation	gen_box_object_model_3d
+3D Object Model	3D Object Model / Creation	gen_cylinder_object_model_3d
+3D Object Model	3D Object Model / Creation	gen_empty_object_model_3d
+3D Object Model	3D Object Model / Creation	gen_object_model_3d_from_points
+3D Object Model	3D Object Model / Creation	gen_plane_object_model_3d
+3D Object Model	3D Object Model / Creation	gen_sphere_object_model_3d
+3D Object Model	3D Object Model / Creation	gen_sphere_object_model_3d_center
+3D Object Model	3D Object Model / Creation	read_object_model_3d
+3D Object Model	3D Object Model / Creation	remove_object_model_3d_attrib
+3D Object Model	3D Object Model / Creation	remove_object_model_3d_attrib_mod
+3D Object Model	3D Object Model / Creation	serialize_object_model_3d
+3D Object Model	3D Object Model / Creation	set_object_model_3d_attrib
+3D Object Model	3D Object Model / Creation	set_object_model_3d_attrib_mod
+3D Object Model	3D Object Model / Creation	union_object_model_3d
+3D Object Model	3D Object Model / Creation	write_object_model_3d
+3D Object Model	3D Object Model / Features	area_object_model_3d
+3D Object Model	3D Object Model / Features	distance_object_model_3d
+3D Object Model	3D Object Model / Features	get_object_model_3d_params
+3D Object Model	3D Object Model / Features	max_diameter_object_model_3d
+3D Object Model	3D Object Model / Features	moments_object_model_3d
+3D Object Model	3D Object Model / Features	select_object_model_3d
+3D Object Model	3D Object Model / Features	smallest_bounding_box_object_model_3d
+3D Object Model	3D Object Model / Features	smallest_sphere_object_model_3d
+3D Object Model	3D Object Model / Features	volume_object_model_3d_relative_to_plane
+3D Object Model	3D Object Model / Segmentation	fit_primitives_object_model_3d
+3D Object Model	3D Object Model / Segmentation	reduce_object_model_3d_by_view
+3D Object Model	3D Object Model / Segmentation	segment_object_model_3d
+3D Object Model	3D Object Model / Segmentation	select_points_object_model_3d
+3D Object Model	3D Object Model / Transformations	affine_trans_object_model_3d
+3D Object Model	3D Object Model / Transformations	connection_object_model_3d
+3D Object Model	3D Object Model / Transformations	convex_hull_object_model_3d
+3D Object Model	3D Object Model / Transformations	edges_object_model_3d
+3D Object Model	3D Object Model / Transformations	fuse_object_model_3d
+3D Object Model	3D Object Model / Transformations	intersect_plane_object_model_3d
+3D Object Model	3D Object Model / Transformations	object_model_3d_to_xyz
+3D Object Model	3D Object Model / Transformations	prepare_object_model_3d
+3D Object Model	3D Object Model / Transformations	project_object_model_3d
+3D Object Model	3D Object Model / Transformations	projective_trans_object_model_3d
+3D Object Model	3D Object Model / Transformations	register_object_model_3d_global
+3D Object Model	3D Object Model / Transformations	register_object_model_3d_pair
+3D Object Model	3D Object Model / Transformations	render_object_model_3d
+3D Object Model	3D Object Model / Transformations	rigid_trans_object_model_3d
+3D Object Model	3D Object Model / Transformations	sample_object_model_3d
+3D Object Model	3D Object Model / Transformations	simplify_object_model_3d
+3D Object Model	3D Object Model / Transformations	smooth_object_model_3d
+3D Object Model	3D Object Model / Transformations	surface_normals_object_model_3d
+3D Object Model	3D Object Model / Transformations	triangulate_object_model_3d
+3D Object Model	3D Object Model / Transformations	xyz_to_object_model_3d
+3D Reconstruction	3D Reconstruction / Binocular Stereo	binocular_disparity
+3D Reconstruction	3D Reconstruction / Binocular Stereo	binocular_disparity_mg
+3D Reconstruction	3D Reconstruction / Binocular Stereo	binocular_disparity_ms
+3D Reconstruction	3D Reconstruction / Binocular Stereo	binocular_distance
+3D Reconstruction	3D Reconstruction / Binocular Stereo	binocular_distance_mg
+3D Reconstruction	3D Reconstruction / Binocular Stereo	binocular_distance_ms
+3D Reconstruction	3D Reconstruction / Binocular Stereo	disparity_image_to_xyz
+3D Reconstruction	3D Reconstruction / Binocular Stereo	disparity_to_distance
+3D Reconstruction	3D Reconstruction / Binocular Stereo	disparity_to_point_3d
+3D Reconstruction	3D Reconstruction / Binocular Stereo	distance_to_disparity
+3D Reconstruction	3D Reconstruction / Binocular Stereo	essential_to_fundamental_matrix
+3D Reconstruction	3D Reconstruction / Binocular Stereo	gen_binocular_proj_rectification
+3D Reconstruction	3D Reconstruction / Binocular Stereo	gen_binocular_rectification_map
+3D Reconstruction	3D Reconstruction / Binocular Stereo	intersect_lines_of_sight
+3D Reconstruction	3D Reconstruction / Binocular Stereo	match_essential_matrix_ransac
+3D Reconstruction	3D Reconstruction / Binocular Stereo	match_fundamental_matrix_distortion_ransac
+3D Reconstruction	3D Reconstruction / Binocular Stereo	match_fundamental_matrix_ransac
+3D Reconstruction	3D Reconstruction / Binocular Stereo	match_rel_pose_ransac
+3D Reconstruction	3D Reconstruction / Binocular Stereo	reconst3d_from_fundamental_matrix
+3D Reconstruction	3D Reconstruction / Binocular Stereo	rel_pose_to_fundamental_matrix
+3D Reconstruction	3D Reconstruction / Binocular Stereo	vector_to_essential_matrix
+3D Reconstruction	3D Reconstruction / Binocular Stereo	vector_to_fundamental_matrix
+3D Reconstruction	3D Reconstruction / Binocular Stereo	vector_to_fundamental_matrix_distortion
+3D Reconstruction	3D Reconstruction / Binocular Stereo	vector_to_rel_pose
+3D Reconstruction	3D Reconstruction / Multi-View Stereo	clear_stereo_model
+3D Reconstruction	3D Reconstruction / Multi-View Stereo	create_stereo_model
+3D Reconstruction	3D Reconstruction / Multi-View Stereo	get_stereo_model_image_pairs
+3D Reconstruction	3D Reconstruction / Multi-View Stereo	get_stereo_model_object
+3D Reconstruction	3D Reconstruction / Multi-View Stereo	get_stereo_model_object_model_3d
+3D Reconstruction	3D Reconstruction / Multi-View Stereo	get_stereo_model_param
+3D Reconstruction	3D Reconstruction / Multi-View Stereo	reconstruct_points_stereo
+3D Reconstruction	3D Reconstruction / Multi-View Stereo	reconstruct_surface_stereo
+3D Reconstruction	3D Reconstruction / Multi-View Stereo	set_stereo_model_image_pairs
+3D Reconstruction	3D Reconstruction / Multi-View Stereo	set_stereo_model_param
+3D Reconstruction	3D Reconstruction / Photometric Stereo	estimate_al_am
+3D Reconstruction	3D Reconstruction / Photometric Stereo	estimate_sl_al_lr
+3D Reconstruction	3D Reconstruction / Photometric Stereo	estimate_sl_al_zc
+3D Reconstruction	3D Reconstruction / Photometric Stereo	estimate_tilt_lr
+3D Reconstruction	3D Reconstruction / Photometric Stereo	estimate_tilt_zc
+3D Reconstruction	3D Reconstruction / Photometric Stereo	reconstruct_height_field_from_gradient
+3D Reconstruction	3D Reconstruction / Photometric Stereo	sfs_mod_lr
+3D Reconstruction	3D Reconstruction / Photometric Stereo	sfs_orig_lr
+3D Reconstruction	3D Reconstruction / Photometric Stereo	sfs_pentland
+3D Reconstruction	3D Reconstruction / Photometric Stereo	shade_height_field
+3D Reconstruction	3D Reconstruction / Photometric Stereo	uncalibrated_photometric_stereo
+3D Reconstruction	3D Reconstruction / Sheet of Light	apply_sheet_of_light_calibration
+3D Reconstruction	3D Reconstruction / Sheet of Light	calibrate_sheet_of_light
+3D Reconstruction	3D Reconstruction / Sheet of Light	clear_sheet_of_light_model
+3D Reconstruction	3D Reconstruction / Sheet of Light	create_sheet_of_light_calib_object
+3D Reconstruction	3D Reconstruction / Sheet of Light	create_sheet_of_light_model
+3D Reconstruction	3D Reconstruction / Sheet of Light	deserialize_sheet_of_light_model
+3D Reconstruction	3D Reconstruction / Sheet of Light	get_sheet_of_light_param
+3D Reconstruction	3D Reconstruction / Sheet of Light	get_sheet_of_light_result
+3D Reconstruction	3D Reconstruction / Sheet of Light	get_sheet_of_light_result_object_model_3d
+3D Reconstruction	3D Reconstruction / Sheet of Light	measure_profile_sheet_of_light
+3D Reconstruction	3D Reconstruction / Sheet of Light	query_sheet_of_light_params
+3D Reconstruction	3D Reconstruction / Sheet of Light	read_sheet_of_light_model
+3D Reconstruction	3D Reconstruction / Sheet of Light	reset_sheet_of_light_model
+3D Reconstruction	3D Reconstruction / Sheet of Light	serialize_sheet_of_light_model
+3D Reconstruction	3D Reconstruction / Sheet of Light	set_profile_sheet_of_light
+3D Reconstruction	3D Reconstruction / Sheet of Light	set_sheet_of_light_param
+3D Reconstruction	3D Reconstruction / Sheet of Light	write_sheet_of_light_model
+Calibration	Calibration / Binocular	binocular_calibration
+Calibration	Calibration / Calibration Object	caltab_points
+Calibration	Calibration / Calibration Object	create_caltab
+Calibration	Calibration / Calibration Object	disp_caltab
+Calibration	Calibration / Calibration Object	find_calib_object
+Calibration	Calibration / Calibration Object	find_caltab
+Calibration	Calibration / Calibration Object	find_marks_and_pose
+Calibration	Calibration / Calibration Object	gen_caltab
+Calibration	Calibration / Calibration Object	sim_caltab
+Calibration	Calibration / Camera Parameters	cam_mat_to_cam_par
+Calibration	Calibration / Camera Parameters	cam_par_to_cam_mat
+Calibration	Calibration / Camera Parameters	deserialize_cam_par
+Calibration	Calibration / Camera Parameters	read_cam_par
+Calibration	Calibration / Camera Parameters	serialize_cam_par
+Calibration	Calibration / Camera Parameters	write_cam_par
+Calibration	Calibration / Hand-Eye	calibrate_hand_eye
+Calibration	Calibration / Hand-Eye	get_calib_data_observ_pose
+Calibration	Calibration / Hand-Eye	hand_eye_calibration
+Calibration	Calibration / Hand-Eye	set_calib_data_observ_pose
+Calibration	Calibration / Inverse Projection	get_line_of_sight
+Calibration	Calibration / Monocular	camera_calibration
+Calibration	Calibration / Multi-View	calibrate_cameras
+Calibration	Calibration / Multi-View	clear_calib_data
+Calibration	Calibration / Multi-View	clear_camera_setup_model
+Calibration	Calibration / Multi-View	create_calib_data
+Calibration	Calibration / Multi-View	create_camera_setup_model
+Calibration	Calibration / Multi-View	deserialize_calib_data
+Calibration	Calibration / Multi-View	deserialize_camera_setup_model
+Calibration	Calibration / Multi-View	get_calib_data
+Calibration	Calibration / Multi-View	get_calib_data_observ_contours
+Calibration	Calibration / Multi-View	get_calib_data_observ_points
+Calibration	Calibration / Multi-View	get_camera_setup_param
+Calibration	Calibration / Multi-View	query_calib_data_observ_indices
+Calibration	Calibration / Multi-View	read_calib_data
+Calibration	Calibration / Multi-View	read_camera_setup_model
+Calibration	Calibration / Multi-View	remove_calib_data
+Calibration	Calibration / Multi-View	remove_calib_data_observ
+Calibration	Calibration / Multi-View	serialize_calib_data
+Calibration	Calibration / Multi-View	serialize_camera_setup_model
+Calibration	Calibration / Multi-View	set_calib_data
+Calibration	Calibration / Multi-View	set_calib_data_calib_object
+Calibration	Calibration / Multi-View	set_calib_data_cam_param
+Calibration	Calibration / Multi-View	set_calib_data_observ_points
+Calibration	Calibration / Multi-View	set_camera_setup_cam_param
+Calibration	Calibration / Multi-View	set_camera_setup_param
+Calibration	Calibration / Multi-View	write_calib_data
+Calibration	Calibration / Multi-View	write_camera_setup_model
+Calibration	Calibration / Projection	cam_par_pose_to_hom_mat3d
+Calibration	Calibration / Projection	project_3d_point
+Calibration	Calibration / Projection	project_hom_point_hom_mat3d
+Calibration	Calibration / Projection	project_point_hom_mat3d
+Calibration	Calibration / Rectification	change_radial_distortion_cam_par
+Calibration	Calibration / Rectification	change_radial_distortion_contours_xld
+Calibration	Calibration / Rectification	change_radial_distortion_image
+Calibration	Calibration / Rectification	change_radial_distortion_points
+Calibration	Calibration / Rectification	contour_to_world_plane_xld
+Calibration	Calibration / Rectification	gen_image_to_world_plane_map
+Calibration	Calibration / Rectification	gen_radial_distortion_map
+Calibration	Calibration / Rectification	image_points_to_world_plane
+Calibration	Calibration / Rectification	image_to_world_plane
+Calibration	Calibration / Self-Calibration	radial_distortion_self_calibration
+Calibration	Calibration / Self-Calibration	radiometric_self_calibration
+Calibration	Calibration / Self-Calibration	stationary_camera_self_calibration
+Classification	Classification / Gaussian Mixture Models	add_class_train_data_gmm
+Classification	Classification / Gaussian Mixture Models	add_sample_class_gmm
+Classification	Classification / Gaussian Mixture Models	classify_class_gmm
+Classification	Classification / Gaussian Mixture Models	clear_class_gmm
+Classification	Classification / Gaussian Mixture Models	clear_samples_class_gmm
+Classification	Classification / Gaussian Mixture Models	create_class_gmm
+Classification	Classification / Gaussian Mixture Models	deserialize_class_gmm
+Classification	Classification / Gaussian Mixture Models	evaluate_class_gmm
+Classification	Classification / Gaussian Mixture Models	get_class_train_data_gmm
+Classification	Classification / Gaussian Mixture Models	get_params_class_gmm
+Classification	Classification / Gaussian Mixture Models	get_prep_info_class_gmm
+Classification	Classification / Gaussian Mixture Models	get_sample_class_gmm
+Classification	Classification / Gaussian Mixture Models	get_sample_num_class_gmm
+Classification	Classification / Gaussian Mixture Models	read_class_gmm
+Classification	Classification / Gaussian Mixture Models	read_samples_class_gmm
+Classification	Classification / Gaussian Mixture Models	select_feature_set_gmm
+Classification	Classification / Gaussian Mixture Models	serialize_class_gmm
+Classification	Classification / Gaussian Mixture Models	train_class_gmm
+Classification	Classification / Gaussian Mixture Models	write_class_gmm
+Classification	Classification / Gaussian Mixture Models	write_samples_class_gmm
+Classification	Classification / K-Nearest Neighbors	add_class_train_data_knn
+Classification	Classification / K-Nearest Neighbors	add_sample_class_knn
+Classification	Classification / K-Nearest Neighbors	classify_class_knn
+Classification	Classification / K-Nearest Neighbors	clear_class_knn
+Classification	Classification / K-Nearest Neighbors	create_class_knn
+Classification	Classification / K-Nearest Neighbors	deserialize_class_knn
+Classification	Classification / K-Nearest Neighbors	get_class_train_data_knn
+Classification	Classification / K-Nearest Neighbors	get_params_class_knn
+Classification	Classification / K-Nearest Neighbors	get_sample_class_knn
+Classification	Classification / K-Nearest Neighbors	get_sample_num_class_knn
+Classification	Classification / K-Nearest Neighbors	read_class_knn
+Classification	Classification / K-Nearest Neighbors	select_feature_set_knn
+Classification	Classification / K-Nearest Neighbors	serialize_class_knn
+Classification	Classification / K-Nearest Neighbors	set_params_class_knn
+Classification	Classification / K-Nearest Neighbors	train_class_knn
+Classification	Classification / K-Nearest Neighbors	write_class_knn
+Classification	Classification / Look-Up Table	clear_class_lut
+Classification	Classification / Look-Up Table	create_class_lut_gmm
+Classification	Classification / Look-Up Table	create_class_lut_knn
+Classification	Classification / Look-Up Table	create_class_lut_mlp
+Classification	Classification / Look-Up Table	create_class_lut_svm
+Classification	Classification / Misc	add_sample_class_train_data
+Classification	Classification / Misc	clear_class_train_data
+Classification	Classification / Misc	create_class_train_data
+Classification	Classification / Misc	deserialize_class_train_data
+Classification	Classification / Misc	get_sample_class_train_data
+Classification	Classification / Misc	get_sample_num_class_train_data
+Classification	Classification / Misc	read_class_train_data
+Classification	Classification / Misc	select_sub_feature_class_train_data
+Classification	Classification / Misc	serialize_class_train_data
+Classification	Classification / Misc	set_feature_lengths_class_train_data
+Classification	Classification / Misc	write_class_train_data
+Classification	Classification / Neural Nets	add_class_train_data_mlp
+Classification	Classification / Neural Nets	add_sample_class_mlp
+Classification	Classification / Neural Nets	classify_class_mlp
+Classification	Classification / Neural Nets	clear_class_mlp
+Classification	Classification / Neural Nets	clear_samples_class_mlp
+Classification	Classification / Neural Nets	create_class_mlp
+Classification	Classification / Neural Nets	deserialize_class_mlp
+Classification	Classification / Neural Nets	evaluate_class_mlp
+Classification	Classification / Neural Nets	get_class_train_data_mlp
+Classification	Classification / Neural Nets	get_params_class_mlp
+Classification	Classification / Neural Nets	get_prep_info_class_mlp
+Classification	Classification / Neural Nets	get_regularization_params_class_mlp
+Classification	Classification / Neural Nets	get_rejection_params_class_mlp
+Classification	Classification / Neural Nets	get_sample_class_mlp
+Classification	Classification / Neural Nets	get_sample_num_class_mlp
+Classification	Classification / Neural Nets	read_class_mlp
+Classification	Classification / Neural Nets	read_samples_class_mlp
+Classification	Classification / Neural Nets	select_feature_set_mlp
+Classification	Classification / Neural Nets	serialize_class_mlp
+Classification	Classification / Neural Nets	set_regularization_params_class_mlp
+Classification	Classification / Neural Nets	set_rejection_params_class_mlp
+Classification	Classification / Neural Nets	train_class_mlp
+Classification	Classification / Neural Nets	write_class_mlp
+Classification	Classification / Neural Nets	write_samples_class_mlp
+Classification	Classification / Support Vector Machines	add_class_train_data_svm
+Classification	Classification / Support Vector Machines	add_sample_class_svm
+Classification	Classification / Support Vector Machines	classify_class_svm
+Classification	Classification / Support Vector Machines	clear_class_svm
+Classification	Classification / Support Vector Machines	clear_samples_class_svm
+Classification	Classification / Support Vector Machines	create_class_svm
+Classification	Classification / Support Vector Machines	deserialize_class_svm
+Classification	Classification / Support Vector Machines	evaluate_class_svm
+Classification	Classification / Support Vector Machines	get_class_train_data_svm
+Classification	Classification / Support Vector Machines	get_params_class_svm
+Classification	Classification / Support Vector Machines	get_prep_info_class_svm
+Classification	Classification / Support Vector Machines	get_sample_class_svm
+Classification	Classification / Support Vector Machines	get_sample_num_class_svm
+Classification	Classification / Support Vector Machines	get_support_vector_class_svm
+Classification	Classification / Support Vector Machines	get_support_vector_num_class_svm
+Classification	Classification / Support Vector Machines	read_class_svm
+Classification	Classification / Support Vector Machines	read_samples_class_svm
+Classification	Classification / Support Vector Machines	reduce_class_svm
+Classification	Classification / Support Vector Machines	select_feature_set_svm
+Classification	Classification / Support Vector Machines	serialize_class_svm
+Classification	Classification / Support Vector Machines	train_class_svm
+Classification	Classification / Support Vector Machines	write_class_svm
+Classification	Classification / Support Vector Machines	write_samples_class_svm
+Deep Learning	Deep Learning	get_dl_device_param
+Deep Learning	Deep Learning	query_available_dl_devices
+Deep Learning	Deep Learning / Anomaly Detection	train_dl_model_anomaly_dataset
+Deep Learning	Deep Learning / Model	add_dl_pruning_batch
+Deep Learning	Deep Learning / Model	apply_dl_model
+Deep Learning	Deep Learning / Model	clear_dl_model
+Deep Learning	Deep Learning / Model	create_dl_pruning
+Deep Learning	Deep Learning / Model	deserialize_dl_model
+Deep Learning	Deep Learning / Model	gen_dl_model_heatmap
+Deep Learning	Deep Learning / Model	gen_dl_pruned_model
+Deep Learning	Deep Learning / Model	get_dl_model_param
+Deep Learning	Deep Learning / Model	get_dl_pruning_param
+Deep Learning	Deep Learning / Model	read_dl_model
+Deep Learning	Deep Learning / Model	serialize_dl_model
+Deep Learning	Deep Learning / Model	set_dl_model_param
+Deep Learning	Deep Learning / Model	set_dl_pruning_param
+Deep Learning	Deep Learning / Model	train_dl_model_batch
+Deep Learning	Deep Learning / Model	write_dl_model
+Deep Learning	Deep Learning / Object Detection	create_dl_model_detection
+File	File / Access	close_file
+File	File / Access	fnew_line
+File	File / Access	fread_bytes
+File	File / Access	fread_char
+File	File / Access	fread_line
+File	File / Access	fread_string
+File	File / Access	fwrite_bytes
+File	File / Access	fwrite_string
+File	File / Access	open_file
+File	File / Images	deserialize_image
+File	File / Images	read_image
+File	File / Images	read_image_metadata
+File	File / Images	read_sequence
+File	File / Images	serialize_image
+File	File / Images	write_image
+File	File / Images	write_image_metadata
+File	File / Misc	copy_file
+File	File / Misc	delete_file
+File	File / Misc	file_exists
+File	File / Misc	get_current_dir
+File	File / Misc	list_files
+File	File / Misc	make_dir
+File	File / Misc	read_world_file
+File	File / Misc	remove_dir
+File	File / Misc	set_current_dir
+File	File / Object	deserialize_object
+File	File / Object	read_object
+File	File / Object	serialize_object
+File	File / Object	write_object
+File	File / Region	deserialize_region
+File	File / Region	read_region
+File	File / Region	serialize_region
+File	File / Region	write_region
+File	File / Tuple	deserialize_handle
+File	File / Tuple	deserialize_tuple
+File	File / Tuple	read_tuple
+File	File / Tuple	serialize_handle
+File	File / Tuple	serialize_tuple
+File	File / Tuple	tuple_is_serializable
+File	File / Tuple	tuple_is_serializable_elem
+File	File / Tuple	write_tuple
+File	File / XLD	deserialize_xld
+File	File / XLD	read_contour_xld_arc_info
+File	File / XLD	read_contour_xld_dxf
+File	File / XLD	read_polygon_xld_arc_info
+File	File / XLD	read_polygon_xld_dxf
+File	File / XLD	serialize_xld
+File	File / XLD	write_contour_xld_arc_info
+File	File / XLD	write_contour_xld_dxf
+File	File / XLD	write_polygon_xld_arc_info
+File	File / XLD	write_polygon_xld_dxf
+Filters	Filters / Color	apply_color_trans_lut
+Filters	Filters / Color	cfa_to_rgb
+Filters	Filters / Color	clear_color_trans_lut
+Filters	Filters / Color	create_color_trans_lut
+Filters	Filters / Color	gen_principal_comp_trans
+Filters	Filters / Color	linear_trans_color
+Filters	Filters / Color	principal_comp
+Filters	Filters / Color	rgb1_to_gray
+Filters	Filters / Color	rgb3_to_gray
+Filters	Filters / Color	trans_from_rgb
+Filters	Filters / Color	trans_to_rgb
+Filters	Filters / Edges	close_edges
+Filters	Filters / Edges	close_edges_length
+Filters	Filters / Edges	edges_color
+Filters	Filters / Edges	edges_color_sub_pix
+Filters	Filters / Edges	frei_amp
+Filters	Filters / Edges	frei_dir
+Filters	Filters / Edges	info_edges
+Filters	Filters / Edges	kirsch_dir
+Filters	Filters / Edges	laplace_of_gauss
+Filters	Filters / Edges	robinson_amp
+Filters	Filters / Edges	robinson_dir
+Filters	Filters / Edges	sobel_dir
+Filters	Filters / Enhancement	coherence_enhancing_diff
+Filters	Filters / Enhancement	mean_curvature_flow
+Filters	Filters / Enhancement	shock_filter
+Filters	Filters / FFT	convol_fft
+Filters	Filters / FFT	convol_gabor
+Filters	Filters / FFT	correlation_fft
+Filters	Filters / FFT	deserialize_fft_optimization_data
+Filters	Filters / FFT	energy_gabor
+Filters	Filters / FFT	fft_generic
+Filters	Filters / FFT	fft_image
+Filters	Filters / FFT	fft_image_inv
+Filters	Filters / FFT	gen_bandfilter
+Filters	Filters / FFT	gen_bandpass
+Filters	Filters / FFT	gen_derivative_filter
+Filters	Filters / FFT	gen_filter_mask
+Filters	Filters / FFT	gen_gabor
+Filters	Filters / FFT	gen_gauss_filter
+Filters	Filters / FFT	gen_highpass
+Filters	Filters / FFT	gen_lowpass
+Filters	Filters / FFT	gen_mean_filter
+Filters	Filters / FFT	gen_sin_bandpass
+Filters	Filters / FFT	gen_std_bandpass
+Filters	Filters / FFT	optimize_fft_speed
+Filters	Filters / FFT	optimize_rft_speed
+Filters	Filters / FFT	phase_correlation_fft
+Filters	Filters / FFT	phase_deg
+Filters	Filters / FFT	phase_rad
+Filters	Filters / FFT	power_byte
+Filters	Filters / FFT	power_ln
+Filters	Filters / FFT	power_real
+Filters	Filters / FFT	read_fft_optimization_data
+Filters	Filters / FFT	rft_generic
+Filters	Filters / FFT	serialize_fft_optimization_data
+Filters	Filters / FFT	write_fft_optimization_data
+Filters	Filters / Geometric Transformations	convert_map_type
+Filters	Filters / Geometric Transformations	map_image
+Filters	Filters / Inpainting	harmonic_interpolation
+Filters	Filters / Inpainting	inpainting_aniso
+Filters	Filters / Inpainting	inpainting_ced
+Filters	Filters / Inpainting	inpainting_ct
+Filters	Filters / Inpainting	inpainting_mcf
+Filters	Filters / Inpainting	inpainting_texture
+Filters	Filters / Lines	lines_color
+Filters	Filters / Lines	lines_facet
+Filters	Filters / Match	exhaustive_match
+Filters	Filters / Match	exhaustive_match_mg
+Filters	Filters / Match	gen_gauss_pyramid
+Filters	Filters / Misc	deviation_n
+Filters	Filters / Misc	gray_inside
+Filters	Filters / Misc	symmetry
+Filters	Filters / Misc	topographic_sketch
+Filters	Filters / Noise	add_noise_distribution
+Filters	Filters / Noise	add_noise_white
+Filters	Filters / Noise	gauss_distribution
+Filters	Filters / Noise	noise_distribution_mean
+Filters	Filters / Noise	sp_distribution
+Filters	Filters / Optical Flow	optical_flow_mg
+Filters	Filters / Optical Flow	unwarp_image_vector_field
+Filters	Filters / Optical Flow	vector_field_length
+Filters	Filters / Points	corner_response
+Filters	Filters / Points	dots_image
+Filters	Filters / Points	points_harris
+Filters	Filters / Points	points_harris_binomial
+Filters	Filters / Points	points_lepetit
+Filters	Filters / Points	points_sojka
+Filters	Filters / Scene Flow	scene_flow_calib
+Filters	Filters / Scene Flow	scene_flow_uncalib
+Filters	Filters / Smoothing	anisotropic_diffusion
+Filters	Filters / Smoothing	bilateral_filter
+Filters	Filters / Smoothing	guided_filter
+Filters	Filters / Smoothing	isotropic_diffusion
+Filters	Filters / Smoothing	mean_n
+Filters	Filters / Smoothing	median_weighted
+Filters	Filters / Smoothing	rank_n
+Filters	Filters / Texture Inspection	texture_laws
+Filters	Filters / Wiener Filter	gen_psf_defocus
+Filters	Filters / Wiener Filter	gen_psf_motion
+Filters	Filters / Wiener Filter	simulate_defocus
+Filters	Filters / Wiener Filter	simulate_motion
+Filters	Filters / Wiener Filter	wiener_filter
+Filters	Filters / Wiener Filter	wiener_filter_ni
+Graphics	Graphics / 3D Scene	add_scene_3d_camera
+Graphics	Graphics / 3D Scene	add_scene_3d_instance
+Graphics	Graphics / 3D Scene	add_scene_3d_label
+Graphics	Graphics / 3D Scene	add_scene_3d_light
+Graphics	Graphics / 3D Scene	clear_scene_3d
+Graphics	Graphics / 3D Scene	create_scene_3d
+Graphics	Graphics / 3D Scene	display_scene_3d
+Graphics	Graphics / 3D Scene	get_display_scene_3d_info
+Graphics	Graphics / 3D Scene	remove_scene_3d_camera
+Graphics	Graphics / 3D Scene	remove_scene_3d_instance
+Graphics	Graphics / 3D Scene	remove_scene_3d_label
+Graphics	Graphics / 3D Scene	remove_scene_3d_light
+Graphics	Graphics / 3D Scene	render_scene_3d
+Graphics	Graphics / 3D Scene	set_scene_3d_camera_pose
+Graphics	Graphics / 3D Scene	set_scene_3d_instance_param
+Graphics	Graphics / 3D Scene	set_scene_3d_instance_pose
+Graphics	Graphics / 3D Scene	set_scene_3d_label_param
+Graphics	Graphics / 3D Scene	set_scene_3d_light_param
+Graphics	Graphics / 3D Scene	set_scene_3d_param
+Graphics	Graphics / 3D Scene	set_scene_3d_to_world_pose
+Graphics	Graphics / Drawing	drag_region1
+Graphics	Graphics / Drawing	drag_region2
+Graphics	Graphics / Drawing	drag_region3
+Graphics	Graphics / Drawing	draw_circle
+Graphics	Graphics / Drawing	draw_circle_mod
+Graphics	Graphics / Drawing	draw_ellipse
+Graphics	Graphics / Drawing	draw_ellipse_mod
+Graphics	Graphics / Drawing	draw_line
+Graphics	Graphics / Drawing	draw_line_mod
+Graphics	Graphics / Drawing	draw_nurbs
+Graphics	Graphics / Drawing	draw_nurbs_interp
+Graphics	Graphics / Drawing	draw_nurbs_interp_mod
+Graphics	Graphics / Drawing	draw_nurbs_mod
+Graphics	Graphics / Drawing	draw_point
+Graphics	Graphics / Drawing	draw_point_mod
+Graphics	Graphics / Drawing	draw_polygon
+Graphics	Graphics / Drawing	draw_rectangle1
+Graphics	Graphics / Drawing	draw_rectangle1_mod
+Graphics	Graphics / Drawing	draw_rectangle2
+Graphics	Graphics / Drawing	draw_rectangle2_mod
+Graphics	Graphics / Drawing	draw_region
+Graphics	Graphics / Drawing	draw_xld
+Graphics	Graphics / Drawing	draw_xld_mod
+Graphics	Graphics / LUT	get_lut
+Graphics	Graphics / LUT	query_lut
+Graphics	Graphics / LUT	set_lut
+Graphics	Graphics / Mouse	get_mbutton
+Graphics	Graphics / Mouse	get_mbutton_sub_pix
+Graphics	Graphics / Mouse	get_mposition
+Graphics	Graphics / Mouse	get_mposition_sub_pix
+Graphics	Graphics / Mouse	get_mshape
+Graphics	Graphics / Mouse	query_mshape
+Graphics	Graphics / Mouse	send_mouse_double_click_event
+Graphics	Graphics / Mouse	send_mouse_down_event
+Graphics	Graphics / Mouse	send_mouse_drag_event
+Graphics	Graphics / Mouse	send_mouse_up_event
+Graphics	Graphics / Mouse	set_mshape
+Graphics	Graphics / Object	attach_background_to_window
+Graphics	Graphics / Object	attach_drawing_object_to_window
+Graphics	Graphics / Object	clear_drawing_object
+Graphics	Graphics / Object	create_drawing_object_circle
+Graphics	Graphics / Object	create_drawing_object_circle_sector
+Graphics	Graphics / Object	create_drawing_object_ellipse
+Graphics	Graphics / Object	create_drawing_object_ellipse_sector
+Graphics	Graphics / Object	create_drawing_object_line
+Graphics	Graphics / Object	create_drawing_object_rectangle1
+Graphics	Graphics / Object	create_drawing_object_rectangle2
+Graphics	Graphics / Object	create_drawing_object_text
+Graphics	Graphics / Object	create_drawing_object_xld
+Graphics	Graphics / Object	detach_background_from_window
+Graphics	Graphics / Object	detach_drawing_object_from_window
+Graphics	Graphics / Object	get_drawing_object_iconic
+Graphics	Graphics / Object	get_drawing_object_params
+Graphics	Graphics / Object	get_window_background_image
+Graphics	Graphics / Object	set_content_update_callback
+Graphics	Graphics / Object	set_drawing_object_callback
+Graphics	Graphics / Object	set_drawing_object_params
+Graphics	Graphics / Object	set_drawing_object_xld
+Graphics	Graphics / Output	disp_arc
+Graphics	Graphics / Output	disp_arrow
+Graphics	Graphics / Output	disp_channel
+Graphics	Graphics / Output	disp_circle
+Graphics	Graphics / Output	disp_color
+Graphics	Graphics / Output	disp_cross
+Graphics	Graphics / Output	disp_ellipse
+Graphics	Graphics / Output	disp_image
+Graphics	Graphics / Output	disp_line
+Graphics	Graphics / Output	disp_obj
+Graphics	Graphics / Output	disp_object_model_3d
+Graphics	Graphics / Output	disp_polygon
+Graphics	Graphics / Output	disp_rectangle1
+Graphics	Graphics / Output	disp_rectangle2
+Graphics	Graphics / Output	disp_region
+Graphics	Graphics / Output	disp_xld
+Graphics	Graphics / Parameters	convert_coordinates_image_to_window
+Graphics	Graphics / Parameters	convert_coordinates_window_to_image
+Graphics	Graphics / Parameters	get_contour_style
+Graphics	Graphics / Parameters	get_draw
+Graphics	Graphics / Parameters	get_hsi
+Graphics	Graphics / Parameters	get_icon
+Graphics	Graphics / Parameters	get_line_style
+Graphics	Graphics / Parameters	get_line_width
+Graphics	Graphics / Parameters	get_paint
+Graphics	Graphics / Parameters	get_part
+Graphics	Graphics / Parameters	get_part_style
+Graphics	Graphics / Parameters	get_rgb
+Graphics	Graphics / Parameters	get_rgba
+Graphics	Graphics / Parameters	get_shape
+Graphics	Graphics / Parameters	get_window_param
+Graphics	Graphics / Parameters	query_all_colors
+Graphics	Graphics / Parameters	query_color
+Graphics	Graphics / Parameters	query_colored
+Graphics	Graphics / Parameters	query_gray
+Graphics	Graphics / Parameters	query_line_width
+Graphics	Graphics / Parameters	query_paint
+Graphics	Graphics / Parameters	query_shape
+Graphics	Graphics / Parameters	set_color
+Graphics	Graphics / Parameters	set_colored
+Graphics	Graphics / Parameters	set_contour_style
+Graphics	Graphics / Parameters	set_draw
+Graphics	Graphics / Parameters	set_gray
+Graphics	Graphics / Parameters	set_hsi
+Graphics	Graphics / Parameters	set_icon
+Graphics	Graphics / Parameters	set_line_style
+Graphics	Graphics / Parameters	set_line_width
+Graphics	Graphics / Parameters	set_paint
+Graphics	Graphics / Parameters	set_part
+Graphics	Graphics / Parameters	set_part_style
+Graphics	Graphics / Parameters	set_rgb
+Graphics	Graphics / Parameters	set_rgba
+Graphics	Graphics / Parameters	set_shape
+Graphics	Graphics / Parameters	set_window_param
+Graphics	Graphics / Text	disp_text
+Graphics	Graphics / Text	get_font
+Graphics	Graphics / Text	get_font_extents
+Graphics	Graphics / Text	get_string_extents
+Graphics	Graphics / Text	get_tposition
+Graphics	Graphics / Text	new_line
+Graphics	Graphics / Text	query_font
+Graphics	Graphics / Text	read_char
+Graphics	Graphics / Text	read_string
+Graphics	Graphics / Text	set_font
+Graphics	Graphics / Text	set_tposition
+Graphics	Graphics / Text	write_string
+Graphics	Graphics / Window	clear_window
+Graphics	Graphics / Window	close_window
+Graphics	Graphics / Window	copy_rectangle
+Graphics	Graphics / Window	dump_window
+Graphics	Graphics / Window	dump_window_image
+Graphics	Graphics / Window	flush_buffer
+Graphics	Graphics / Window	get_disp_object_model_3d_info
+Graphics	Graphics / Window	get_os_window_handle
+Graphics	Graphics / Window	get_window_attr
+Graphics	Graphics / Window	get_window_extents
+Graphics	Graphics / Window	get_window_pointer3
+Graphics	Graphics / Window	get_window_type
+Graphics	Graphics / Window	new_extern_window
+Graphics	Graphics / Window	open_window
+Graphics	Graphics / Window	query_window_type
+Graphics	Graphics / Window	set_window_attr
+Graphics	Graphics / Window	set_window_dc
+Graphics	Graphics / Window	set_window_extents
+Graphics	Graphics / Window	set_window_type
+Graphics	Graphics / Window	unproject_coordinates
+Graphics	Graphics / Window	update_window_pose
+Identification	Identification / Bar Code	clear_bar_code_model
+Identification	Identification / Bar Code	create_bar_code_model
+Identification	Identification / Bar Code	decode_bar_code_rectangle2
+Identification	Identification / Bar Code	deserialize_bar_code_model
+Identification	Identification / Bar Code	find_bar_code
+Identification	Identification / Bar Code	get_bar_code_object
+Identification	Identification / Bar Code	get_bar_code_param
+Identification	Identification / Bar Code	get_bar_code_param_specific
+Identification	Identification / Bar Code	get_bar_code_result
+Identification	Identification / Bar Code	query_bar_code_params
+Identification	Identification / Bar Code	read_bar_code_model
+Identification	Identification / Bar Code	serialize_bar_code_model
+Identification	Identification / Bar Code	set_bar_code_param
+Identification	Identification / Bar Code	set_bar_code_param_specific
+Identification	Identification / Bar Code	write_bar_code_model
+Identification	Identification / Data Code	clear_data_code_2d_model
+Identification	Identification / Data Code	create_data_code_2d_model
+Identification	Identification / Data Code	deserialize_data_code_2d_model
+Identification	Identification / Data Code	find_data_code_2d
+Identification	Identification / Data Code	get_data_code_2d_objects
+Identification	Identification / Data Code	get_data_code_2d_param
+Identification	Identification / Data Code	get_data_code_2d_results
+Identification	Identification / Data Code	query_data_code_2d_params
+Identification	Identification / Data Code	read_data_code_2d_model
+Identification	Identification / Data Code	serialize_data_code_2d_model
+Identification	Identification / Data Code	set_data_code_2d_param
+Identification	Identification / Data Code	write_data_code_2d_model
+Identification	Identification / Sample-Based	add_sample_identifier_preparation_data
+Identification	Identification / Sample-Based	add_sample_identifier_training_data
+Identification	Identification / Sample-Based	apply_sample_identifier
+Identification	Identification / Sample-Based	clear_sample_identifier
+Identification	Identification / Sample-Based	create_sample_identifier
+Identification	Identification / Sample-Based	deserialize_sample_identifier
+Identification	Identification / Sample-Based	get_sample_identifier_object_info
+Identification	Identification / Sample-Based	get_sample_identifier_param
+Identification	Identification / Sample-Based	prepare_sample_identifier
+Identification	Identification / Sample-Based	read_sample_identifier
+Identification	Identification / Sample-Based	remove_sample_identifier_preparation_data
+Identification	Identification / Sample-Based	remove_sample_identifier_training_data
+Identification	Identification / Sample-Based	serialize_sample_identifier
+Identification	Identification / Sample-Based	set_sample_identifier_object_info
+Identification	Identification / Sample-Based	set_sample_identifier_param
+Identification	Identification / Sample-Based	train_sample_identifier
+Identification	Identification / Sample-Based	write_sample_identifier
+Image	Image / Access	get_image_pointer1
+Image	Image / Access	get_image_pointer1_rect
+Image	Image / Access	get_image_pointer3
+Image	Image / Access	get_image_time
+Image	Image / Acquisition	close_framegrabber
+Image	Image / Acquisition	get_framegrabber_callback
+Image	Image / Acquisition	get_framegrabber_lut
+Image	Image / Acquisition	get_framegrabber_param
+Image	Image / Acquisition	grab_data
+Image	Image / Acquisition	grab_data_async
+Image	Image / Acquisition	grab_image
+Image	Image / Acquisition	grab_image_async
+Image	Image / Acquisition	grab_image_start
+Image	Image / Acquisition	info_framegrabber
+Image	Image / Acquisition	open_framegrabber
+Image	Image / Acquisition	set_framegrabber_callback
+Image	Image / Acquisition	set_framegrabber_lut
+Image	Image / Acquisition	set_framegrabber_param
+Image	Image / Channel	access_channel
+Image	Image / Channel	append_channel
+Image	Image / Channel	channels_to_image
+Image	Image / Channel	compose2
+Image	Image / Channel	compose3
+Image	Image / Channel	compose4
+Image	Image / Channel	compose5
+Image	Image / Channel	compose6
+Image	Image / Channel	compose7
+Image	Image / Channel	count_channels
+Image	Image / Channel	decompose2
+Image	Image / Channel	decompose3
+Image	Image / Channel	decompose4
+Image	Image / Channel	decompose5
+Image	Image / Channel	decompose6
+Image	Image / Channel	decompose7
+Image	Image / Channel	image_to_channels
+Image	Image / Creation	gen_image1
+Image	Image / Creation	gen_image1_extern
+Image	Image / Creation	gen_image1_rect
+Image	Image / Creation	gen_image3
+Image	Image / Creation	gen_image3_extern
+Image	Image / Creation	gen_image_interleaved
+Image	Image / Creation	interleave_channels
+Image	Image / Domain	add_channels
+Image	Image / Domain	change_domain
+Image	Image / Domain	full_domain
+Image	Image / Domain	get_domain
+Image	Image / Domain	rectangle1_domain
+Image	Image / Features	fuzzy_entropy
+Image	Image / Features	fuzzy_perimeter
+Image	Image / Features	shape_histo_all
+Image	Image / Features	shape_histo_point
+Image	Image / Format	crop_domain_rel
+Image	Image / Format	crop_rectangle2
+Image	Image / Format	tile_channels
+Image	Image / Format	tile_images
+Image	Image / Format	tile_images_offset
+Image	Image / Manipulation	paint_xld
+Image	Image / Type Conversion	complex_to_real
+Image	Image / Type Conversion	real_to_complex
+Image	Image / Type Conversion	real_to_vector_field
+Image	Image / Type Conversion	vector_field_to_real
+Inspection	Inspection / Bead Inspection	apply_bead_inspection_model
+Inspection	Inspection / Bead Inspection	clear_bead_inspection_model
+Inspection	Inspection / Bead Inspection	create_bead_inspection_model
+Inspection	Inspection / Bead Inspection	get_bead_inspection_param
+Inspection	Inspection / Bead Inspection	set_bead_inspection_param
+Inspection	Inspection / OCV	close_ocv
+Inspection	Inspection / OCV	create_ocv_proj
+Inspection	Inspection / OCV	deserialize_ocv
+Inspection	Inspection / OCV	do_ocv_simple
+Inspection	Inspection / OCV	read_ocv
+Inspection	Inspection / OCV	serialize_ocv
+Inspection	Inspection / OCV	traind_ocv_proj
+Inspection	Inspection / OCV	write_ocv
+Inspection	Inspection / Structured Light	clear_structured_light_model
+Inspection	Inspection / Structured Light	create_structured_light_model
+Inspection	Inspection / Structured Light	decode_structured_light_pattern
+Inspection	Inspection / Structured Light	deserialize_structured_light_model
+Inspection	Inspection / Structured Light	gen_structured_light_pattern
+Inspection	Inspection / Structured Light	get_structured_light_model_param
+Inspection	Inspection / Structured Light	get_structured_light_object
+Inspection	Inspection / Structured Light	read_structured_light_model
+Inspection	Inspection / Structured Light	serialize_structured_light_model
+Inspection	Inspection / Structured Light	set_structured_light_model_param
+Inspection	Inspection / Structured Light	write_structured_light_model
+Inspection	Inspection / Texture Inspection	add_texture_inspection_model_image
+Inspection	Inspection / Texture Inspection	apply_texture_inspection_model
+Inspection	Inspection / Texture Inspection	clear_texture_inspection_model
+Inspection	Inspection / Texture Inspection	clear_texture_inspection_result
+Inspection	Inspection / Texture Inspection	create_texture_inspection_model
+Inspection	Inspection / Texture Inspection	deserialize_texture_inspection_model
+Inspection	Inspection / Texture Inspection	get_texture_inspection_model_image
+Inspection	Inspection / Texture Inspection	get_texture_inspection_model_param
+Inspection	Inspection / Texture Inspection	get_texture_inspection_result_object
+Inspection	Inspection / Texture Inspection	read_texture_inspection_model
+Inspection	Inspection / Texture Inspection	remove_texture_inspection_model_image
+Inspection	Inspection / Texture Inspection	serialize_texture_inspection_model
+Inspection	Inspection / Texture Inspection	set_texture_inspection_model_param
+Inspection	Inspection / Texture Inspection	train_texture_inspection_model
+Inspection	Inspection / Texture Inspection	write_texture_inspection_model
+Inspection	Inspection / Variation Model	clear_train_data_variation_model
+Inspection	Inspection / Variation Model	clear_variation_model
+Inspection	Inspection / Variation Model	compare_ext_variation_model
+Inspection	Inspection / Variation Model	compare_variation_model
+Inspection	Inspection / Variation Model	create_variation_model
+Inspection	Inspection / Variation Model	deserialize_variation_model
+Inspection	Inspection / Variation Model	get_thresh_images_variation_model
+Inspection	Inspection / Variation Model	get_variation_model
+Inspection	Inspection / Variation Model	prepare_direct_variation_model
+Inspection	Inspection / Variation Model	prepare_variation_model
+Inspection	Inspection / Variation Model	read_variation_model
+Inspection	Inspection / Variation Model	serialize_variation_model
+Inspection	Inspection / Variation Model	train_variation_model
+Inspection	Inspection / Variation Model	write_variation_model
+Legacy	Legacy / 2D Metrology	copy_metrology_object
+Legacy	Legacy / 2D Metrology	transform_metrology_object
+Legacy	Legacy / Classification	clear_sampset
+Legacy	Legacy / Classification	close_class_box
+Legacy	Legacy / Classification	create_class_box
+Legacy	Legacy / Classification	descript_class_box
+Legacy	Legacy / Classification	deserialize_class_box
+Legacy	Legacy / Classification	enquire_class_box
+Legacy	Legacy / Classification	enquire_reject_class_box
+Legacy	Legacy / Classification	get_class_box_param
+Legacy	Legacy / Classification	learn_class_box
+Legacy	Legacy / Classification	learn_sampset_box
+Legacy	Legacy / Classification	read_class_box
+Legacy	Legacy / Classification	read_sampset
+Legacy	Legacy / Classification	serialize_class_box
+Legacy	Legacy / Classification	set_class_box_param
+Legacy	Legacy / Classification	test_sampset_box
+Legacy	Legacy / Classification	write_class_box
+Legacy	Legacy / DL Classification	apply_dl_classifier
+Legacy	Legacy / DL Classification	clear_dl_classifier
+Legacy	Legacy / DL Classification	clear_dl_classifier_result
+Legacy	Legacy / DL Classification	clear_dl_classifier_train_result
+Legacy	Legacy / DL Classification	deserialize_dl_classifier
+Legacy	Legacy / DL Classification	get_dl_classifier_param
+Legacy	Legacy / DL Classification	get_dl_classifier_result
+Legacy	Legacy / DL Classification	get_dl_classifier_train_result
+Legacy	Legacy / DL Classification	read_dl_classifier
+Legacy	Legacy / DL Classification	serialize_dl_classifier
+Legacy	Legacy / DL Classification	set_dl_classifier_param
+Legacy	Legacy / DL Classification	train_dl_classifier_batch
+Legacy	Legacy / DL Classification	write_dl_classifier
+Legacy	Legacy / Filters	gauss_image
+Legacy	Legacy / Filters	polar_trans_image
+Legacy	Legacy / Graphics	clear_rectangle
+Legacy	Legacy / Graphics	disp_distribution
+Legacy	Legacy / Graphics	disp_lut
+Legacy	Legacy / Graphics	get_comprise
+Legacy	Legacy / Graphics	get_fix
+Legacy	Legacy / Graphics	get_fixed_lut
+Legacy	Legacy / Graphics	get_insert
+Legacy	Legacy / Graphics	get_line_approx
+Legacy	Legacy / Graphics	get_lut_style
+Legacy	Legacy / Graphics	get_pixel
+Legacy	Legacy / Graphics	get_tshape
+Legacy	Legacy / Graphics	gnuplot_close
+Legacy	Legacy / Graphics	gnuplot_open_file
+Legacy	Legacy / Graphics	gnuplot_open_pipe
+Legacy	Legacy / Graphics	gnuplot_plot_ctrl
+Legacy	Legacy / Graphics	gnuplot_plot_funct_1d
+Legacy	Legacy / Graphics	gnuplot_plot_image
+Legacy	Legacy / Graphics	move_rectangle
+Legacy	Legacy / Graphics	open_textwindow
+Legacy	Legacy / Graphics	query_insert
+Legacy	Legacy / Graphics	query_tshape
+Legacy	Legacy / Graphics	set_comprise
+Legacy	Legacy / Graphics	set_fix
+Legacy	Legacy / Graphics	set_fixed_lut
+Legacy	Legacy / Graphics	set_insert
+Legacy	Legacy / Graphics	set_line_approx
+Legacy	Legacy / Graphics	set_lut_style
+Legacy	Legacy / Graphics	set_pixel
+Legacy	Legacy / Graphics	set_tshape
+Legacy	Legacy / Graphics	slide_image
+Legacy	Legacy / Graphics	write_lut
+Legacy	Legacy / Matching	adapt_template
+Legacy	Legacy / Matching	best_match
+Legacy	Legacy / Matching	best_match_mg
+Legacy	Legacy / Matching	best_match_pre_mg
+Legacy	Legacy / Matching	best_match_rot
+Legacy	Legacy / Matching	best_match_rot_mg
+Legacy	Legacy / Matching	clear_template
+Legacy	Legacy / Matching	create_template
+Legacy	Legacy / Matching	create_template_rot
+Legacy	Legacy / Matching	deserialize_template
+Legacy	Legacy / Matching	fast_match
+Legacy	Legacy / Matching	fast_match_mg
+Legacy	Legacy / Matching	read_template
+Legacy	Legacy / Matching	serialize_template
+Legacy	Legacy / Matching	set_offset_template
+Legacy	Legacy / Matching	set_reference_template
+Legacy	Legacy / Matching	write_template
+Legacy	Legacy / Morphology	closing_golay
+Legacy	Legacy / Morphology	dilation_golay
+Legacy	Legacy / Morphology	dilation_seq
+Legacy	Legacy / Morphology	erosion_golay
+Legacy	Legacy / Morphology	erosion_seq
+Legacy	Legacy / Morphology	fitting
+Legacy	Legacy / Morphology	gen_struct_elements
+Legacy	Legacy / Morphology	golay_elements
+Legacy	Legacy / Morphology	hit_or_miss_golay
+Legacy	Legacy / Morphology	hit_or_miss_seq
+Legacy	Legacy / Morphology	morph_hat
+Legacy	Legacy / Morphology	morph_skeleton
+Legacy	Legacy / Morphology	morph_skiz
+Legacy	Legacy / Morphology	opening_golay
+Legacy	Legacy / Morphology	opening_seg
+Legacy	Legacy / Morphology	thickening
+Legacy	Legacy / Morphology	thickening_golay
+Legacy	Legacy / Morphology	thickening_seq
+Legacy	Legacy / Morphology	thinning
+Legacy	Legacy / Morphology	thinning_golay
+Legacy	Legacy / Morphology	thinning_seq
+Legacy	Legacy / OCR	close_ocr
+Legacy	Legacy / OCR	create_ocr_class_box
+Legacy	Legacy / OCR	create_text_model
+Legacy	Legacy / OCR	deserialize_ocr
+Legacy	Legacy / OCR	do_ocr_multi
+Legacy	Legacy / OCR	do_ocr_single
+Legacy	Legacy / OCR	info_ocr_class_box
+Legacy	Legacy / OCR	ocr_change_char
+Legacy	Legacy / OCR	ocr_get_features
+Legacy	Legacy / OCR	read_ocr
+Legacy	Legacy / OCR	serialize_ocr
+Legacy	Legacy / OCR	testd_ocr_class_box
+Legacy	Legacy / OCR	traind_ocr_class_box
+Legacy	Legacy / OCR	trainf_ocr_class_box
+Legacy	Legacy / OCR	write_ocr
+Legacy	Legacy / Regions	hamming_change_region
+Legacy	Legacy / Segmentation	class_ndim_box
+Legacy	Legacy / Segmentation	expand_line
+Legacy	Legacy / Segmentation	learn_ndim_box
+Legacy	Legacy / Tools	approx_chain
+Legacy	Legacy / Tools	approx_chain_simple
+Legacy	Legacy / Tools	clear_all_bar_code_models
+Legacy	Legacy / Tools	clear_all_barriers
+Legacy	Legacy / Tools	clear_all_calib_data
+Legacy	Legacy / Tools	clear_all_camera_setup_models
+Legacy	Legacy / Tools	clear_all_class_gmm
+Legacy	Legacy / Tools	clear_all_class_knn
+Legacy	Legacy / Tools	clear_all_class_lut
+Legacy	Legacy / Tools	clear_all_class_mlp
+Legacy	Legacy / Tools	clear_all_class_svm
+Legacy	Legacy / Tools	clear_all_class_train_data
+Legacy	Legacy / Tools	clear_all_color_trans_luts
+Legacy	Legacy / Tools	clear_all_component_models
+Legacy	Legacy / Tools	clear_all_conditions
+Legacy	Legacy / Tools	clear_all_data_code_2d_models
+Legacy	Legacy / Tools	clear_all_deformable_models
+Legacy	Legacy / Tools	clear_all_descriptor_models
+Legacy	Legacy / Tools	clear_all_events
+Legacy	Legacy / Tools	clear_all_lexica
+Legacy	Legacy / Tools	clear_all_matrices
+Legacy	Legacy / Tools	clear_all_metrology_models
+Legacy	Legacy / Tools	clear_all_mutexes
+Legacy	Legacy / Tools	clear_all_ncc_models
+Legacy	Legacy / Tools	clear_all_object_model_3d
+Legacy	Legacy / Tools	clear_all_ocr_class_knn
+Legacy	Legacy / Tools	clear_all_ocr_class_mlp
+Legacy	Legacy / Tools	clear_all_ocr_class_svm
+Legacy	Legacy / Tools	clear_all_sample_identifiers
+Legacy	Legacy / Tools	clear_all_scattered_data_interpolators
+Legacy	Legacy / Tools	clear_all_serialized_items
+Legacy	Legacy / Tools	clear_all_shape_model_3d
+Legacy	Legacy / Tools	clear_all_shape_models
+Legacy	Legacy / Tools	clear_all_sheet_of_light_models
+Legacy	Legacy / Tools	clear_all_stereo_models
+Legacy	Legacy / Tools	clear_all_surface_matching_results
+Legacy	Legacy / Tools	clear_all_surface_models
+Legacy	Legacy / Tools	clear_all_templates
+Legacy	Legacy / Tools	clear_all_text_models
+Legacy	Legacy / Tools	clear_all_text_results
+Legacy	Legacy / Tools	clear_all_training_components
+Legacy	Legacy / Tools	clear_all_variation_models
+Legacy	Legacy / Tools	close_all_bg_esti
+Legacy	Legacy / Tools	close_all_class_box
+Legacy	Legacy / Tools	close_all_files
+Legacy	Legacy / Tools	close_all_framegrabbers
+Legacy	Legacy / Tools	close_all_measures
+Legacy	Legacy / Tools	close_all_ocrs
+Legacy	Legacy / Tools	close_all_ocvs
+Legacy	Legacy / Tools	close_all_serials
+Legacy	Legacy / Tools	close_all_sockets
+Legacy	Legacy / Tools	filter_kalman
+Legacy	Legacy / Tools	intersection_ll
+Legacy	Legacy / Tools	partition_lines
+Legacy	Legacy / Tools	read_kalman
+Legacy	Legacy / Tools	select_lines
+Legacy	Legacy / Tools	select_lines_longest
+Legacy	Legacy / Tools	update_kalman
+Legacy	Legacy / XLD	union_straight_contours_histo_xld
+Matching	Matching / Component-Based	clear_component_model
+Matching	Matching / Component-Based	clear_training_components
+Matching	Matching / Component-Based	cluster_model_components
+Matching	Matching / Component-Based	create_component_model
+Matching	Matching / Component-Based	create_trained_component_model
+Matching	Matching / Component-Based	deserialize_component_model
+Matching	Matching / Component-Based	deserialize_training_components
+Matching	Matching / Component-Based	find_component_model
+Matching	Matching / Component-Based	gen_initial_components
+Matching	Matching / Component-Based	get_component_model_params
+Matching	Matching / Component-Based	get_component_model_tree
+Matching	Matching / Component-Based	get_component_relations
+Matching	Matching / Component-Based	get_found_component_model
+Matching	Matching / Component-Based	get_training_components
+Matching	Matching / Component-Based	inspect_clustered_components
+Matching	Matching / Component-Based	modify_component_relations
+Matching	Matching / Component-Based	read_component_model
+Matching	Matching / Component-Based	read_training_components
+Matching	Matching / Component-Based	serialize_component_model
+Matching	Matching / Component-Based	serialize_training_components
+Matching	Matching / Component-Based	train_model_components
+Matching	Matching / Component-Based	write_component_model
+Matching	Matching / Component-Based	write_training_components
+Matching	Matching / Correlation-Based	deserialize_ncc_model
+Matching	Matching / Correlation-Based	determine_ncc_model_params
+Matching	Matching / Correlation-Based	get_ncc_model_region
+Matching	Matching / Correlation-Based	read_ncc_model
+Matching	Matching / Correlation-Based	serialize_ncc_model
+Matching	Matching / Correlation-Based	set_ncc_model_param
+Matching	Matching / Correlation-Based	write_ncc_model
+Matching	Matching / Deformable	create_local_deformable_model
+Matching	Matching / Deformable	create_local_deformable_model_xld
+Matching	Matching / Deformable	create_planar_calib_deformable_model_xld
+Matching	Matching / Deformable	create_planar_uncalib_deformable_model_xld
+Matching	Matching / Deformable	deserialize_deformable_model
+Matching	Matching / Deformable	determine_deformable_model_params
+Matching	Matching / Deformable	find_local_deformable_model
+Matching	Matching / Deformable	get_deformable_model_contours
+Matching	Matching / Deformable	get_deformable_model_params
+Matching	Matching / Deformable	read_deformable_model
+Matching	Matching / Deformable	serialize_deformable_model
+Matching	Matching / Deformable	set_deformable_model_param
+Matching	Matching / Deformable	set_local_deformable_model_metric
+Matching	Matching / Deformable	set_planar_calib_deformable_model_metric
+Matching	Matching / Deformable	set_planar_uncalib_deformable_model_metric
+Matching	Matching / Deformable	write_deformable_model
+Matching	Matching / Descriptor-Based	clear_descriptor_model
+Matching	Matching / Descriptor-Based	create_calib_descriptor_model
+Matching	Matching / Descriptor-Based	create_uncalib_descriptor_model
+Matching	Matching / Descriptor-Based	deserialize_descriptor_model
+Matching	Matching / Descriptor-Based	find_calib_descriptor_model
+Matching	Matching / Descriptor-Based	find_uncalib_descriptor_model
+Matching	Matching / Descriptor-Based	get_descriptor_model_origin
+Matching	Matching / Descriptor-Based	get_descriptor_model_params
+Matching	Matching / Descriptor-Based	get_descriptor_model_points
+Matching	Matching / Descriptor-Based	get_descriptor_model_results
+Matching	Matching / Descriptor-Based	read_descriptor_model
+Matching	Matching / Descriptor-Based	serialize_descriptor_model
+Matching	Matching / Descriptor-Based	set_descriptor_model_origin
+Matching	Matching / Descriptor-Based	write_descriptor_model
+Matching	Matching / Shape-Based	create_aniso_shape_model_xld
+Matching	Matching / Shape-Based	create_scaled_shape_model_xld
+Matching	Matching / Shape-Based	create_shape_model_xld
+Matching	Matching / Shape-Based	deserialize_shape_model
+Matching	Matching / Shape-Based	determine_shape_model_params
+Matching	Matching / Shape-Based	get_shape_model_clutter
+Matching	Matching / Shape-Based	get_shape_model_contours
+Matching	Matching / Shape-Based	inspect_shape_model
+Matching	Matching / Shape-Based	read_shape_model
+Matching	Matching / Shape-Based	serialize_shape_model
+Matching	Matching / Shape-Based	set_shape_model_clutter
+Matching	Matching / Shape-Based	set_shape_model_metric
+Matching	Matching / Shape-Based	set_shape_model_param
+Matching	Matching / Shape-Based	write_shape_model
+Matrix	Matrix / Access	get_diagonal_matrix
+Matrix	Matrix / Access	get_full_matrix
+Matrix	Matrix / Access	get_sub_matrix
+Matrix	Matrix / Access	get_value_matrix
+Matrix	Matrix / Access	set_diagonal_matrix
+Matrix	Matrix / Access	set_full_matrix
+Matrix	Matrix / Access	set_sub_matrix
+Matrix	Matrix / Access	set_value_matrix
+Matrix	Matrix / Arithmetic	abs_matrix
+Matrix	Matrix / Arithmetic	abs_matrix_mod
+Matrix	Matrix / Arithmetic	add_matrix
+Matrix	Matrix / Arithmetic	add_matrix_mod
+Matrix	Matrix / Arithmetic	div_element_matrix
+Matrix	Matrix / Arithmetic	div_element_matrix_mod
+Matrix	Matrix / Arithmetic	invert_matrix
+Matrix	Matrix / Arithmetic	invert_matrix_mod
+Matrix	Matrix / Arithmetic	mult_element_matrix
+Matrix	Matrix / Arithmetic	mult_element_matrix_mod
+Matrix	Matrix / Arithmetic	mult_matrix
+Matrix	Matrix / Arithmetic	mult_matrix_mod
+Matrix	Matrix / Arithmetic	pow_element_matrix
+Matrix	Matrix / Arithmetic	pow_element_matrix_mod
+Matrix	Matrix / Arithmetic	pow_matrix
+Matrix	Matrix / Arithmetic	pow_matrix_mod
+Matrix	Matrix / Arithmetic	pow_scalar_element_matrix
+Matrix	Matrix / Arithmetic	pow_scalar_element_matrix_mod
+Matrix	Matrix / Arithmetic	scale_matrix
+Matrix	Matrix / Arithmetic	scale_matrix_mod
+Matrix	Matrix / Arithmetic	solve_matrix
+Matrix	Matrix / Arithmetic	sqrt_matrix
+Matrix	Matrix / Arithmetic	sqrt_matrix_mod
+Matrix	Matrix / Arithmetic	sub_matrix
+Matrix	Matrix / Arithmetic	sub_matrix_mod
+Matrix	Matrix / Arithmetic	transpose_matrix
+Matrix	Matrix / Arithmetic	transpose_matrix_mod
+Matrix	Matrix / Creation	clear_matrix
+Matrix	Matrix / Creation	copy_matrix
+Matrix	Matrix / Creation	create_matrix
+Matrix	Matrix / Creation	repeat_matrix
+Matrix	Matrix / Decomposition	decompose_matrix
+Matrix	Matrix / Decomposition	orthogonal_decompose_matrix
+Matrix	Matrix / Decomposition	svd_matrix
+Matrix	Matrix / Eigenvalues	eigenvalues_general_matrix
+Matrix	Matrix / Eigenvalues	eigenvalues_symmetric_matrix
+Matrix	Matrix / Eigenvalues	generalized_eigenvalues_general_matrix
+Matrix	Matrix / Eigenvalues	generalized_eigenvalues_symmetric_matrix
+Matrix	Matrix / Features	determinant_matrix
+Matrix	Matrix / Features	get_size_matrix
+Matrix	Matrix / Features	max_matrix
+Matrix	Matrix / Features	mean_matrix
+Matrix	Matrix / Features	min_matrix
+Matrix	Matrix / Features	norm_matrix
+Matrix	Matrix / Features	sum_matrix
+Matrix	Matrix / File	deserialize_matrix
+Matrix	Matrix / File	read_matrix
+Matrix	Matrix / File	serialize_matrix
+Matrix	Matrix / File	write_matrix
+Morphology	Morphology / Gray Values	gen_disc_se
+Morphology	Morphology / Region	pruning
+OCR	OCR / Convolutional Neural Networks	clear_ocr_class_cnn
+OCR	OCR / Convolutional Neural Networks	deserialize_ocr_class_cnn
+OCR	OCR / Convolutional Neural Networks	do_ocr_multi_class_cnn
+OCR	OCR / Convolutional Neural Networks	do_ocr_single_class_cnn
+OCR	OCR / Convolutional Neural Networks	do_ocr_word_cnn
+OCR	OCR / Convolutional Neural Networks	get_params_ocr_class_cnn
+OCR	OCR / Convolutional Neural Networks	query_params_ocr_class_cnn
+OCR	OCR / Convolutional Neural Networks	read_ocr_class_cnn
+OCR	OCR / Convolutional Neural Networks	serialize_ocr_class_cnn
+OCR	OCR / Deep OCR	apply_deep_ocr
+OCR	OCR / Deep OCR	create_deep_ocr
+OCR	OCR / Deep OCR	get_deep_ocr_param
+OCR	OCR / Deep OCR	read_deep_ocr
+OCR	OCR / Deep OCR	set_deep_ocr_param
+OCR	OCR / Deep OCR	write_deep_ocr
+OCR	OCR / K-Nearest Neighbors	clear_ocr_class_knn
+OCR	OCR / K-Nearest Neighbors	create_ocr_class_knn
+OCR	OCR / K-Nearest Neighbors	deserialize_ocr_class_knn
+OCR	OCR / K-Nearest Neighbors	do_ocr_multi_class_knn
+OCR	OCR / K-Nearest Neighbors	do_ocr_single_class_knn
+OCR	OCR / K-Nearest Neighbors	do_ocr_word_knn
+OCR	OCR / K-Nearest Neighbors	get_features_ocr_class_knn
+OCR	OCR / K-Nearest Neighbors	get_params_ocr_class_knn
+OCR	OCR / K-Nearest Neighbors	read_ocr_class_knn
+OCR	OCR / K-Nearest Neighbors	select_feature_set_trainf_knn
+OCR	OCR / K-Nearest Neighbors	serialize_ocr_class_knn
+OCR	OCR / K-Nearest Neighbors	trainf_ocr_class_knn
+OCR	OCR / K-Nearest Neighbors	write_ocr_class_knn
+OCR	OCR / Lexica	clear_lexicon
+OCR	OCR / Lexica	create_lexicon
+OCR	OCR / Lexica	import_lexicon
+OCR	OCR / Lexica	inspect_lexicon
+OCR	OCR / Lexica	lookup_lexicon
+OCR	OCR / Lexica	suggest_lexicon
+OCR	OCR / Neural Nets	clear_ocr_class_mlp
+OCR	OCR / Neural Nets	create_ocr_class_mlp
+OCR	OCR / Neural Nets	deserialize_ocr_class_mlp
+OCR	OCR / Neural Nets	do_ocr_multi_class_mlp
+OCR	OCR / Neural Nets	do_ocr_single_class_mlp
+OCR	OCR / Neural Nets	do_ocr_word_mlp
+OCR	OCR / Neural Nets	get_features_ocr_class_mlp
+OCR	OCR / Neural Nets	get_params_ocr_class_mlp
+OCR	OCR / Neural Nets	get_prep_info_ocr_class_mlp
+OCR	OCR / Neural Nets	get_regularization_params_ocr_class_mlp
+OCR	OCR / Neural Nets	get_rejection_params_ocr_class_mlp
+OCR	OCR / Neural Nets	read_ocr_class_mlp
+OCR	OCR / Neural Nets	select_feature_set_trainf_mlp
+OCR	OCR / Neural Nets	select_feature_set_trainf_mlp_protected
+OCR	OCR / Neural Nets	serialize_ocr_class_mlp
+OCR	OCR / Neural Nets	set_regularization_params_ocr_class_mlp
+OCR	OCR / Neural Nets	set_rejection_params_ocr_class_mlp
+OCR	OCR / Neural Nets	trainf_ocr_class_mlp
+OCR	OCR / Neural Nets	trainf_ocr_class_mlp_protected
+OCR	OCR / Neural Nets	write_ocr_class_mlp
+OCR	OCR / Segmentation	clear_text_model
+OCR	OCR / Segmentation	clear_text_result
+OCR	OCR / Segmentation	create_text_model_reader
+OCR	OCR / Segmentation	find_text
+OCR	OCR / Segmentation	get_text_model_param
+OCR	OCR / Segmentation	get_text_object
+OCR	OCR / Segmentation	get_text_result
+OCR	OCR / Segmentation	segment_characters
+OCR	OCR / Segmentation	select_characters
+OCR	OCR / Segmentation	set_text_model_param
+OCR	OCR / Segmentation	text_line_orientation
+OCR	OCR / Segmentation	text_line_slant
+OCR	OCR / Support Vector Machines	clear_ocr_class_svm
+OCR	OCR / Support Vector Machines	create_ocr_class_svm
+OCR	OCR / Support Vector Machines	deserialize_ocr_class_svm
+OCR	OCR / Support Vector Machines	do_ocr_multi_class_svm
+OCR	OCR / Support Vector Machines	do_ocr_single_class_svm
+OCR	OCR / Support Vector Machines	do_ocr_word_svm
+OCR	OCR / Support Vector Machines	get_features_ocr_class_svm
+OCR	OCR / Support Vector Machines	get_params_ocr_class_svm
+OCR	OCR / Support Vector Machines	get_prep_info_ocr_class_svm
+OCR	OCR / Support Vector Machines	get_support_vector_num_ocr_class_svm
+OCR	OCR / Support Vector Machines	get_support_vector_ocr_class_svm
+OCR	OCR / Support Vector Machines	read_ocr_class_svm
+OCR	OCR / Support Vector Machines	reduce_ocr_class_svm
+OCR	OCR / Support Vector Machines	select_feature_set_trainf_svm
+OCR	OCR / Support Vector Machines	select_feature_set_trainf_svm_protected
+OCR	OCR / Support Vector Machines	serialize_ocr_class_svm
+OCR	OCR / Support Vector Machines	trainf_ocr_class_svm
+OCR	OCR / Support Vector Machines	trainf_ocr_class_svm_protected
+OCR	OCR / Support Vector Machines	write_ocr_class_svm
+OCR	OCR / Training Files	append_ocr_trainf
+OCR	OCR / Training Files	concat_ocr_trainf
+OCR	OCR / Training Files	protect_ocr_trainf
+OCR	OCR / Training Files	read_ocr_trainf
+OCR	OCR / Training Files	read_ocr_trainf_names
+OCR	OCR / Training Files	read_ocr_trainf_names_protected
+OCR	OCR / Training Files	read_ocr_trainf_select
+OCR	OCR / Training Files	write_ocr_trainf
+OCR	OCR / Training Files	write_ocr_trainf_image
+Object	Object / Information	compare_obj
+Object	Object / Information	count_obj
+Object	Object / Information	get_channel_info
+Object	Object / Information	get_obj_class
+Object	Object / Information	test_equal_obj
+Object	Object / Manipulation	clear_obj
+Object	Object / Manipulation	concat_obj
+Object	Object / Manipulation	copy_obj
+Object	Object / Manipulation	gen_empty_obj
+Object	Object / Manipulation	insert_obj
+Object	Object / Manipulation	integer_to_obj
+Object	Object / Manipulation	obj_diff
+Object	Object / Manipulation	obj_to_integer
+Object	Object / Manipulation	remove_obj
+Object	Object / Manipulation	replace_obj
+Object	Object / Manipulation	select_obj
+Regions	Regions / Creation	gen_ellipse_sector
+Regions	Regions / Creation	gen_random_region
+Regions	Regions / Creation	gen_random_regions
+Regions	Regions / Creation	gen_region_histo
+Regions	Regions / Features	get_region_thickness
+Regions	Regions / Geometric Transformations	polar_trans_region
+Regions	Regions / Geometric Transformations	polar_trans_region_inv
+Regions	Regions / Geometric Transformations	projective_trans_region
+Regions	Regions / Transformations	background_seg
+Regions	Regions / Transformations	closest_point_transform
+Regions	Regions / Transformations	merge_regions_line_scan
+Regions	Regions / Transformations	partition_dynamic
+Segmentation	Segmentation / Classification	add_samples_image_class_gmm
+Segmentation	Segmentation / Classification	add_samples_image_class_knn
+Segmentation	Segmentation / Classification	add_samples_image_class_mlp
+Segmentation	Segmentation / Classification	add_samples_image_class_svm
+Segmentation	Segmentation / Classification	class_2dim_sup
+Segmentation	Segmentation / Classification	class_2dim_unsup
+Segmentation	Segmentation / Classification	class_ndim_norm
+Segmentation	Segmentation / Classification	classify_image_class_gmm
+Segmentation	Segmentation / Classification	classify_image_class_knn
+Segmentation	Segmentation / Classification	classify_image_class_lut
+Segmentation	Segmentation / Classification	classify_image_class_mlp
+Segmentation	Segmentation / Classification	classify_image_class_svm
+Segmentation	Segmentation / Classification	learn_ndim_norm
+Segmentation	Segmentation / Edges	detect_edge_segments
+Segmentation	Segmentation / Edges	nonmax_suppression_amp
+Segmentation	Segmentation / Edges	nonmax_suppression_dir
+Segmentation	Segmentation / Maximally Stable Extremal Regions	segment_image_mser
+Segmentation	Segmentation / Region Growing	expand_gray
+Segmentation	Segmentation / Region Growing	expand_gray_ref
+Segmentation	Segmentation / Region Growing	regiongrowing
+Segmentation	Segmentation / Region Growing	regiongrowing_mean
+Segmentation	Segmentation / Region Growing	regiongrowing_n
+Segmentation	Segmentation / Threshold	zero_crossing_sub_pix
+Segmentation	Segmentation / Topography	critical_points_sub_pix
+Segmentation	Segmentation / Topography	pouring
+Segmentation	Segmentation / Topography	saddle_points_sub_pix
+Segmentation	Segmentation / Topography	watersheds
+Segmentation	Segmentation / Topography	watersheds_marker
+Segmentation	Segmentation / Topography	watersheds_threshold
+System	System / Compute Devices	activate_compute_device
+System	System / Compute Devices	deactivate_all_compute_devices
+System	System / Compute Devices	deactivate_compute_device
+System	System / Compute Devices	get_compute_device_info
+System	System / Compute Devices	get_compute_device_param
+System	System / Compute Devices	init_compute_device
+System	System / Compute Devices	open_compute_device
+System	System / Compute Devices	query_available_compute_devices
+System	System / Compute Devices	release_all_compute_devices
+System	System / Compute Devices	release_compute_device
+System	System / Compute Devices	set_compute_device_param
+System	System / Database	count_relation
+System	System / Database	get_modules
+System	System / Database	reset_obj_db
+System	System / Error Handling	get_check
+System	System / Error Handling	get_error_text
+System	System / Error Handling	get_extended_error_info
+System	System / Error Handling	get_spy
+System	System / Error Handling	query_spy
+System	System / Error Handling	set_check
+System	System / Error Handling	set_spy
+System	System / I / O Devices	close_io_channel
+System	System / I / O Devices	close_io_device
+System	System / I / O Devices	control_io_channel
+System	System / I / O Devices	control_io_device
+System	System / I / O Devices	control_io_interface
+System	System / I / O Devices	get_io_channel_param
+System	System / I / O Devices	get_io_device_param
+System	System / I / O Devices	open_io_channel
+System	System / I / O Devices	open_io_device
+System	System / I / O Devices	query_io_device
+System	System / I / O Devices	query_io_interface
+System	System / I / O Devices	read_io_channel
+System	System / I / O Devices	set_io_channel_param
+System	System / I / O Devices	set_io_device_param
+System	System / I / O Devices	write_io_channel
+System	System / Information	get_chapter_info
+System	System / Information	get_keywords
+System	System / Information	get_operator_info
+System	System / Information	get_operator_name
+System	System / Information	get_param_info
+System	System / Information	get_param_names
+System	System / Information	get_param_num
+System	System / Information	get_param_types
+System	System / Information	query_operator_info
+System	System / Information	query_param_info
+System	System / Information	search_operator
+System	System / Multithreading	broadcast_condition
+System	System / Multithreading	clear_barrier
+System	System / Multithreading	clear_condition
+System	System / Multithreading	clear_event
+System	System / Multithreading	clear_message
+System	System / Multithreading	clear_message_queue
+System	System / Multithreading	clear_mutex
+System	System / Multithreading	create_barrier
+System	System / Multithreading	create_condition
+System	System / Multithreading	create_event
+System	System / Multithreading	create_message
+System	System / Multithreading	create_message_queue
+System	System / Multithreading	create_mutex
+System	System / Multithreading	dequeue_message
+System	System / Multithreading	enqueue_message
+System	System / Multithreading	get_current_hthread_id
+System	System / Multithreading	get_message_obj
+System	System / Multithreading	get_message_param
+System	System / Multithreading	get_message_queue_param
+System	System / Multithreading	get_message_tuple
+System	System / Multithreading	get_threading_attrib
+System	System / Multithreading	interrupt_operator
+System	System / Multithreading	lock_mutex
+System	System / Multithreading	read_message
+System	System / Multithreading	set_message_obj
+System	System / Multithreading	set_message_param
+System	System / Multithreading	set_message_queue_param
+System	System / Multithreading	set_message_tuple
+System	System / Multithreading	signal_condition
+System	System / Multithreading	signal_event
+System	System / Multithreading	timed_wait_condition
+System	System / Multithreading	try_lock_mutex
+System	System / Multithreading	try_wait_event
+System	System / Multithreading	unlock_mutex
+System	System / Multithreading	wait_barrier
+System	System / Multithreading	wait_condition
+System	System / Multithreading	wait_event
+System	System / Multithreading	write_message
+System	System / Operating System	count_seconds
+System	System / Operating System	get_system_time
+System	System / Operating System	system_call
+System	System / Operating System	wait_seconds
+System	System / Parallelization	get_aop_info
+System	System / Parallelization	optimize_aop
+System	System / Parallelization	query_aop_info
+System	System / Parallelization	read_aop_knowledge
+System	System / Parallelization	set_aop_info
+System	System / Parallelization	write_aop_knowledge
+System	System / Parameters	get_system
+System	System / Parameters	get_system_info
+System	System / Parameters	set_operator_timeout
+System	System / Parameters	set_system
+System	System / Serial	clear_serial
+System	System / Serial	close_serial
+System	System / Serial	get_serial_param
+System	System / Serial	open_serial
+System	System / Serial	read_serial
+System	System / Serial	set_serial_param
+System	System / Serial	write_serial
+System	System / Serialized Item	clear_serialized_item
+System	System / Serialized Item	create_serialized_item_ptr
+System	System / Serialized Item	fread_serialized_item
+System	System / Serialized Item	fwrite_serialized_item
+System	System / Serialized Item	get_serialized_item_ptr
+System	System / Sockets	close_socket
+System	System / Sockets	get_next_socket_data_type
+System	System / Sockets	get_socket_descriptor
+System	System / Sockets	get_socket_param
+System	System / Sockets	open_socket_accept
+System	System / Sockets	open_socket_connect
+System	System / Sockets	receive_data
+System	System / Sockets	receive_image
+System	System / Sockets	receive_region
+System	System / Sockets	receive_serialized_item
+System	System / Sockets	receive_tuple
+System	System / Sockets	receive_xld
+System	System / Sockets	send_data
+System	System / Sockets	send_image
+System	System / Sockets	send_region
+System	System / Sockets	send_serialized_item
+System	System / Sockets	send_tuple
+System	System / Sockets	send_xld
+System	System / Sockets	set_socket_param
+System	System / Sockets	socket_accept_connect
+Tools	Tools / Background Estimator	close_bg_esti
+Tools	Tools / Background Estimator	create_bg_esti
+Tools	Tools / Background Estimator	get_bg_esti_params
+Tools	Tools / Background Estimator	give_bg_esti
+Tools	Tools / Background Estimator	run_bg_esti
+Tools	Tools / Background Estimator	set_bg_esti_params
+Tools	Tools / Background Estimator	update_bg_esti
+Tools	Tools / Function	abs_funct_1d
+Tools	Tools / Function	compose_funct_1d
+Tools	Tools / Function	create_funct_1d_array
+Tools	Tools / Function	create_funct_1d_pairs
+Tools	Tools / Function	derivate_funct_1d
+Tools	Tools / Function	distance_funct_1d
+Tools	Tools / Function	funct_1d_to_pairs
+Tools	Tools / Function	get_pair_funct_1d
+Tools	Tools / Function	get_y_value_funct_1d
+Tools	Tools / Function	integrate_funct_1d
+Tools	Tools / Function	invert_funct_1d
+Tools	Tools / Function	local_min_max_funct_1d
+Tools	Tools / Function	match_funct_1d_trans
+Tools	Tools / Function	negate_funct_1d
+Tools	Tools / Function	num_points_funct_1d
+Tools	Tools / Function	read_funct_1d
+Tools	Tools / Function	sample_funct_1d
+Tools	Tools / Function	scale_y_funct_1d
+Tools	Tools / Function	smooth_funct_1d_gauss
+Tools	Tools / Function	smooth_funct_1d_mean
+Tools	Tools / Function	transform_funct_1d
+Tools	Tools / Function	write_funct_1d
+Tools	Tools / Function	x_range_funct_1d
+Tools	Tools / Function	y_range_funct_1d
+Tools	Tools / Function	zero_crossings_funct_1d
+Tools	Tools / Geometry	apply_distance_transform_xld
+Tools	Tools / Geometry	clear_distance_transform_xld
+Tools	Tools / Geometry	create_distance_transform_xld
+Tools	Tools / Geometry	deserialize_distance_transform_xld
+Tools	Tools / Geometry	distance_cc
+Tools	Tools / Geometry	distance_cc_min
+Tools	Tools / Geometry	distance_cc_min_points
+Tools	Tools / Geometry	distance_contours_xld
+Tools	Tools / Geometry	get_distance_transform_xld_contour
+Tools	Tools / Geometry	get_distance_transform_xld_param
+Tools	Tools / Geometry	intersection_contours_xld
+Tools	Tools / Geometry	read_distance_transform_xld
+Tools	Tools / Geometry	serialize_distance_transform_xld
+Tools	Tools / Geometry	set_distance_transform_xld_param
+Tools	Tools / Geometry	write_distance_transform_xld
+Tools	Tools / Grid Rectification	connect_grid_points
+Tools	Tools / Grid Rectification	create_rectification_grid
+Tools	Tools / Grid Rectification	find_rectification_grid
+Tools	Tools / Grid Rectification	gen_arbitrary_distortion_map
+Tools	Tools / Grid Rectification	gen_grid_rectification_map
+Tools	Tools / Hough	hough_circle_trans
+Tools	Tools / Hough	hough_circles
+Tools	Tools / Hough	hough_line_trans
+Tools	Tools / Hough	hough_line_trans_dir
+Tools	Tools / Hough	hough_lines
+Tools	Tools / Hough	hough_lines_dir
+Tools	Tools / Hough	select_matching_lines
+Tools	Tools / Interpolation	clear_scattered_data_interpolator
+Tools	Tools / Interpolation	create_scattered_data_interpolator
+Tools	Tools / Interpolation	interpolate_scattered_data
+Tools	Tools / Interpolation	interpolate_scattered_data_image
+Tools	Tools / Interpolation	interpolate_scattered_data_points_to_image
+Tools	Tools / Mosaicking	adjust_mosaic_images
+Tools	Tools / Mosaicking	bundle_adjust_mosaic
+Tools	Tools / Mosaicking	gen_bundle_adjusted_mosaic
+Tools	Tools / Mosaicking	gen_cube_map_mosaic
+Tools	Tools / Mosaicking	gen_projective_mosaic
+Tools	Tools / Mosaicking	gen_spherical_mosaic
+Tools	Tools / Mosaicking	proj_match_points_distortion_ransac
+Tools	Tools / Mosaicking	proj_match_points_distortion_ransac_guided
+Tools	Tools / Mosaicking	proj_match_points_ransac
+Tools	Tools / Mosaicking	proj_match_points_ransac_guided
+Transformations	Transformations / 2D Transformations	deserialize_hom_mat2d
+Transformations	Transformations / 2D Transformations	hom_vector_to_proj_hom_mat2d
+Transformations	Transformations / 2D Transformations	point_line_to_hom_mat2d
+Transformations	Transformations / 2D Transformations	serialize_hom_mat2d
+Transformations	Transformations / 2D Transformations	vector_field_to_hom_mat2d
+Transformations	Transformations / 2D Transformations	vector_to_aniso
+Transformations	Transformations / 2D Transformations	vector_to_proj_hom_mat2d_distortion
+Transformations	Transformations / 3D Transformations	affine_trans_point_3d
+Transformations	Transformations / 3D Transformations	deserialize_hom_mat3d
+Transformations	Transformations / 3D Transformations	hom_mat3d_compose
+Transformations	Transformations / 3D Transformations	hom_mat3d_determinant
+Transformations	Transformations / 3D Transformations	hom_mat3d_identity
+Transformations	Transformations / 3D Transformations	hom_mat3d_invert
+Transformations	Transformations / 3D Transformations	hom_mat3d_rotate
+Transformations	Transformations / 3D Transformations	hom_mat3d_rotate_local
+Transformations	Transformations / 3D Transformations	hom_mat3d_scale
+Transformations	Transformations / 3D Transformations	hom_mat3d_scale_local
+Transformations	Transformations / 3D Transformations	hom_mat3d_to_pose
+Transformations	Transformations / 3D Transformations	hom_mat3d_translate
+Transformations	Transformations / 3D Transformations	hom_mat3d_translate_local
+Transformations	Transformations / 3D Transformations	hom_mat3d_transpose
+Transformations	Transformations / 3D Transformations	pose_to_hom_mat3d
+Transformations	Transformations / 3D Transformations	projective_trans_hom_point_3d
+Transformations	Transformations / 3D Transformations	projective_trans_point_3d
+Transformations	Transformations / 3D Transformations	serialize_hom_mat3d
+Transformations	Transformations / 3D Transformations	vector_to_hom_mat3d
+Transformations	Transformations / Dual Quaternions	deserialize_dual_quat
+Transformations	Transformations / Dual Quaternions	dual_quat_compose
+Transformations	Transformations / Dual Quaternions	dual_quat_conjugate
+Transformations	Transformations / Dual Quaternions	dual_quat_interpolate
+Transformations	Transformations / Dual Quaternions	dual_quat_normalize
+Transformations	Transformations / Dual Quaternions	dual_quat_to_hom_mat3d
+Transformations	Transformations / Dual Quaternions	dual_quat_to_screw
+Transformations	Transformations / Dual Quaternions	dual_quat_trans_line_3d
+Transformations	Transformations / Dual Quaternions	screw_to_dual_quat
+Transformations	Transformations / Dual Quaternions	serialize_dual_quat
+Transformations	Transformations / Misc	convert_point_3d_cart_to_spher
+Transformations	Transformations / Misc	convert_point_3d_spher_to_cart
+Transformations	Transformations / Poses	convert_pose_type
+Transformations	Transformations / Poses	create_pose
+Transformations	Transformations / Poses	deserialize_pose
+Transformations	Transformations / Poses	dual_quat_to_pose
+Transformations	Transformations / Poses	get_circle_pose
+Transformations	Transformations / Poses	get_pose_type
+Transformations	Transformations / Poses	get_rectangle_pose
+Transformations	Transformations / Poses	pose_average
+Transformations	Transformations / Poses	pose_compose
+Transformations	Transformations / Poses	pose_invert
+Transformations	Transformations / Poses	pose_to_dual_quat
+Transformations	Transformations / Poses	pose_to_quat
+Transformations	Transformations / Poses	proj_hom_mat2d_to_pose
+Transformations	Transformations / Poses	quat_to_pose
+Transformations	Transformations / Poses	read_pose
+Transformations	Transformations / Poses	serialize_pose
+Transformations	Transformations / Poses	set_origin_pose
+Transformations	Transformations / Poses	vector_to_pose
+Transformations	Transformations / Poses	write_pose
+Transformations	Transformations / Quaternions	axis_angle_to_quat
+Transformations	Transformations / Quaternions	deserialize_quat
+Transformations	Transformations / Quaternions	quat_compose
+Transformations	Transformations / Quaternions	quat_conjugate
+Transformations	Transformations / Quaternions	quat_interpolate
+Transformations	Transformations / Quaternions	quat_normalize
+Transformations	Transformations / Quaternions	quat_rotate_point_3d
+Transformations	Transformations / Quaternions	quat_to_hom_mat3d
+Transformations	Transformations / Quaternions	serialize_quat
+Tuple	Tuple / Arithmetic	tuple_abs
+Tuple	Tuple / Arithmetic	tuple_acos
+Tuple	Tuple / Arithmetic	tuple_acosh
+Tuple	Tuple / Arithmetic	tuple_add
+Tuple	Tuple / Arithmetic	tuple_asin
+Tuple	Tuple / Arithmetic	tuple_asinh
+Tuple	Tuple / Arithmetic	tuple_atan
+Tuple	Tuple / Arithmetic	tuple_atan2
+Tuple	Tuple / Arithmetic	tuple_atanh
+Tuple	Tuple / Arithmetic	tuple_cbrt
+Tuple	Tuple / Arithmetic	tuple_ceil
+Tuple	Tuple / Arithmetic	tuple_cos
+Tuple	Tuple / Arithmetic	tuple_cosh
+Tuple	Tuple / Arithmetic	tuple_cumul
+Tuple	Tuple / Arithmetic	tuple_deg
+Tuple	Tuple / Arithmetic	tuple_div
+Tuple	Tuple / Arithmetic	tuple_erf
+Tuple	Tuple / Arithmetic	tuple_erfc
+Tuple	Tuple / Arithmetic	tuple_exp
+Tuple	Tuple / Arithmetic	tuple_exp10
+Tuple	Tuple / Arithmetic	tuple_exp2
+Tuple	Tuple / Arithmetic	tuple_fabs
+Tuple	Tuple / Arithmetic	tuple_floor
+Tuple	Tuple / Arithmetic	tuple_fmod
+Tuple	Tuple / Arithmetic	tuple_hypot
+Tuple	Tuple / Arithmetic	tuple_ldexp
+Tuple	Tuple / Arithmetic	tuple_lgamma
+Tuple	Tuple / Arithmetic	tuple_log
+Tuple	Tuple / Arithmetic	tuple_log10
+Tuple	Tuple / Arithmetic	tuple_log2
+Tuple	Tuple / Arithmetic	tuple_max2
+Tuple	Tuple / Arithmetic	tuple_min2
+Tuple	Tuple / Arithmetic	tuple_mod
+Tuple	Tuple / Arithmetic	tuple_mult
+Tuple	Tuple / Arithmetic	tuple_neg
+Tuple	Tuple / Arithmetic	tuple_pow
+Tuple	Tuple / Arithmetic	tuple_rad
+Tuple	Tuple / Arithmetic	tuple_sgn
+Tuple	Tuple / Arithmetic	tuple_sin
+Tuple	Tuple / Arithmetic	tuple_sinh
+Tuple	Tuple / Arithmetic	tuple_sqrt
+Tuple	Tuple / Arithmetic	tuple_sub
+Tuple	Tuple / Arithmetic	tuple_tan
+Tuple	Tuple / Arithmetic	tuple_tanh
+Tuple	Tuple / Arithmetic	tuple_tgamma
+Tuple	Tuple / Bit Operations	tuple_band
+Tuple	Tuple / Bit Operations	tuple_bnot
+Tuple	Tuple / Bit Operations	tuple_bor
+Tuple	Tuple / Bit Operations	tuple_bxor
+Tuple	Tuple / Bit Operations	tuple_lsh
+Tuple	Tuple / Bit Operations	tuple_rsh
+Tuple	Tuple / Comparison	tuple_equal
+Tuple	Tuple / Comparison	tuple_equal_elem
+Tuple	Tuple / Comparison	tuple_greater
+Tuple	Tuple / Comparison	tuple_greater_elem
+Tuple	Tuple / Comparison	tuple_greater_equal
+Tuple	Tuple / Comparison	tuple_greater_equal_elem
+Tuple	Tuple / Comparison	tuple_less
+Tuple	Tuple / Comparison	tuple_less_elem
+Tuple	Tuple / Comparison	tuple_less_equal
+Tuple	Tuple / Comparison	tuple_less_equal_elem
+Tuple	Tuple / Comparison	tuple_not_equal
+Tuple	Tuple / Comparison	tuple_not_equal_elem
+Tuple	Tuple / Conversion	handle_to_integer
+Tuple	Tuple / Conversion	integer_to_handle
+Tuple	Tuple / Conversion	tuple_chr
+Tuple	Tuple / Conversion	tuple_chrt
+Tuple	Tuple / Conversion	tuple_int
+Tuple	Tuple / Conversion	tuple_is_number
+Tuple	Tuple / Conversion	tuple_number
+Tuple	Tuple / Conversion	tuple_ord
+Tuple	Tuple / Conversion	tuple_ords
+Tuple	Tuple / Conversion	tuple_real
+Tuple	Tuple / Conversion	tuple_round
+Tuple	Tuple / Conversion	tuple_string
+Tuple	Tuple / Creation	clear_handle
+Tuple	Tuple / Creation	tuple_concat
+Tuple	Tuple / Creation	tuple_gen_const
+Tuple	Tuple / Creation	tuple_gen_sequence
+Tuple	Tuple / Creation	tuple_rand
+Tuple	Tuple / Data Containers	copy_dict
+Tuple	Tuple / Data Containers	create_dict
+Tuple	Tuple / Data Containers	get_dict_object
+Tuple	Tuple / Data Containers	get_dict_param
+Tuple	Tuple / Data Containers	get_dict_tuple
+Tuple	Tuple / Data Containers	read_dict
+Tuple	Tuple / Data Containers	remove_dict_key
+Tuple	Tuple / Data Containers	set_dict_object
+Tuple	Tuple / Data Containers	set_dict_tuple
+Tuple	Tuple / Data Containers	write_dict
+Tuple	Tuple / Element Order	tuple_inverse
+Tuple	Tuple / Element Order	tuple_sort
+Tuple	Tuple / Element Order	tuple_sort_index
+Tuple	Tuple / Features	get_handle_object
+Tuple	Tuple / Features	get_handle_param
+Tuple	Tuple / Features	get_handle_tuple
+Tuple	Tuple / Features	tuple_deviation
+Tuple	Tuple / Features	tuple_histo_range
+Tuple	Tuple / Features	tuple_length
+Tuple	Tuple / Features	tuple_max
+Tuple	Tuple / Features	tuple_mean
+Tuple	Tuple / Features	tuple_median
+Tuple	Tuple / Features	tuple_min
+Tuple	Tuple / Features	tuple_sum
+Tuple	Tuple / Logical Operations	tuple_and
+Tuple	Tuple / Logical Operations	tuple_not
+Tuple	Tuple / Logical Operations	tuple_or
+Tuple	Tuple / Logical Operations	tuple_xor
+Tuple	Tuple / Manipulation	tuple_insert
+Tuple	Tuple / Manipulation	tuple_remove
+Tuple	Tuple / Manipulation	tuple_replace
+Tuple	Tuple / Selection	tuple_find
+Tuple	Tuple / Selection	tuple_find_first
+Tuple	Tuple / Selection	tuple_find_last
+Tuple	Tuple / Selection	tuple_first_n
+Tuple	Tuple / Selection	tuple_last_n
+Tuple	Tuple / Selection	tuple_select
+Tuple	Tuple / Selection	tuple_select_mask
+Tuple	Tuple / Selection	tuple_select_range
+Tuple	Tuple / Selection	tuple_select_rank
+Tuple	Tuple / Selection	tuple_str_bit_select
+Tuple	Tuple / Selection	tuple_uniq
+Tuple	Tuple / Sets	tuple_difference
+Tuple	Tuple / Sets	tuple_intersection
+Tuple	Tuple / Sets	tuple_symmdiff
+Tuple	Tuple / Sets	tuple_union
+Tuple	Tuple / String Operations	tuple_environment
+Tuple	Tuple / String Operations	tuple_regexp_match
+Tuple	Tuple / String Operations	tuple_regexp_replace
+Tuple	Tuple / String Operations	tuple_regexp_select
+Tuple	Tuple / String Operations	tuple_regexp_test
+Tuple	Tuple / String Operations	tuple_split
+Tuple	Tuple / String Operations	tuple_str_first_n
+Tuple	Tuple / String Operations	tuple_str_last_n
+Tuple	Tuple / String Operations	tuple_strchr
+Tuple	Tuple / String Operations	tuple_strlen
+Tuple	Tuple / String Operations	tuple_strrchr
+Tuple	Tuple / String Operations	tuple_strrstr
+Tuple	Tuple / String Operations	tuple_strstr
+Tuple	Tuple / String Operations	tuple_substr
+Tuple	Tuple / Type	tuple_is_handle
+Tuple	Tuple / Type	tuple_is_handle_elem
+Tuple	Tuple / Type	tuple_is_int
+Tuple	Tuple / Type	tuple_is_int_elem
+Tuple	Tuple / Type	tuple_is_mixed
+Tuple	Tuple / Type	tuple_is_real
+Tuple	Tuple / Type	tuple_is_real_elem
+Tuple	Tuple / Type	tuple_is_string
+Tuple	Tuple / Type	tuple_is_string_elem
+Tuple	Tuple / Type	tuple_is_valid_handle
+Tuple	Tuple / Type	tuple_sem_type
+Tuple	Tuple / Type	tuple_sem_type_elem
+Tuple	Tuple / Type	tuple_type
+Tuple	Tuple / Type	tuple_type_elem
+XLD	XLD / Access	get_parallels_xld
+XLD	XLD / Creation	gen_contour_nurbs_xld
+XLD	XLD / Creation	gen_contour_polygon_rounded_xld
+XLD	XLD / Creation	gen_ellipse_contour_xld
+XLD	XLD / Creation	gen_nurbs_interp
+XLD	XLD / Creation	gen_parallels_xld
+XLD	XLD / Creation	mod_parallels_xld
+XLD	XLD / Features	info_parallels_xld
+XLD	XLD / Features	local_max_contours_xld
+XLD	XLD / Features	max_parallels_xld
+XLD	XLD / Geometric Transformations	gen_parallel_contour_xld
+XLD	XLD / Sets	difference_closed_contours_xld
+XLD	XLD / Sets	difference_closed_polygons_xld
+XLD	XLD / Sets	intersection_closed_contours_xld
+XLD	XLD / Sets	intersection_closed_polygons_xld
+XLD	XLD / Sets	symm_difference_closed_contours_xld
+XLD	XLD / Sets	symm_difference_closed_polygons_xld
+XLD	XLD / Sets	union2_closed_contours_xld
+XLD	XLD / Sets	union2_closed_polygons_xld
+XLD	XLD / Transformations	add_noise_white_contour_xld
+XLD	XLD / Transformations	combine_roads_xld
+XLD	XLD / Transformations	merge_cont_line_scan_xld
+XLD	XLD / Transformations	regress_contours_xld
+XLD	XLD / Transformations	segment_contour_attrib_xld
+XLD	XLD / Transformations	segment_contours_xld
+XLD	XLD / Transformations	shape_trans_xld
+XLD	XLD / Transformations	split_contours_xld
+XLD	XLD / Transformations	union_adjacent_contours_xld
+XLD	XLD / Transformations	union_cocircular_contours_xld
+XLD	XLD / Transformations	union_collinear_contours_ext_xld
+XLD	XLD / Transformations	union_collinear_contours_xld
+XLD	XLD / Transformations	union_cotangential_contours_xld
+XLD	XLD / Transformations	union_straight_contours_xld

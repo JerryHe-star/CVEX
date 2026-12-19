@@ -1,0 +1,32 @@
+area 198 594
+row 2.30303030303 6.10101010101
+column 2.0303030303 6.0101010101
+ra 1.63299316186 1.63299316186
+rb 1.51515151515 1.62032292554
+phi 0.0996686524912 0.0996686524912
+min 11 55
+max 33 77
+median 22 66
+mean 22 66
+deviation 8.20568908339 8.20568908339
+plane_deviation 1.0255800994e-15 0
+anisotropy -0.555555555556 -0.555555555556
+entropy 3.16992500144 3.16992500144
+moments_row 0.740740740741 0.740740740741
+moments_column 0.0740740740741 0.0740740740741
+alpha 10 10
+beta 1 1
+multi 22 33 11 66 77 55
+median4 17 17 17
+median4_multi 16.5 17
+select_mean_50_60 0 
+select_mean_20_60 1 0
+select_mean_20_70 2 0 1
+select_mean_22_22 1 0
+select_mean_22_23 1 0
+select_or_simple 0 
+select_multi_or 2 0 1
+select_multi_and 0 
+select_multi_and2 0 
+select_multi_or2 2 0 1
+select_minmax_strings 2 0 1

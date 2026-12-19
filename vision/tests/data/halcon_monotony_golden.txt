@@ -1,0 +1,4 @@
+# HALCON 20.11 monotony probes (interior only; border undefined)
+4 4 4
+4 4 4
+4 4 4

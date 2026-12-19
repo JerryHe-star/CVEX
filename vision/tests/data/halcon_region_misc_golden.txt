@@ -1,0 +1,35 @@
+region_index_one_inside 1
+region_index_two_inside 1 2
+region_index_none
+select_region_point_count 2
+runlength_dist_A_fg 0 0 0 0 0 0 0 0 0 0 0 11
+runlength_dist_A_bg 0
+runlength_dist_C_fg 0 0 0 10 0 0 0 0 0 0 0 6
+runlength_dist_C_bg 0 0 0 0 0 5
+runlength_dist_L_fg 0 0 0 0 0 0 0 10 0 0 0 0 0 0 0 0 0 0 0 0 0 6
+runlength_dist_L_bg 0
+runlength_feat_A_nr 11
+runlength_feat_A_kf 1
+runlength_feat_A_lf 1
+runlength_feat_A_ml 11
+runlength_feat_A_bytes 354
+runlength_feat_C_nr 16
+runlength_feat_C_kf 1.63299316186
+runlength_feat_C_lf 1.45454545455
+runlength_feat_C_ml 6
+runlength_feat_C_bytes 384
+runlength_feat_L_nr 16
+runlength_feat_L_kf 1.14285714286
+runlength_feat_L_lf 1
+runlength_feat_L_ml 12.25
+runlength_feat_L_bytes 384
+runlength_feat_p1_bytes 294
+runlength_feat_p2_bytes 294
+runlength_feat_p3_bytes 300
+runlength_feat_p4_bytes 300
+diameter_A 10 20 20 30 14.1421356237
+diameter_C 10 20 20 30 14.1421356237
+diameter_D 0 0 10 20 22.360679775
+diameter_tri 10 0 0 15 18.0277563773
+diameter_L 15 0 0 20 25
+diameter_Dv 0 0 10 0 10

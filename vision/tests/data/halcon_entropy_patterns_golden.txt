@@ -1,0 +1,10 @@
+uniform9 100
+uniform8_dup 93
+binary_9_0 0
+binary_8_1 15
+binary_7_2 23
+binary_6_3 28
+binary_5_4 31
+three_3_3_3 50
+three_5_3_1 42
+eight_2_1 93

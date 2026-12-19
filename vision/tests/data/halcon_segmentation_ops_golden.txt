@@ -1,0 +1,31 @@
+local_max_center 2 2 2
+local_min_center 2 2 2
+local_max_border 0 0 0
+plateaus_3x3.count 1
+plateaus_3x3[0] 1 1 3 2 1 3 3 1 3
+plateaus_center_3x3.count 1
+plateaus_center_3x3[0] 2 2 2
+plateaus_3x4.count 1
+plateaus_3x4[0] 1 1 3 2 1 3 3 1 3
+plateaus_center_3x4.count 1
+plateaus_center_3x4[0] 2 2 2
+plateaus_diag.count 1
+plateaus_diag[0] 1 1 1 2 2 2
+lowlands_3x3.count 1
+lowlands_3x3[0] 1 1 3 2 1 3 3 1 3
+lowlands_center_3x3.count 1
+lowlands_center_3x3[0] 2 2 2
+lowlands_3x4.count 1
+lowlands_3x4[0] 1 1 3 2 1 3 3 1 3
+lowlands_center_3x4.count 1
+lowlands_center_3x4[0] 2 2 2
+plateaus_2x2_grad.count 1
+plateaus_2x2_grad[0] 2 2 3 3 2 3
+plateaus_center_2x2_grad.count 1
+plateaus_center_2x2_grad[0] 3 3 3
+plateaus_grad4.count 1
+plateaus_grad4[0]
+plateaus_center_grad4.count 1
+plateaus_center_grad4[0]
+zero_crossing_zero_center 1 1 3 2 1 1 2 3 3 3 1 3
+zero_crossing_no_zero 0 1 3 1 0 4 2 0 1 2 3 4 3 0 4 4 1 3

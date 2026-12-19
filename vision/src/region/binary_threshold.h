@@ -15,6 +15,7 @@
 #include "hv_types.h"
 
 #include <string>
+#include <vector>
 
 namespace hv {
 
@@ -27,5 +28,26 @@ struct BinaryThresholdResult
 BinaryThresholdResult binaryThreshold(const Image& image,
                                       const std::string& method,
                                       const std::string& lightDark);
+
+struct CharThresholdResult
+{
+    Region region;
+    int threshold = 0;
+};
+
+CharThresholdResult charThreshold(const Image& image,
+                                  const Region& histoRegion, double sigma,
+                                  double percent);
+
+struct HistoToThreshResult
+{
+    std::vector<int> minThresholds;
+    std::vector<int> maxThresholds;
+};
+
+HistoToThreshResult histoToThresh(const std::vector<double>& histogram,
+                                  double sigma);
+
+Region binThreshold(const Image& image);
 
 } // namespace hv

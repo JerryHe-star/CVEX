@@ -1,0 +1,9 @@
+num_levels=3
+angle_start=0
+angle_extent=0.5
+angle_step=0.1
+scale_min=1
+scale_max=1
+scale_step=0
+metric=use_polarity
+min_contrast=5

@@ -1,5 +1,7 @@
 #include "gray_morphology.h"
 
+#include "image_arithmetic.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -290,6 +292,82 @@ Image grayOpening(const Image& src, const GraySe& se)
 Image grayClosing(const Image& src, const GraySe& se)
 {
     return morphCompose(src, se, false);
+}
+
+Image grayTophat(const Image& src, const GraySe& se)
+{
+    return subImage(src, grayOpening(src, se));
+}
+
+Image grayBothat(const Image& src, const GraySe& se)
+{
+    return subImage(grayClosing(src, se), src);
+}
+
+
+GraySe makeShapeSe(int maskHeight, int maskWidth, const std::string& shape)
+{
+    if (maskHeight <= 0 || maskWidth <= 0)
+        throw std::invalid_argument(
+            "gray shape morphology: mask sizes must be > 0");
+    if (maskHeight % 2 == 0)
+        ++maskHeight;
+    if (maskWidth % 2 == 0)
+        ++maskWidth;
+    if (shape != "rectangle" && shape != "rhombus" &&
+        shape != "octagon")
+        throw std::invalid_argument(
+            "gray shape morphology: unknown MaskShape");
+    if ((shape == "rhombus" || shape == "octagon") &&
+        maskHeight != maskWidth)
+        throw std::invalid_argument(
+            "gray shape morphology: rhombus/octagon need equal sizes");
+    GraySe se;
+    se.values = Image::create(PixelType::Byte, maskWidth, maskHeight, true);
+    se.anchorRow = maskHeight / 2;
+    se.anchorCol = maskWidth / 2;
+    const int r = maskHeight / 2;
+    for (int y = 0; y < maskHeight; ++y)
+    {
+        for (int x = 0; x < maskWidth; ++x)
+        {
+            const int dr = y - se.anchorRow;
+            const int dc = x - se.anchorCol;
+            bool inside = true;
+            if (shape == "rhombus")
+                inside = (std::abs(dr) + std::abs(dc) <= r);
+            else if (shape == "octagon")
+                inside = (std::abs(dr) + std::abs(dc) <= r + 1);
+            if (inside)
+                se.domain.addRun(y, x, x);
+        }
+    }
+    se.domain.normalize();
+    return se;
+}
+
+Image grayErosionShape(const Image& src, int maskHeight, int maskWidth,
+                       const std::string& shape)
+{
+    return grayErosion(src, makeShapeSe(maskHeight, maskWidth, shape));
+}
+
+Image grayDilationShape(const Image& src, int maskHeight, int maskWidth,
+                        const std::string& shape)
+{
+    return grayDilation(src, makeShapeSe(maskHeight, maskWidth, shape));
+}
+
+Image grayOpeningShape(const Image& src, int maskHeight, int maskWidth,
+                       const std::string& shape)
+{
+    return grayOpening(src, makeShapeSe(maskHeight, maskWidth, shape));
+}
+
+Image grayClosingShape(const Image& src, int maskHeight, int maskWidth,
+                       const std::string& shape)
+{
+    return grayClosing(src, makeShapeSe(maskHeight, maskWidth, shape));
 }
 
 } // namespace hv

@@ -97,6 +97,7 @@ struct AppState
     std::wstring imagePath;
 
     hv::Region currentRegion;
+    std::vector<hv::Region> currentRegions;
     bool hasRegion = false;
 
     vops::OpOutput lastOut;
@@ -415,6 +416,7 @@ void loadImage(const std::wstring& path)
     g.baseBgr = vops::toBgr(gray);
     g.lastOut = vops::OpOutput();
     g.currentRegion = hv::Region();
+    g.currentRegions.clear();
     g.hasRegion = false;
     g.fit = true;
     rebuildDisplay();
@@ -663,11 +665,14 @@ void startRun()
                     MB_ICONINFORMATION | MB_OK);
         return;
     }
-    if (spec->input == vops::InputKind::Region && !g.hasRegion)
+    if ((spec->input == vops::InputKind::Region ||
+         spec->input == vops::InputKind::Regions) &&
+        !g.hasRegion)
     {
         // 界面要能单独测任何一个算子：区域输入类算子在没有“当前区域”时
         // 自动用 threshold(0..128) 播一个，避免必须先手动跑一遍区域算子。
         g.currentRegion = hv::threshold(g.image, 0, 128);
+        g.currentRegions = {g.currentRegion};
         g.hasRegion = !g.currentRegion.empty();
         if (!g.hasRegion)
         {
@@ -686,15 +691,18 @@ void startRun()
     const hv::Region region = g.currentRegion;
     const bool hasRegion = g.hasRegion;
     const std::vector<hv::XldCont> contours = g.lastOut.contours;
+    const std::vector<hv::Region> regions = g.currentRegions;
 
     g.running = true;
     EnableWindow(g.runBtn, FALSE);
     setWindowText(g.status, "运行中...");
     if (g.worker.joinable())
         g.worker.join();
-    g.worker = std::thread([op, params, image, region, hasRegion, contours] {
+    g.worker = std::thread([op, params, image, region, hasRegion, contours,
+                            regions] {
         vops::OpOutput out =
-            vops::runOp(op, image, region, hasRegion, params, contours);
+            vops::runOp(op, image, region, hasRegion, params, contours,
+                        regions);
         {
             std::lock_guard<std::mutex> lock(g.resultMutex);
             g.pendingOut = std::move(out);
@@ -731,11 +739,13 @@ void onRunDone()
         if (!out.regions.empty())
         {
             g.currentRegion = hv::union1(out.regions);
+            g.currentRegions = out.regions;
             g.hasRegion = !g.currentRegion.empty();
         }
         else if (regionOp)
         {
             g.currentRegion = hv::Region();
+            g.currentRegions.clear();
             g.hasRegion = false;
         }
         updateRegionInfo();
@@ -1089,6 +1099,7 @@ LRESULT CALLBACK mainProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             return 0;
         case ID_CLEAR_REGION:
             g.currentRegion = hv::Region();
+            g.currentRegions.clear();
             g.hasRegion = false;
             updateRegionInfo();
             setWindowText(g.status, "已清空当前区域（区域类算子将用整幅图）");
@@ -1165,7 +1176,8 @@ int runSelftest(const std::wstring& outDir)
     hv::Image image = hv::Image::fromMat(gray);
     const std::string ops[] = {"gauss_filter", "smooth_image", "sobel_amp",
                                "edges_sub_pix", "threshold", "connection",
-                               "intensity", "region_features"};
+                               "intensity", "region_features", "union1",
+                               "sort_region"};
     for (const std::string& id : ops)
     {
         const vops::OpSpec* spec = vops::findOp(id);
@@ -1181,6 +1193,12 @@ int runSelftest(const std::wstring& outDir)
         {
             region = hv::threshold(image, 0, 128);
             hasRegion = true;
+        }
+        std::vector<hv::Region> testRegions;
+        if (spec->input == vops::InputKind::Regions)
+        {
+            testRegions.push_back(hv::Region::rectangle(10, 10, 30, 30));
+            testRegions.push_back(hv::Region::rectangle(20, 20, 50, 50));
         }
         std::vector<hv::XldCont> contours;
         if (spec->input == vops::InputKind::Contour)
@@ -1201,7 +1219,7 @@ int runSelftest(const std::wstring& outDir)
             params["col2"] = std::to_string(image.width() - 1);
         }
         const vops::OpOutput out = vops::runOp(
-            id, image, region, hasRegion, params, contours);
+            id, image, region, hasRegion, params, contours, testRegions);
         std::printf("%s %-16s %.3f ms regions=%zu contours=%zu\n",
                     out.ok ? "PASS" : "FAIL", id.c_str(), out.ms,
                     out.regionCount, out.contourCount);
